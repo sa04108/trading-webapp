@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { newId } from "../../../../runtime/shared/ids.js";
 import type { JobItem, JobStatus } from "../../../../shared/schemas/jobs.js";
-import { and, asc, eq, gte, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, lte } from "drizzle-orm";
 import {
   BENCHMARK_NAMES,
   BENCHMARK_SOURCES,
@@ -138,6 +138,17 @@ export class BenchmarkService {
       )
       .orderBy(asc(benchmarkDailyValues.date))
       .all();
+  }
+
+  /** 저장된 벤치마크 종가 중 가장 최근 기준일을 반환한다. */
+  latestDate(benchmarkId: BenchmarkId): string | undefined {
+    return this.deps.db
+      .select({ date: benchmarkDailyValues.date })
+      .from(benchmarkDailyValues)
+      .where(eq(benchmarkDailyValues.benchmarkId, benchmarkId))
+      .orderBy(desc(benchmarkDailyValues.date))
+      .limit(1)
+      .get()?.date;
   }
 
   status(benchmarkId: BenchmarkId, from: string, to: string) {

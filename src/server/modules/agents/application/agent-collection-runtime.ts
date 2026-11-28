@@ -20,7 +20,6 @@ import { readRuntimeVersions } from "../../../../runtime/shared/runtime-versions
 import { SymbolService } from "../../../../runtime/modules/market-data/application/symbol-service.js";
 import { SymbolMasterService } from "../../../../runtime/modules/market-data/application/symbol-master-service.js";
 import { SymbolMasterBackfill } from "../../market-data/application/symbol-master-backfill.js";
-import { SymbolMasterScheduler } from "../../market-data/application/symbol-master-scheduler.js";
 import { SqliteFactRepository } from "../../../../runtime/modules/facts/infrastructure/sqlite-fact-repository.js";
 import { SqliteFactCoverageStore } from "../../../../runtime/modules/facts/application/fact-coverage-store.js";
 import { SqliteCorporateActionCoverageStore } from "../../../../runtime/modules/facts/application/corporate-action-coverage.js";
@@ -136,12 +135,6 @@ export function createAgentCollectionRuntime(input: {
     clock,
     logger,
     dailyCallBudget: config.krxDailyCallBudget,
-  });
-  const symbolMasterScheduler = new SymbolMasterScheduler({
-    service: symbolMasterService,
-    backfill: symbolMasterBackfill,
-    clock,
-    logger,
   });
   const discoveryClient = new RestClient({ baseUrl: config.dartBaseUrl, logger, maxRetries: 0 });
   const filingDiscovery = new DartFilingDiscovery({
@@ -302,7 +295,6 @@ export function createAgentCollectionRuntime(input: {
     krxSource,
     symbolMasterService,
     symbolMasterBackfill,
-    symbolMasterScheduler,
     collect,
   };
 }

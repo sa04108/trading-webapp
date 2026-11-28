@@ -88,7 +88,7 @@ import { FinancialFactAvailabilityService } from "../../runtime/modules/facts/ap
 import { createFredBenchmarkSource } from "../modules/market-data/infrastructure/fred/fred-benchmark-source.js";
 import type { SymbolMasterService } from "../../runtime/modules/market-data/application/symbol-master-service.js";
 import type { SymbolMasterBackfill } from "../modules/market-data/application/symbol-master-backfill.js";
-import type { SymbolMasterScheduler } from "../modules/market-data/application/symbol-master-scheduler.js";
+import { SymbolMasterScheduler } from "../modules/market-data/application/symbol-master-scheduler.js";
 import { SelectionMetricRepository } from "../../runtime/modules/market-data/application/selection-metric-repository.js";
 import { UniverseRuleResolver } from "../../runtime/modules/backtest/application/universe-rule-resolver.js";
 import { BacktestPreparationOrchestrator } from "../../runtime/modules/backtest/application/backtest-preparation-orchestrator.js";
@@ -320,7 +320,6 @@ export function createContainer(
     krxSource,
     symbolMasterService,
     symbolMasterBackfill,
-    symbolMasterScheduler,
   } = collection;
   const financialFactAvailabilityService = new FinancialFactAvailabilityService(
     database.db,
@@ -402,6 +401,17 @@ export function createContainer(
     fredSource,
     clock,
     logger,
+  });
+  const symbolMasterScheduler = new SymbolMasterScheduler({
+    service: symbolMasterService,
+    backfill: symbolMasterBackfill,
+    clock,
+    logger,
+    marketIndex: {
+      isBackfillRunning: () => benchmarkService.backfillStatus().state === "RUNNING",
+      latestDate: () => benchmarkService.latestDate("KOSPI"),
+      syncDate: (date) => benchmarkService.syncDate("KOSPI", date, { retryMissing: true }),
+    },
   });
 
   // 유니버스 규칙(시총 상위 N) → 리밸런스 날짜별 멤버십 일정 (스펙 2026-08-05) —
@@ -631,6 +641,7 @@ export function createContainer(
       if (closing !== null) return closing;
       closing = (async () => {
         await riskFreeRateService.close();
+        await symbolMasterScheduler.stop();
         const intradayClosing = intradayService.close();
         const tradingClosing = tradingService.close();
         tossClient?.close();

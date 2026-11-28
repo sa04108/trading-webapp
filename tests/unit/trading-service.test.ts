@@ -43,12 +43,14 @@ function fixture(paper = false, databasePath = ":memory:") {
   } satisfies TradingBroker;
   const strategy: AnyTradingStrategy = { id: "alpha", version: "1", name: "알파", description: "", parameterSchema: z.object({}).strict(), initialize: () => ({}), onBars: () => ({ orders: [] }) };
   const artifacts: StrategyArtifactStore = { list: () => list, load: async () => strategy, bundlePath: () => "" };
-  const engine: TradingDecisionEngine = { canTrade: () => true, evaluate: vi.fn<TradingDecisionEngine["evaluate"]>(async ({ warmupOnly }) => ({ checkpoint: "checkpoint", barTsMs: warmupOnly ? 1 : 2, orders: warmupOnly ? [] : [{ symbol: "005930", side: "BUY", quantity: 10 }] })), close: async () => {} };
+  let canTrade = true;
+  const engine: TradingDecisionEngine = { canTrade: () => canTrade, evaluate: vi.fn<TradingDecisionEngine["evaluate"]>(async ({ warmupOnly }) => ({ checkpoint: "checkpoint", barTsMs: warmupOnly ? 1 : 2, orders: warmupOnly ? [] : [{ symbol: "005930", side: "BUY", quantity: 10 }] })), close: async () => {} };
   const executionBroker: TradingBroker = paper ? createPaperTradingBroker({ database, marketData: broker, now: () => now }) : broker;
   const prepareData = vi.fn(async (_need: TradingDataNeed, _progress: (message: string) => void, _shouldStop: () => boolean): Promise<string | void> => {});
-  const service = new TradingService({ database, broker: executionBroker, artifacts, engine, prepareData, now: () => now });
+  const notify = vi.fn<(message: string, presetId?: string) => void>();
+  const service = new TradingService({ database, broker: executionBroker, artifacts, engine, prepareData, notify, now: () => now });
   cleanup.push(async () => { await service.close(); database.close(); });
-  return { service, broker, executionBroker, database, engine, prepareData, artifacts, now: () => now, advance: (ms: number) => { now += ms; }, setArtifacts: (next: TradingArtifact[]) => { list = next; }, setHoldings: (next: BrokerHolding[]) => { holdings = next; }, setRemote: (next: BrokerOrder[]) => { remote = next; }, getRemote: () => remote };
+  return { service, broker, executionBroker, database, engine, prepareData, notify, artifacts, now: () => now, advance: (ms: number) => { now += ms; }, setCanTrade: (value: boolean) => { canTrade = value; }, setArtifacts: (next: TradingArtifact[]) => { list = next; }, setHoldings: (next: BrokerHolding[]) => { holdings = next; }, setRemote: (next: BrokerOrder[]) => { remote = next; }, getRemote: () => remote };
 }
 async function prepare(f: ReturnType<typeof fixture>, config: TradingSetup = setup) {
   await f.service.tick();
@@ -247,7 +249,193 @@ describe("모의투자 실행 경계", () => {
     await vi.waitFor(() => expect(f.service.snapshot().dataPreparation?.status).toBe("READY"));
     expect(f.service.snapshot()).toMatchObject({ deployment: { status: "INACTIVE" }, orders: [], positions: [], account: { cashBuyingPower: 100_000_000 } });
     expect(f.prepareData.mock.calls[0]?.[0]).toEqual(repairNeed);
+    expect(f.notify).toHaveBeenCalledTimes(1);
     expect(f.broker.place).not.toHaveBeenCalled();
+  });
+
+  it("주문 실행창의 전일 일봉·KOSPI 지수 미수집은 중지·알림 없이 자동 수집 후 주문을 이어간다", async () => {
+    const f = fixture(true); await paperActive(f);
+    const indexNeed: TradingDataNeed = {
+      masterDates: [],
+      priceRange: { from: "2026-11-20", to: "2026-11-23" },
+      financial: null,
+      actions: null,
+      entries: [],
+      marketIndex: { from: "2025-02-28", to: "2026-11-23", tradeFrom: "2026-11-20", minimumBars: 200 },
+    };
+    const priceNeed: TradingDataNeed = {
+      masterDates: [],
+      priceRange: { from: "2026-11-20", to: "2026-11-23" },
+      financial: null,
+      actions: null,
+      entries: [],
+    };
+    vi.mocked(f.engine.evaluate)
+      .mockRejectedValueOnce(new TradingDataRequired("KOSPI 지수 이력이 부족합니다", indexNeed))
+      .mockRejectedValueOnce(new TradingDataRequired("확정 일봉이 누락되었습니다: 000080 2026-11-23", priceNeed))
+      .mockResolvedValueOnce({ checkpoint: "collected", barTsMs: 2, orders: [{ symbol: "005930", side: "BUY", quantity: 10 }] });
+    await f.service.tick();
+    const after = await f.service.refresh();
+    expect(f.prepareData.mock.calls.map(([need]) => need)).toEqual([indexNeed, priceNeed]);
+    expect(f.notify).not.toHaveBeenCalled();
+    expect(after.deployment).toMatchObject({ status: "ACTIVE", lastError: null, lastDecisionAtMs: 2 });
+    expect(after.orders).toMatchObject([{ symbol: "005930", side: "BUY", quantity: 10, filledQuantity: 10, status: "FILLED" }]);
+    expect(after.events.some(event => event.message.includes("자동 수집 완료"))).toBe(true);
+  });
+
+  it("인라인 자동 수집 후에도 같은 미수집이 반복되면 재수집하지 않고 중지·알림한다", async () => {
+    const f = fixture(true); await paperActive(f);
+    const priceNeed: TradingDataNeed = {
+      masterDates: [],
+      priceRange: { from: "2026-11-20", to: "2026-11-23" },
+      financial: null,
+      actions: null,
+      entries: [],
+    };
+    vi.mocked(f.engine.evaluate).mockRejectedValue(new TradingDataRequired("확정 일봉이 누락되었습니다: 000080 2026-11-23", priceNeed));
+    f.prepareData.mockResolvedValueOnce("2026-11-23 원문 없음");
+    await f.service.tick();
+    const snap = f.service.snapshot();
+    expect(f.prepareData).toHaveBeenCalledTimes(1);
+    expect(snap.deployment).toMatchObject({
+      status: "INACTIVE",
+      lastError: expect.stringContaining("000080 2026-11-23"),
+    });
+    expect(snap.deployment?.lastError).toContain("2026-11-23 원문 없음");
+    expect(f.notify).toHaveBeenCalledTimes(1);
+    expect(snap.orders).toEqual([]);
+  });
+
+  it("인라인 수집 중 주문 실행창(09:00~09:10)이 종료되면 주문을 소급 전송하지 않고 중지·알림한다", async () => {
+    const f = fixture(true); await paperActive(f);
+    const priceNeed: TradingDataNeed = {
+      masterDates: [],
+      priceRange: { from: "2026-11-20", to: "2026-11-23" },
+      financial: null,
+      actions: null,
+      entries: [],
+    };
+    let release!: () => void;
+    let started!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const collecting = new Promise<void>(resolve => { started = resolve; });
+    let shouldStop!: () => boolean;
+    vi.mocked(f.engine.evaluate)
+      .mockRejectedValueOnce(new TradingDataRequired("확정 일봉이 누락되었습니다: 000080 2026-11-23", priceNeed))
+      .mockResolvedValueOnce({ checkpoint: "late", barTsMs: 2, orders: [{ symbol: "005930", side: "BUY", quantity: 10 }] });
+    f.prepareData.mockImplementationOnce(async (_need, _progress, stopped) => {
+      shouldStop = stopped;
+      started();
+      await gate;
+    });
+    const ticking = f.service.tick();
+    try {
+      await collecting;
+      expect(shouldStop()).toBe(false);
+      f.setCanTrade(false);
+      expect(shouldStop()).toBe(true);
+    } finally { release(); await ticking; }
+    const snap = f.service.snapshot();
+    expect(snap.deployment).toMatchObject({
+      status: "INACTIVE",
+      lastError: expect.stringContaining("09:00~09:10"),
+    });
+    expect(f.notify).toHaveBeenCalledTimes(1);
+    expect(snap.orders).toEqual([]);
+  });
+
+  it("인라인 수집 중 사용자가 OFF하면 중단하고 오류·알림 없이 비활성을 유지한다", async () => {
+    const f = fixture(true); await paperActive(f);
+    const priceNeed: TradingDataNeed = {
+      masterDates: [],
+      priceRange: { from: "2026-11-20", to: "2026-11-23" },
+      financial: null,
+      actions: null,
+      entries: [],
+    };
+    let release!: () => void;
+    let started!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const collecting = new Promise<void>(resolve => { started = resolve; });
+    let shouldStop!: () => boolean;
+    vi.mocked(f.engine.evaluate)
+      .mockRejectedValueOnce(new TradingDataRequired("KOSPI 지수 이력이 부족합니다", priceNeed))
+      .mockResolvedValueOnce({ checkpoint: "late", barTsMs: 2, orders: [{ symbol: "005930", side: "BUY", quantity: 10 }] });
+    f.prepareData.mockImplementationOnce(async (_need, _progress, stopped) => {
+      shouldStop = stopped;
+      started();
+      await gate;
+      if (stopped()) throw new Error("매매 데이터 준비가 중단되었습니다.");
+    });
+    const ticking = f.service.tick();
+    try {
+      await collecting;
+      f.service.deactivate(f.service.snapshot().revision, "user");
+      expect(shouldStop()).toBe(true);
+    } finally { release(); await ticking; }
+    const snap = f.service.snapshot();
+    expect(snap.deployment).toMatchObject({ status: "INACTIVE", lastError: null });
+    expect(f.notify).not.toHaveBeenCalled();
+    expect(snap.orders).toEqual([]);
+  });
+
+  it("인라인 수집이 2분 임대를 넘겨도 소유 임대를 연장해 정상 주문한다", async () => {
+    const f = fixture(true); await paperActive(f);
+    const priceNeed: TradingDataNeed = {
+      masterDates: [],
+      priceRange: { from: "2026-11-20", to: "2026-11-23" },
+      financial: null,
+      actions: null,
+      entries: [],
+    };
+    let release!: () => void;
+    let started!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const collecting = new Promise<void>(resolve => { started = resolve; });
+    let shouldStop!: () => boolean;
+    vi.mocked(f.engine.evaluate)
+      .mockRejectedValueOnce(new TradingDataRequired("확정 일봉이 누락되었습니다: 000080 2026-11-23", priceNeed))
+      .mockResolvedValueOnce({ checkpoint: "extended", barTsMs: 2, orders: [{ symbol: "005930", side: "BUY", quantity: 10 }] });
+    f.prepareData.mockImplementationOnce(async (_need, _progress, stopped) => {
+      shouldStop = stopped;
+      started();
+      await gate;
+    });
+    const ticking = f.service.tick();
+    try {
+      await collecting;
+      f.advance(70_000);
+      void f.service.tick();
+      expect(shouldStop()).toBe(false);
+      f.advance(70_000);
+      void f.service.tick();
+      expect(shouldStop()).toBe(false);
+    } finally { release(); await ticking; }
+    const after = await f.service.refresh();
+    expect(after.deployment).toMatchObject({ status: "ACTIVE", lastError: null, lastDecisionAtMs: 2 });
+    expect(after.orders).toMatchObject([{ symbol: "005930", side: "BUY", quantity: 10, filledQuantity: 10, status: "FILLED" }]);
+    expect(f.notify).not.toHaveBeenCalled();
+  });
+
+  it("인라인 수집 자체가 오류로 실패하면 주문 없이 중지·알림한다", async () => {
+    const f = fixture(true); await paperActive(f);
+    const priceNeed: TradingDataNeed = {
+      masterDates: [],
+      priceRange: { from: "2026-11-20", to: "2026-11-23" },
+      financial: null,
+      actions: null,
+      entries: [],
+    };
+    vi.mocked(f.engine.evaluate).mockRejectedValueOnce(new TradingDataRequired("확정 일봉이 누락되었습니다: 000080 2026-11-23", priceNeed));
+    f.prepareData.mockRejectedValueOnce(new Error("KRX 응답 지연"));
+    await f.service.tick();
+    const snap = f.service.snapshot();
+    expect(snap.deployment).toMatchObject({
+      status: "INACTIVE",
+      lastError: expect.stringContaining("KRX 응답 지연"),
+    });
+    expect(f.notify).toHaveBeenCalledTimes(1);
+    expect(snap.orders).toEqual([]);
   });
   it("이전 실행의 늦은 결손 응답이 다시 활성화한 전략을 중지하지 않는다", async () => {
     const f = fixture(true); await paperActive(f);
