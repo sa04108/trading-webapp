@@ -279,15 +279,18 @@ export async function buildServer(
     { prefix: "/api/agents" },
   );
 
-  // 종목 마스터 일일 동기화 스케줄러 — JobOrchestrator 와 달리 이 타이머는 여기 server.ts
-  // 에서 직접 잡는다(스케줄러 자체는 내부 타이머를 두지 않는다). unref() 로 테스트·CLI
-  // 종료를 막지 않게 하고, onClose 훅으로 정리한다 — JobOrchestrator 의 pruneTimer 와
-  // 같은 테스트 안전 패턴이다.
+  // 종목 마스터·KOSPI 지수 일일 동기화 스케줄러 — KST 08:00~09:00 장전 창에서도 여러 번
+  // 시도·재시도할 수 있도록 15분 간격으로 호출한다. unref() 로 테스트·CLI 종료를 막지 않게
+  // 하고, preClose·onClose 훅으로 정리한다.
   const symbolMasterSchedulerTimer = setInterval(
     () => void container.symbolMasterScheduler.tick(),
-    3_600_000,
+    900_000,
   );
   symbolMasterSchedulerTimer.unref();
+  app.addHook("preClose", async () => {
+    clearInterval(symbolMasterSchedulerTimer);
+    await container.symbolMasterScheduler.stop();
+  });
   const rateTimer = setInterval(() => void container.riskFreeRateService.tick(), 3_600_000);
   rateTimer.unref();
   app.addHook("onReady", async () => { void container.riskFreeRateService.tick(); });

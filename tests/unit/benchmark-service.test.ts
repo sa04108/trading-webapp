@@ -418,4 +418,39 @@ describe('벤치마크 저장과 결과 비교', () => {
       database.close();
     }
   });
+
+  it('latestDate는 지정한 벤치마크의 가장 최근 기준일만 반환한다', async () => {
+    const database = openDatabase(':memory:');
+    try {
+      const fetchBenchmarkClose = vi.fn(async (_id: 'KOSPI' | 'KOSDAQ', date: string) =>
+        date === '2026-11-23' ? 2500 : 2520,
+      );
+      const service = new BenchmarkService({
+        db: database.db,
+        krxSource: {
+          fetchIssueBaseInfo: async () => [],
+          fetchDailyTrades: async () => [],
+          fetchBenchmarkClose,
+          todayMaxEndpointCallCount: () => 0,
+        },
+        fredSource: { fetchBenchmarkRange: async () => [] },
+        clock: { now: () => 123 },
+        logger,
+      });
+
+      expect(service.latestDate('KOSPI')).toBeUndefined();
+      database.db.insert(benchmarkDailyValues).values([
+        { benchmarkId: 'KOSDAQ', date: '2026-11-26', close: 800, syncedAtMs: 1 },
+        { benchmarkId: 'KOSPI', date: '2026-11-20', close: 2480, syncedAtMs: 1 },
+        { benchmarkId: 'KOSPI', date: '2026-11-18', close: 2470, syncedAtMs: 1 },
+      ]).run();
+      expect(service.latestDate('KOSPI')).toBe('2026-11-20');
+      expect(service.latestDate('KOSDAQ')).toBe('2026-11-26');
+
+      await service.syncDate('KOSPI', '2026-11-23', { retryMissing: true });
+      expect(service.latestDate('KOSPI')).toBe('2026-11-23');
+    } finally {
+      database.close();
+    }
+  });
 });
