@@ -11,41 +11,47 @@ These instructions apply repository-wide.
 
 ## Execution and Context
 
-- Optimize total cost to a verified result, including delegation, retries, integration, and repair. Do not weaken correctness, security, compatibility, or required verification to reduce tokens.
-- For nontrivial work, establish scope, invariants, acceptance checks, and dependency order before editing. Keep planning proportional to uncertainty and failure impact; small tasks do not require separate planning documents.
-- Use deterministic tools for mechanical edits and generated files, and review their output. Read relevant code and documentation progressively. Save verbose logs and inspect summaries, failures, and necessary context without hiding errors.
-- Consult relevant sections of `docs/AGENT_RUNTIME_BOUNDARY.md` for product runtime/version changes, `docs/AGENT_OPERATIONS.md` for agent operation and recovery, `docs/DOCKER_SERVER.md` for server deployment, and `docs/SPEC.md` for requirements and compatibility contracts. These are lookup routes, not a mandatory reading list.
+- For nontrivial work, establish scope, invariants, acceptance checks, and dependency order before editing. Keep planning proportional to uncertainty and risk; skip separate planning documents for small tasks.
+- Use deterministic tools for mechanical edits and generated files, and review their output. Read relevant code and documentation progressively, and inspect actual failure details without hiding errors.
+- Lookup routes (open on demand, not a mandatory reading list):
+  - `docs/AGENT_RUNTIME_BOUNDARY.md` — product runtime and version changes
+  - `docs/AGENT_OPERATIONS.md` — agent operation and recovery
+  - `docs/DOCKER_SERVER.md` — server deployment
+  - `docs/SPEC.md` — requirements and compatibility contracts
 
 ## Subagents
 
-- These instructions explicitly request delegation when either routing condition below applies. Apply them once after initial scoping, before detailed investigation or implementation; reassess only when scope or dependencies change. Do not perform an open-ended cost comparison.
-- If there are multiple independent investigation questions and useful work remains for the root, spawn one worker for a bounded question before investigating it yourself.
-- If an implementation part has agreed contracts, owned paths, and acceptance checks, and the root can progress independently, assign that part to a worker before implementing it yourself.
-- Otherwise work directly, especially for small, sequential, or tightly coupled tasks. Use deterministic tools for mechanical work. Do not delegate work already completed by the root.
-- Use the worker preset `model: gpt-6.1-terra`, `reasoning_effort: medium`, and `fork_turns: none` through supported runtime controls. Do not reselect settings for every task or assume prose changes the active model. If the preset is unavailable, report the limitation and continue directly where safe; never silently substitute a model or weaken required review.
-- Send a compact task packet: objective, exact snapshot including relevant uncommitted changes, owned paths/symbols, contracts and evidence, exclusions, acceptance criteria, and validation commands. Reuse workers for related follow-ups and do not repeat reliable exploration.
-- The root owns architecture, data integrity, security, compatibility, concurrency, cross-cutting decisions, and integration. Workers implement approved bounded parts and escalate decision changes, contract conflicts, or repeated failures without new evidence instead of guessing or looping.
-- Avoid parallel edits to shared files or coupled code. Give shared contracts, migrations, dependency locks, and generated outputs one owner. Start with one worker; allow at most two concurrent subagents unless the user requests more. Subagents must not spawn further agents unless explicitly authorized by the root.
-- Use an independent, focused review for high-risk changes with model and reasoning settings appropriate to the risk; the routine worker preset does not govern that review. Do not require another agent for every edit.
-- When a routing condition applies, report the worker assignment or one concrete blocker in a single sentence. Keep a short checkpoint only when needed for handoff, interruption, or compaction; record the snapshot, decisions, changed paths, verification, and next action, not a running transcript.
+- Handle small, sequential, tightly coupled, or 1–2 turn tasks directly (batching parallel reads/searches rather than spawning subagents).
+- Use subagents selectively for bounded, independent work where isolation helps: broad read-only codebase exploration, independent parallel investigation, or implementation with agreed contracts, disjoint owned paths, and clear acceptance checks.
+- Do not hardcode specific model names or runtime-specific presets. Use runtime defaults (inherit the current model for implementation and high-risk review; lighter tiers may be used for bounded read-only exploration or simple lookups).
+- Send a compact task brief: objective, current snapshot (including relevant uncommitted changes), owned paths/symbols, contracts, exclusions, acceptance criteria, and validation commands. Reuse an existing subagent for closely related follow-ups.
+- Ownership and safety:
+  - The root agent owns architecture, data integrity, security, compatibility, concurrency, cross-cutting decisions, and final integration.
+  - Avoid parallel edits to shared files or coupled code; keep a single owner for shared contracts, migrations, dependency locks, and generated outputs.
+  - Use isolated workspaces or worktrees when concurrent edits are needed. Keep concurrency small (default 1–2 subagents unless the user requests more), and prohibit recursive subagent spawning unless explicitly authorized by the root.
+  - Subagents must escalate contract conflicts, decision changes, or repeated failures without new evidence instead of guessing or looping.
+  - Use an independent, focused review for high-risk changes; do not require review agents for routine edits.
 
 ## Verification and Reporting
 
-- Before writing, modifying, deleting, or refactoring tests, or fixing a bug/changing existing behavior with regression risk, open and read the actual contents of [`docs/agent-guidelines/testing.md`](docs/agent-guidelines/testing.md), then follow it. Seeing this path or relying on a summary does not count as reading the guide. Keep detailed testing rules there, not duplicated in agent-specific files.
-- The root reviews the integrated diff and critical evidence, not just worker summaries. Reuse passing checks only while their tested inputs and relevant environment remain valid; rerun invalidated checks. Record the command, tested snapshot, exit status, and limitations concisely. Serialize builds and package checks that share output directories.
-- Keep tool output and intermediate updates concise. Completion reports contain only changes/findings, affected files, material decisions, actual verification, and unresolved risks. Never report unrun checks as passed. When evaluating delegation, distinguish requested from observed model/effort and include usage across the root, workers, and retries when available; otherwise mark it unknown. Do not infer savings from diff size or a successful spawn.
+- Before writing, modifying, deleting, or refactoring tests, or fixing a bug / changing existing behavior with regression risk, open and read the full [`docs/agent-guidelines/testing.md`](docs/agent-guidelines/testing.md) and follow it. Seeing this path or relying on a summary does not count as reading the guide; keep detailed testing rules there rather than duplicating them here.
+- The root agent reviews the integrated diff and critical evidence directly, not just subagent summaries. Reuse passing checks only while their tested inputs and environment remain valid, and serialize builds or checks that share output directories.
+- Keep updates concise. Completion reports should state actual changes/findings, affected files, material decisions, verification actually run (commands, exit status, and limitations), and unresolved risks. Never report unrun checks as passed.
 
 ## Git Workflow
 
-- Explicit user instructions about branches, commits, or pushes override these workflow defaults. The root agent manages branch/worktree setup, staging, commits, and pushes; subagents perform these operations only when explicitly delegated.
-- Before editing, inspect `git status --short --branch`, `git worktree list`, and recent commits. Preserve pre-existing changes, including staged changes; never overwrite them or include them in your commits.
-- Before the first edit, create a descriptive task branch if on `main`, an unrelated branch, or a detached HEAD. Use a separate branch and worktree for concurrent editing tasks or when the existing checkout must be preserved.
-- Base new independent tasks on freshly fetched remote `devel`. If it cannot be fetched, report the limitation before claiming the branch is current. Related subagent work must use the root's agreed task snapshot, including required parent changes.
-- Commit each complete unit with related tests only after required verification passes. If verification fails or is blocked, do not commit; report the cause.
-- Stage only task-owned changes by explicit path or hunk, and inspect the entire staged diff before committing.
-- Exclude temporary verification code and generated data from commits; permanent test admission follows the testing guide.
-- Complete authorized implementation work through integration into `devel`, not just a task-branch push. Push the verified task branch, review the final diff, satisfy required checks and branch protections, and merge into `devel`. Do not bypass review requirements or failed checks. If no CI covers a required check, run it locally and report the evidence and limitation.
-- Prefer fast-forward integration into `devel` with `git merge --ff-only`, preserving individual commits. If histories diverge, rebase only the task branch onto the latest `origin/devel`, rerun affected checks, then fast-forward. Do not squash, create merge commits on `devel`, or rewrite published `devel` history.
-- Before merging, refresh `devel` and check for intervening changes. If integration changes tested inputs, resolve conflicts and rerun affected checks. If pushing or merging is blocked, preserve the work and report the concrete blocker.
-- After a confirmed merge, update the primary checkout to `devel` and remove this task's merged local/remote branches and clean dedicated worktrees. Verify merged commits and clean status before removal; preserve unrelated branches, worktrees, and uncommitted work, and never remove the primary workspace. Do not finish with an abandoned task branch when cleanup is possible.
-- Merging into `devel` does not itself authorize pushing to `main` or deploying production.
+Explicit user instructions about branches, commits, or pushes override these defaults. The root agent owns branch/worktree setup, staging, commits, and pushes unless explicitly delegated.
+
+- **Before editing**:
+  - Inspect `git status --short --branch`, `git worktree list`, and recent commits. Preserve all pre-existing uncommitted and staged changes; never overwrite or include them in task commits.
+  - Create a descriptive task branch from freshly fetched `origin/devel` if on `main`, an unrelated branch, or detached HEAD (if fetch is unavailable, report the limitation before claiming the branch is current). Use a dedicated worktree for concurrent editing or when the existing checkout must be preserved.
+  - Ensure any related subagent work uses the root's agreed snapshot, including required parent changes.
+- **Committing and pushing**:
+  - Commit each complete unit with related tests only after required verification passes. If verification fails or is blocked, do not commit; report the cause.
+  - Stage only task-owned changes by explicit path or hunk, and inspect the entire staged diff before committing.
+  - Exclude temporary verification code and generated data from commits; permanent test admission follows `docs/agent-guidelines/testing.md`.
+- **Integrating into `devel` and cleanup**:
+  - Complete authorized implementation through integration into `devel`, not just a task-branch push: push the verified task branch, review the final diff, satisfy required checks and branch protections, and merge into `devel` (if no CI covers a required check, run it locally and report evidence and limitations; never bypass checks or review requirements).
+  - Integrate into `devel` with `git merge --ff-only`, preserving individual commits. Refresh `devel` before merging; if diverged, rebase only the task branch onto the latest `origin/devel`, resolve conflicts, rerun affected checks, then fast-forward. Never squash, create merge commits on `devel`, or rewrite published `devel` history.
+  - After a confirmed merge, update the primary checkout to `devel`, verify merged commits and clean status, then remove this task's merged local/remote branch and any clean dedicated worktree. Preserve unrelated branches, worktrees, uncommitted work, and the primary workspace. If pushing, merging, or cleanup is blocked, preserve the work and report the concrete blocker.
+  - Merging into `devel` does not itself authorize pushing to `main` or deploying production.
