@@ -74,7 +74,7 @@ export class TradingService {
   private stopping = false;
   private acquired = false;
   private retryMinuteAt = 0;
-  private upgradingRevision: number | null = null;
+  private leaseExtensionRevision: number | null = null;
   private versionRetry: { target: string; revision: number; after: number } | null = null;
   private terminalSyncAt = 0;
   private readonly cancelRetry = new Map<string, { after: number; attempts: number }>();
@@ -834,7 +834,7 @@ export class TradingService {
           const input = { deployment: { ...deployment, ...setup, version }, portfolio: this.portfolio(row),
             cashKrw: this.strategyCash(row), checkpoint: null, warmupOnly: true, throughBarMs: lastDecisionAtMs,
             previousArtifact: { hash: deployment.artifactHash, checkpoint: row.checkpoint } };
-          this.upgradingRevision = revision;
+          this.leaseExtensionRevision = revision;
           const prepared = await this.warmDailyUpgrade(input, ownsUpdate);
           if (prepared.barTsMs !== lastDecisionAtMs)
             throw new TradingError("마지막 판단 봉과 새 버전의 준비 시점이 다릅니다.");
@@ -867,7 +867,7 @@ export class TradingService {
       }).immediate();
       throw new TradingError(message, "STRATEGY_UPDATE_PENDING");
     } finally {
-      if (this.upgradingRevision === revision) this.upgradingRevision = null;
+      if (this.leaseExtensionRevision === revision) this.leaseExtensionRevision = null;
     }
   }
 
@@ -951,6 +951,102 @@ export class TradingService {
       this.db.update(tradingControl).set({revision:sql`${tradingControl.revision}+1`}).where(eq(tradingControl.singleton,this.slot)).run();this.event("비활성 완료 · 미체결·체결 대조 완료, 포지션 유지");
     }).immediate();
   }
+  /** 주문 실행창 안의 일반 일일 미수집은 중지 없이 수집·재판단하고, 결손·실패·시간 초과만 중지한다. */
+  private async evaluateForTrade(
+    row: DeploymentRow,
+    revision: number,
+    deployment: TradingDeployment,
+    portfolio: ManagedPortfolio,
+  ): Promise<{ result: Awaited<ReturnType<TradingDecisionEngine["evaluate"]>>; collected: boolean } | null> {
+    const ownsTrade = () => {
+      const latestControl = this.control(), latestRow = this.current();
+      return !this.stopping
+        && latestControl.executorToken === this.token
+        && (latestControl.executorExpiresAtMs ?? 0) > this.now()
+        && latestControl.revision === revision
+        && latestRow?.id === row.id
+        && latestRow.status === "ACTIVE";
+    };
+    const updateActivity = (message: string) => {
+      this.deps.database.sqlite.transaction(() => {
+        if (!ownsTrade()) return;
+        this.db.update(tradingDeployments).set({ activity: message, updatedAtMs: this.now() }).where(eq(tradingDeployments.id, row.id)).run();
+      }).immediate();
+    };
+    const input = { deployment, portfolio, cashKrw: this.strategyCash(row), checkpoint: row.checkpoint, warmupOnly: false };
+    const attempted = new Map<string, string | void>();
+    const maxInlineStages = 5;
+    this.leaseExtensionRevision = revision;
+    try {
+      for (let stage = 0; ; stage++) {
+        try {
+          const result = await this.deps.engine.evaluate(input);
+          if (!ownsTrade()) return null;
+          if (!this.deps.engine.canTrade(this.now())) {
+            if (attempted.size > 0) throw new TradingError("매매 데이터 수집 중 주문 실행 시간(09:00~09:10)이 종료되었습니다.");
+            return null;
+          }
+          if (attempted.size > 0) {
+            this.deps.database.sqlite.transaction(() => {
+              if (!ownsTrade()) return;
+              this.event("주문 판단 중 누락 데이터 자동 수집 완료 · 판단 재개", "system", "INFO", row.id);
+            }).immediate();
+          }
+          return { result, collected: attempted.size > 0 };
+        } catch (error) {
+          if (!(error instanceof TradingDataRequired)) throw error;
+          if (!ownsTrade()) return null;
+          const repairRequired = (error.need.repairs?.length ?? 0) > 0;
+          const canCollectInline = Boolean(this.deps.prepareData) && !repairRequired;
+          const needKey = JSON.stringify(error.need);
+          if (!canCollectInline || attempted.has(needKey) || stage >= maxInlineStages) {
+            const detail = attempted.has(needKey)
+              ? `자동 수집 후에도 데이터가 준비되지 않았습니다: ${[error.message, attempted.get(needKey)].filter(Boolean).join(" · ")}`
+              : stage >= maxInlineStages
+                ? `매매 데이터 자동 수집 단계가 한도를 초과했습니다: ${error.message}`
+                : error.message;
+            const handled = this.deps.database.sqlite.transaction(() => {
+              if (!ownsTrade()) return true;
+              if (!this.deps.prepareData || !this.isPaper) return false;
+              this.fail(detail);
+              // 확인된 결손 복구는 OFF 상태에서 이어가고, 같은 미수집 반복은 재수집하지 않는다.
+              if (repairRequired) this.prepareData(this.control().revision, "system", error.need);
+              return true;
+            }).immediate();
+            if (handled) return null;
+            throw new TradingError(detail);
+          }
+          if (!this.deps.engine.canTrade(this.now())) {
+            throw new TradingError(`매매 데이터 수집 중 주문 실행 시간(09:00~09:10)이 종료되었습니다: ${error.message}`);
+          }
+          updateActivity(`매매 데이터 자동 수집 중 · ${error.message}`);
+          let diagnostics: string | void;
+          try {
+            diagnostics = await this.deps.prepareData!(
+              error.need,
+              (message) => updateActivity(message),
+              () => !ownsTrade() || !this.deps.engine.canTrade(this.now()),
+            );
+          } catch (prepareError) {
+            if (!ownsTrade()) return null;
+            if (!this.deps.engine.canTrade(this.now())) {
+              throw new TradingError(`매매 데이터 수집 중 주문 실행 시간(09:00~09:10)이 종료되었습니다: ${error.message}`);
+            }
+            throw new TradingError(`매매 데이터 자동 수집 실패: ${prepareError instanceof Error ? prepareError.message : "수집 오류"}`);
+          }
+          if (!ownsTrade()) return null;
+          if (!this.deps.engine.canTrade(this.now())) {
+            throw new TradingError(`매매 데이터 수집 중 주문 실행 시간(09:00~09:10)이 종료되었습니다: ${error.message}`);
+          }
+          attempted.set(needKey, diagnostics);
+          updateActivity("매매 데이터 수집 완료 · 전략 재판단 중");
+        }
+      }
+    } finally {
+      if (this.leaseExtensionRevision === revision) this.leaseExtensionRevision = null;
+    }
+  }
+
   private async trade(row:DeploymentRow) {
     if(this.now()-(this.control().syncedAtMs??0)>20_000)await this.refresh();
     const control=this.control();let current=this.current();
@@ -973,23 +1069,22 @@ export class TradingService {
       deployment = this.deployment(current);
     }
     if(!this.deps.engine.canTrade(this.now()))return;
-    let result: Awaited<ReturnType<TradingDecisionEngine["evaluate"]>>;
-    try { result=await this.deps.engine.evaluate({deployment,portfolio,cashKrw:this.strategyCash(current),checkpoint:current.checkpoint,warmupOnly:false}); }
-    catch(error) {
-      if(error instanceof TradingDataRequired) {
-        const handled = this.deps.database.sqlite.transaction(() => {
+    const evaluated = await this.evaluateForTrade(current, control.revision, deployment, portfolio);
+    if (!evaluated) return;
+    const { result, collected } = evaluated;
+    if (current.lastDecisionAtMs !== null && result.barTsMs <= current.lastDecisionAtMs) {
+      if (collected) {
+        this.deps.database.sqlite.transaction(() => {
           const latestControl = this.control(), latestRow = this.current();
-          if(this.stopping||latestControl.revision!==control.revision||latestRow?.id!==row.id||latestRow.status!=="ACTIVE"||latestControl.executorToken!==this.token)return true;
-          if(!this.deps.prepareData||!this.isPaper)return false;
-          this.fail(error.message);
-          this.prepareData(this.control().revision,"system",error.need);
-          return true;
+          if (this.stopping || latestControl.executorToken !== this.token || latestControl.revision !== control.revision || latestRow?.id !== row.id || latestRow.status !== "ACTIVE") return;
+          this.db.update(tradingDeployments).set({
+            activity: "활성 · 다음 거래일의 유효한 신호를 기다립니다." + entryHoldSummary(result.entryHolds, result.actionGapHolds),
+            updatedAtMs: this.now(),
+          }).where(eq(tradingDeployments.id, row.id)).run();
         }).immediate();
-        if(handled)return;
       }
-      throw error;
+      return;
     }
-    if(current.lastDecisionAtMs!==null&&result.barTsMs<=current.lastDecisionAtMs)return;
     await this.refresh();
     this.assertSend(row.id,control.revision);
     const snapshot=this.snapshot();const manual=new Set(snapshot.positions.filter(p=>p.deploymentId!==row.id).map(p=>p.symbol));
@@ -1118,12 +1213,12 @@ export class TradingService {
   /** 테스트는 실제 주문 대신 주입된 증권사 포트로 동일한 실행 경계를 검증한다. */
   tick():Promise<void> {
     if (this.running) {
-      if (!this.stopping && this.upgradingRevision !== null) {
-        // 새 버전의 자료 수집이 길어져도 현재 소유한 임대만 연장한다.
+      if (!this.stopping && this.leaseExtensionRevision !== null) {
+        // 자료 수집이 길어져도 현재 소유한 임대만 연장한다.
         const now = this.now();
         this.db.update(tradingControl).set({ executorExpiresAtMs: now + LEASE_MS }).where(and(
           eq(tradingControl.singleton, this.slot), eq(tradingControl.executorToken, this.token),
-          eq(tradingControl.revision, this.upgradingRevision),
+          eq(tradingControl.revision, this.leaseExtensionRevision),
           sql`${tradingControl.executorExpiresAtMs} > ${now} AND ${tradingControl.executorExpiresAtMs} <= ${now + LEASE_MS / 2}`,
         )).run();
       }
