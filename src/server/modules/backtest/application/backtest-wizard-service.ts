@@ -36,9 +36,21 @@ export class BacktestWizardService {
     return this.get(ownerId, id);
   }
 
-  private children(row: Row) {
+  /** sync는 상태·시각만 비교하므로 대용량 JSON과 error를 건너뛰고 커버링 인덱스를 사용한다. */
+  private syncChildren(row: Row) {
     const preparation = this.database.sqlite.prepare(`SELECT p.id, p.status, p.updated_at_ms AS updatedAtMs,
-      p.error, p.request_json AS requestJson, p.cancel_requested AS cancelRequested
+      p.cancel_requested AS cancelRequested
+      FROM preparation_wizard_references r JOIN backtest_preparation_jobs p ON p.id=r.preparation_job_id
+      WHERE r.user_id=? AND r.context=?`).get(row.ownerId, row.id) as Omit<Child, "error"> | undefined;
+    const backtest = row.backtestJobId ? this.database.sqlite.prepare(`SELECT id, status,
+      coalesce(completed_at_ms,last_received_at_ms,last_progress_at_ms,started_at_ms,created_at_ms) AS updatedAtMs
+      FROM backtest_jobs WHERE id=?`).get(row.backtestJobId) as Omit<Child, "error"> | undefined : undefined;
+    return { preparation, backtest };
+  }
+
+  private children(row: Row, includeRequestJson = true) {
+    const preparation = this.database.sqlite.prepare(`SELECT p.id, p.status, p.updated_at_ms AS updatedAtMs,
+      p.error, ${includeRequestJson ? "p.request_json AS requestJson," : "NULL AS requestJson,"} p.cancel_requested AS cancelRequested
       FROM preparation_wizard_references r JOIN backtest_preparation_jobs p ON p.id=r.preparation_job_id
       WHERE r.user_id=? AND r.context=?`).get(row.ownerId, row.id) as PreparationChild | undefined;
     const backtest = row.backtestJobId ? this.database.sqlite.prepare(`SELECT id, status,
@@ -52,12 +64,12 @@ export class BacktestWizardService {
       .where(and(ownerId ? eq(backtestWizardJobs.ownerId, ownerId) : undefined,
         notInArray(backtestWizardJobs.status, ["COMPLETED", "CANCELLED"]))).all();
     for (const row of rows) {
-      const { preparation, backtest } = this.children(row);
+      const { preparation, backtest } = this.syncChildren(row);
       this.syncRow(row, preparation, backtest);
     }
   }
 
-  private syncRow(row: Row, preparation: Child | undefined, backtest: Child | undefined): Row {
+  private syncRow(row: Row, preparation: Omit<Child, "error"> | undefined, backtest: Omit<Child, "error"> | undefined): Row {
     if (row.status === "COMPLETED" || row.status === "CANCELLED") return row;
     const child = backtest ?? preparation;
     const status = backtest?.status === "COMPLETED" ? "COMPLETED"
@@ -72,9 +84,10 @@ export class BacktestWizardService {
     return { ...row, ...updated };
   }
 
-  get(ownerId: string, id: string): BacktestWizardJob {
+  get(ownerId: string, id: string, options: { includePreparationInput?: boolean } = {}): BacktestWizardJob {
+    const includePreparationInput = options.includePreparationInput ?? true;
     const stored = requireWizard(this.database, ownerId, id);
-    const { preparation, backtest } = this.children(stored);
+    const { preparation, backtest } = this.children(stored, includePreparationInput);
     const row = this.syncRow(stored, preparation, backtest);
     const child = backtest ?? preparation;
     let phase = "설정 입력 대기";
@@ -94,10 +107,12 @@ export class BacktestWizardService {
         : "버전 변경 감지 · 유니버스 자동 재준비 중";
     }
     let preparationInput: BacktestWizardJob["preparationInput"] = null;
-    try {
-      const parsed = preparation ? preparationInputSchema.safeParse(JSON.parse(preparation.requestJson)) : null;
-      if (parsed?.success) preparationInput = parsed.data;
-    } catch { /* 손상된 이전 요청 때문에 복구 실패 안내까지 숨기지 않는다. */ }
+    if (includePreparationInput && preparation?.requestJson) {
+      try {
+        const parsed = preparationInputSchema.safeParse(JSON.parse(preparation.requestJson));
+        if (parsed.success) preparationInput = parsed.data;
+      } catch { /* 손상된 이전 요청 때문에 복구 실패 안내까지 숨기지 않는다. */ }
+    }
     return {
       id: row.id, sourceJobId: row.sourceJobId, currentStep: row.currentStep as BacktestWizardPageStep,
       status: row.status as BacktestWizardJob["status"], phase,

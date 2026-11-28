@@ -6,6 +6,7 @@ export interface NotificationItem {
   severity: NotificationSeverity;
   title: string;
   body: string | null;
+  bodyTruncated?: boolean;
   link: string | null;
   read: boolean;
   createdAtMs: number;

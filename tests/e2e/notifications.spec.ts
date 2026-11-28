@@ -110,7 +110,11 @@ test("관련 대상의 일시적인 오류와 삭제를 구분한다", async ({ 
   const item = { id: "linked", type: "data-sync", severity: "error", title: "연결된 알림", body: null, link: "/backtests/missing-test", read: true, createdAtMs: Date.now() };
   await page.route(/\/api\/v1\/notifications(?:\?.*)?$/, (route) => route.fulfill({ json: { notifications: [item], total: 1, selectionCount: 1 } }));
   let status = 500;
-  await page.route("**/api/v1/backtests/missing-test", (route) => route.fulfill({ status, json: { error: "조회 실패" } }));
+  const methods: string[] = [];
+  await page.route("**/api/v1/backtests/missing-test", (route) => {
+    methods.push(route.request().method());
+    return route.fulfill({ status, json: { error: "조회 실패" } });
+  });
   await page.goto("/notifications");
   await page.getByRole("button", { name: "연결된 알림 관련 화면으로 이동" }).click();
   await expect(page.getByText("관련 화면을 확인하지 못했습니다. 다시 시도해 주세요.")).toBeVisible();
@@ -121,4 +125,37 @@ test("관련 대상의 일시적인 오류와 삭제를 구분한다", async ({ 
   await expect(page).toHaveURL(/\/backtests\/missing-test$/);
   await page.goBack();
   await expect(page.getByText("정보를 찾을 수 없습니다", { exact: false })).toBeVisible();
+  expect(methods).toEqual(["HEAD", "HEAD"]);
+});
+
+// 잘린 본문 알림은 목록에서 첫 줄만 받고, 펼칠 때 단건 상세 API로 전체 내용을 불러온다.
+test("잘린 알림 본문은 펼칠 때 단건 API로 전체 내용을 불러온다", async ({ page }) => {
+  await login(page);
+  const truncatedItem = {
+    id: "truncated-1",
+    type: "backtest",
+    severity: "error",
+    title: "긴 오류 알림",
+    body: "첫 줄 요약",
+    bodyTruncated: true,
+    link: null,
+    read: false,
+    createdAtMs: Date.now(),
+  };
+  let detailCalls = 0;
+  await page.route(/\/api\/v1\/notifications(?:\?.*)?$/, (route) =>
+    route.fulfill({ json: { notifications: [truncatedItem], total: 1, selectionCount: 1 } }),
+  );
+  await page.route("**/api/v1/notifications/truncated-1", (route) => {
+    detailCalls += 1;
+    return route.fulfill({
+      json: { notification: { ...truncatedItem, body: "첫 줄 요약\n두 번째 상세 내용" } },
+    });
+  });
+  await page.goto("/notifications");
+  await expect(page.getByText("첫 줄 요약", { exact: true })).toBeVisible();
+  expect(detailCalls).toBe(0);
+  await page.getByRole("button", { name: "긴 오류 알림 설명 자세히 보기", exact: true }).click();
+  await expect(page.getByText("두 번째 상세 내용")).toBeVisible();
+  expect(detailCalls).toBe(1);
 });

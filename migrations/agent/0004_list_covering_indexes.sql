@@ -1,0 +1,2 @@
+CREATE INDEX `idx_backtest_jobs_center` ON `backtest_jobs` (`status`,`completed_at_ms`,`created_at_ms`,`started_at_ms`,`last_progress_at_ms`,`last_received_at_ms`,`id`);--> statement-breakpoint
+CREATE INDEX `idx_preparation_jobs_center` ON `backtest_preparation_jobs` (`status`,`cancel_requested`,`completed_at_ms`,`updated_at_ms`,`created_at_ms`,`id`);

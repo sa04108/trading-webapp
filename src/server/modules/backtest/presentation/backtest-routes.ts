@@ -81,7 +81,7 @@ import type {
   JobOrchestrator,
   JobEvent,
 } from "../application/job-orchestrator.js";
-import type { BacktestJobRow, JobQueue } from "../application/job-queue.js";
+import type { BacktestJobRow, BacktestJobSummaryRow, JobQueue } from "../application/job-queue.js";
 import type { ExecutionProgress } from "../../../../shared/execution-progress.js";
 import type { ResultsService } from "../application/results-service.js";
 import { rebaseStoredRequest } from "../application/stored-request.js";
@@ -138,7 +138,7 @@ export interface BacktestRouteDeps {
   readonly dataRoot: string;
   readonly maxQueuedBacktests: number;
   readonly maxBacktestBars?: () => number;
-  readonly executionProgress?: (job: BacktestJobRow) => ExecutionProgress | null;
+  readonly executionProgress?: (job: BacktestJobSummaryRow) => ExecutionProgress | null;
   readonly clock: Clock;
   readonly benchmarks: BenchmarkService;
   readonly isIntradayDraining: (id: string) => boolean;
@@ -170,7 +170,7 @@ const BACKTEST_PROGRESS_REVISIONS = new Map<
   { signature: string; revision: number }
 >();
 
-function serializeJob(job: BacktestJobRow, database?: DatabaseHandle, queuedProgress?: ExecutionProgress | null) {
+function serializeJob(job: BacktestJobSummaryRow, database?: DatabaseHandle, queuedProgress?: ExecutionProgress | null) {
   const agentName =
     job.agentId && job.agentId !== "server-local" && database
       ? (database.sqlite
@@ -455,7 +455,7 @@ export function registerBacktestRoutes(
   const comparisons = new BenchmarkComparisonService(deps.database.db, benchmarks, results);
   registerBenchmarkComparisonRoutes(app, comparisons, queue, requireAuth);
 
-  const serializeJobSummary = (job: BacktestJobRow) => ({
+  const serializeJobSummary = (job: BacktestJobSummaryRow) => ({
     ...serializeJob(job, deps.database, deps.executionProgress?.(job)),
     metrics: job.status === "COMPLETED" ? results.getMetricsSummary(job.id) : null,
   });
@@ -931,9 +931,19 @@ export function registerBacktestRoutes(
     };
   });
 
-  app.get(
+  // 알림 이동 전 존재 여부 확인은 전체 상세 JSON 파싱 없이 PK 조회만 수행한다.
+  app.head(
     "/backtests/:id",
     { preHandler: requireAuth },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      return reply.code(queue.exists(id) ? 204 : 404).send();
+    },
+  );
+
+  app.get(
+    "/backtests/:id",
+    { preHandler: requireAuth, exposeHeadRoute: false },
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const job = queue.getJob(id);

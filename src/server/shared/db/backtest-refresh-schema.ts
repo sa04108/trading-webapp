@@ -24,4 +24,5 @@ export const backtestRefreshJobs = sqliteTable("backtest_refresh_jobs", {
   uniqueIndex("idx_backtest_refresh_request").on(table.ownerId, table.requestId),
   index("idx_backtest_refresh_active").on(table.status, table.createdAtMs),
   index("idx_backtest_refresh_preparation").on(table.preparationJobId),
+  index("idx_backtest_refresh_center").on(table.ownerId, table.status, table.completedAtMs, table.updatedAtMs, table.createdAtMs, table.id),
 ]);

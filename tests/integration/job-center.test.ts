@@ -296,4 +296,31 @@ describe("작업 관찰·취소·이력 경계", () => {
     expect(notify).toHaveBeenCalledTimes(2);
     expect(events.listenerCount("job")).toBe(0);
   });
+
+  // 커버링 인덱스와 경량 HEAD 존재 확인이 대용량 JSON 스캔 없이 동작하는지 회귀를 잡는다.
+  it("작업 목록 집계는 대용량 JSON 테이블의 커버링 인덱스를 사용하고 HEAD로 백테스트 존재만 확인한다", async ({ ctx, cookie }) => {
+    const now = Date.now();
+    backtest(ctx.container, "completed-bt", "COMPLETED", now, { completedAtMs: now, universeScheduleJson: "invalid-json-must-not-be-parsed" });
+    preparation(ctx.container, "completed-prep", "COMPLETED", now);
+
+    const listRes = await ctx.app.inject({ method: "GET", url: "/api/v1/jobs?status=all", cookies: { session: cookie } });
+    expect(listRes.statusCode).toBe(200);
+    const list = listRes.json<JobsResponse>();
+    expect(list.jobs.map((job) => job.id)).toEqual(expect.arrayContaining(["backtest:completed-bt", "preparation:completed-prep"]));
+
+    expect((await ctx.app.inject({ method: "HEAD", url: "/api/v1/backtests/completed-bt" })).statusCode).toBe(401);
+    const headOk = await ctx.app.inject({ method: "HEAD", url: "/api/v1/backtests/completed-bt", cookies: { session: cookie } });
+    expect(headOk.statusCode).toBe(204);
+    expect(headOk.body).toBe("");
+    const headMissing = await ctx.app.inject({ method: "HEAD", url: "/api/v1/backtests/missing-bt", cookies: { session: cookie } });
+    expect(headMissing.statusCode).toBe(404);
+
+    const sqlite = ctx.container.database.sqlite;
+    const btPlan = (sqlite.prepare("EXPLAIN QUERY PLAN SELECT id, status, created_at_ms, coalesce(completed_at_ms, last_received_at_ms, last_progress_at_ms, started_at_ms, created_at_ms) FROM backtest_jobs").all() as Array<{ detail: string }>).map((r) => r.detail).join(" ");
+    expect(btPlan).toContain("COVERING INDEX idx_backtest_jobs_center");
+    const prepPlan = (sqlite.prepare("EXPLAIN QUERY PLAN SELECT id, status, cancel_requested, created_at_ms, updated_at_ms, completed_at_ms FROM backtest_preparation_jobs").all() as Array<{ detail: string }>).map((r) => r.detail).join(" ");
+    expect(prepPlan).toContain("COVERING INDEX idx_preparation_jobs_center");
+    const intradayPlan = (sqlite.prepare("EXPLAIN QUERY PLAN SELECT id, status, created_at_ms, updated_at_ms FROM intraday_runs WHERE owner_id=?").all("owner") as Array<{ detail: string }>).map((r) => r.detail).join(" ");
+    expect(intradayPlan).toContain("COVERING INDEX idx_intraday_runs_center");
+  });
 });

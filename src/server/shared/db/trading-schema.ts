@@ -60,6 +60,7 @@ export const tradingToggleJobs = sqliteTable("trading_toggle_jobs", {
   uniqueIndex("trading_toggle_active_slot").on(table.accountSlot).where(sql`${table.finishedAtMs} IS NULL`),
   index("trading_toggle_deployment_created").on(table.deploymentId, table.createdAtMs),
   index("trading_toggle_finished").on(table.finishedAtMs),
+  index("idx_trading_toggle_center").on(table.ownerId, table.status, table.finishedAtMs, table.updatedAtMs, table.createdAtMs, table.id),
 ]);
 
 export const tradingOrders = sqliteTable("trading_orders", {

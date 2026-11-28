@@ -232,6 +232,13 @@
       "when": 1795102883040,
       "tag": "0032_intraday_history_index",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1795850554793,
+      "tag": "0033_list_covering_indexes",
+      "breakpoints": true
     }
   ]
 }

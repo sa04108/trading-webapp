@@ -29,6 +29,13 @@
       "when": 1794963437803,
       "tag": "0003_retire_seed_batches",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1795850555849,
+      "tag": "0004_list_covering_indexes",
+      "breakpoints": true
     }
   ]
 }

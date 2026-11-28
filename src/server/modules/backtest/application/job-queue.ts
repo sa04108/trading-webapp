@@ -2,7 +2,7 @@ import { assertSubmissionSnapshot, type SubmissionSnapshot } from "./submission-
 import { preserveCompletedWizards } from "./backtest-wizard-state.js";
 import { EventEmitter } from "node:events";
 import {
-  and, asc, count, desc, eq, getTableColumns, inArray, isNull, sql,
+  and, asc, count, desc, eq, inArray, isNull, sql,
 } from "drizzle-orm";
 import type {
   HistoryGroup,
@@ -37,6 +37,37 @@ export type BacktestJobStatus =
   | "INTERRUPTED";
 
 export type BacktestJobRow = typeof backtestJobs.$inferSelect;
+
+/** 목록 응답에 필요한 경량 컬럼만 선택해 universe_json·universe_schedule_json 로드를 피한다. */
+const BACKTEST_JOB_SUMMARY_SELECTION = {
+  id: backtestJobs.id,
+  status: backtestJobs.status,
+  strategyId: backtestJobs.strategyId,
+  requestJson: backtestJobs.requestJson,
+  progressBars: backtestJobs.progressBars,
+  totalBars: backtestJobs.totalBars,
+  estimatedBars: backtestJobs.estimatedBars,
+  leaseFailures: backtestJobs.leaseFailures,
+  progressLabel: backtestJobs.progressLabel,
+  executionActivity: backtestJobs.executionActivity,
+  activityStartedAtMs: backtestJobs.activityStartedAtMs,
+  lastProgressAtMs: backtestJobs.lastProgressAtMs,
+  lastReceivedAtMs: backtestJobs.lastReceivedAtMs,
+  resultTransferBytes: backtestJobs.resultTransferBytes,
+  resultTransferTotalBytes: backtestJobs.resultTransferTotalBytes,
+  error: backtestJobs.error,
+  agentId: backtestJobs.agentId,
+  attempt: backtestJobs.attempt,
+  cloneSourceJobId: backtestJobs.cloneSourceJobId,
+  createdAtMs: backtestJobs.createdAtMs,
+  startedAtMs: backtestJobs.startedAtMs,
+  completedAtMs: backtestJobs.completedAtMs,
+} as const;
+
+export type BacktestJobSummaryRow = Pick<
+  BacktestJobRow,
+  keyof typeof BACKTEST_JOB_SUMMARY_SELECTION
+>;
 
 export interface EnqueueMetadata {
   readonly submissionSnapshot?: SubmissionSnapshot;
@@ -587,6 +618,14 @@ export class JobQueue {
     return recover.immediate();
   }
 
+  exists(jobId: string): boolean {
+    return Boolean(
+      this.handle.sqlite
+        .prepare("SELECT 1 FROM backtest_jobs WHERE id = ?")
+        .get(jobId),
+    );
+  }
+
   getJob(jobId: string): BacktestJobRow | null {
     return (
       this.db
@@ -632,7 +671,7 @@ export class JobQueue {
     limit = 50,
     offset = 0,
     options: Partial<Pick<HistoryQuery, "strategyId" | "sort" | "dir">> = {},
-  ): BacktestJobRow[] {
+  ): BacktestJobSummaryRow[] {
     const periodEnd = sql`json_extract(${backtestJobs.requestJson}, '$.period.to')`;
     const duration = sql`julianday(${periodEnd}) - julianday(json_extract(${backtestJobs.requestJson}, '$.period.from'))`;
     const columns = {
@@ -644,7 +683,7 @@ export class JobQueue {
     };
     const column = columns[options.sort ?? "createdAt"];
     return this.db
-      .select(getTableColumns(backtestJobs))
+      .select(BACKTEST_JOB_SUMMARY_SELECTION)
       .from(backtestJobs)
       .leftJoin(backtestMetrics, eq(backtestMetrics.jobId, backtestJobs.id))
       .where(this.topLevelWhere(options.strategyId))

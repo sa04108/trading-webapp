@@ -24,7 +24,7 @@ export const systemApiMetadata: Record<string, ApiReferenceMetadata> = {
   'GET /api/v1/notifications': {
     title: '알림 목록', description: '최신순으로 최대 200개를 조회합니다. severity를 지정하면 해당 심각도의 알림을 먼저 필터링한 뒤 조회 상한을 적용합니다.',
     parameters: [{ name: 'severity', in: 'query', type: 'info | error', required: false, description: '생략하면 전체 알림, error이면 오류 알림만 조회합니다.', example: 'error' }],
-    responses: [response(200, 'notifications 배열과 total, selectionCount. GET의 selectionCount는 total과 같습니다. total은 필터에 맞는 전체 개수이며 200개 조회 상한을 적용하지 않습니다. 각 항목은 id, type, severity, title, body, link, read, createdAtMs를 포함합니다.'), response(400, '지원하지 않는 severity 값.')],
+    responses: [response(200, 'notifications 배열과 total, selectionCount. GET의 selectionCount는 total과 같습니다. total은 필터에 맞는 전체 개수이며 200개 조회 상한을 적용하지 않습니다. 각 항목은 id, type, severity, title, body(목록 미리보기), bodyTruncated, link, read, createdAtMs를 포함하며 전체 본문은 GET /api/v1/notifications/:id로 조회합니다.'), response(400, '지원하지 않는 severity 값.')],
   },
   'POST /api/v1/auth/login': {
     title: '로그인', authentication: 'PUBLIC', description: '암호를 확인하고 서명된 HttpOnly 세션 쿠키를 발급합니다. TOTP_REQUIRED이면 추가 인증이 필요합니다.',

@@ -10,7 +10,7 @@ import { useListSelection, type ListSelectionRequest } from "@/components/use-li
 import { api, ApiError } from "@/lib/api-client";
 import { formatRelativeTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { notificationsQueryOptions, useNotifications } from "./api";
+import { notificationsQueryOptions, useNotificationDetail, useNotifications } from "./api";
 import { targetApiPath } from "./link-target";
 import {
   clearTargetMissing,
@@ -33,6 +33,10 @@ function NotificationRowBody({
   checking: boolean;
   onOpen?: () => void;
 }) {
+  const detail = useNotificationDetail(item.id, expanded && Boolean(item.bodyTruncated));
+  const displayedBody = expanded && item.bodyTruncated
+    ? (detail.data?.notification.body ?? item.body)
+    : item.body;
   return (
     <>
       {item.severity === "error" ? (
@@ -57,7 +61,7 @@ function NotificationRowBody({
             </Button>
           )}
         </span>
-        {item.body && (
+        {displayedBody && (
           <span
             className={cn(
               "block text-sm text-muted-foreground",
@@ -67,7 +71,17 @@ function NotificationRowBody({
               expanded ? "whitespace-pre-wrap wrap-anywhere" : "truncate",
             )}
           >
-            {item.body}
+            {displayedBody}
+          </span>
+        )}
+        {expanded && item.bodyTruncated && detail.isFetching && !detail.data && (
+          <span className="mt-1 block text-xs text-muted-foreground">
+            전체 내용을 불러오는 중…
+          </span>
+        )}
+        {expanded && item.bodyTruncated && detail.isError && (
+          <span className="mt-1 block text-xs text-destructive">
+            전체 내용을 불러오지 못했습니다.
           </span>
         )}
         {missing && (
@@ -149,7 +163,8 @@ export function NotificationsPage() {
     try {
       await queryClient.fetchQuery({
         queryKey: ["notifications", "target", probe],
-        queryFn: () => api(probe),
+        // 대상 존재 확인만 필요하므로 본문 직렬화를 피하는 HEAD 요청을 사용한다.
+        queryFn: () => api<void>(probe, { method: "HEAD" }),
         // 응답 없음·오류 코드 판정에 재시도를 끼우면 클릭이 몇 초씩 멎는다
         retry: false,
         staleTime: 0,

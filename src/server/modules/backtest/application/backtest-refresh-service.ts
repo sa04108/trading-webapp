@@ -69,6 +69,25 @@ export class BacktestRefreshService {
     return this.dto(this.owned(ownerId, id));
   }
 
+  /** 목록 표시에는 큰 요청·경고 JSON을 읽지 않고 준비 상태도 한 번만 조회한다. */
+  getSummary(ownerId: string, id: string) {
+    const row = this.deps.database.db.select({
+      id: backtestRefreshJobs.id,
+      ownerId: backtestRefreshJobs.ownerId,
+      sourceJobId: backtestRefreshJobs.sourceJobId,
+      actionJson: backtestRefreshJobs.actionJson,
+      status: backtestRefreshJobs.status,
+      preparationJobId: backtestRefreshJobs.preparationJobId,
+      error: backtestRefreshJobs.error,
+      resultHref: backtestRefreshJobs.resultHref,
+      createdAtMs: backtestRefreshJobs.createdAtMs,
+      completedAtMs: backtestRefreshJobs.completedAtMs,
+    }).from(backtestRefreshJobs).where(eq(backtestRefreshJobs.id, id)).get();
+    if (!row || row.ownerId !== ownerId) throw new BacktestRefreshError("데이터 업데이트 작업을 찾을 수 없습니다.", 404);
+    const preparation = row.preparationJobId ? this.deps.preparation.get(row.preparationJobId) : null;
+    return { refresh: this.dto(row, preparation), preparation };
+  }
+
   retry(ownerId: string, id: string): BacktestRefreshJob {
     const row = this.owned(ownerId, id);
     if (row.status !== "FAILED" && row.status !== "CANCELLED")
@@ -114,10 +133,15 @@ export class BacktestRefreshService {
     return current && activeStatuses.includes(current.status) ? current : null;
   }
 
-  private dto(row: BacktestRefreshRow): BacktestRefreshJob {
+  private dto(
+    row: Pick<BacktestRefreshRow, "id" | "sourceJobId" | "actionJson" | "status" | "preparationJobId" | "error" | "resultHref" | "createdAtMs" | "completedAtMs">,
+    loadedPreparation?: ReturnType<BacktestPreparationOrchestrator["get"]>,
+  ): BacktestRefreshJob {
     const action = backtestRefreshActionSchema.parse(JSON.parse(row.actionJson));
     const status = row.status as BacktestRefreshStatus;
-    const preparation = row.preparationJobId ? this.deps.preparation.get(row.preparationJobId) : null;
+    const preparation = loadedPreparation !== undefined
+      ? loadedPreparation
+      : (row.preparationJobId ? this.deps.preparation.get(row.preparationJobId) : null);
     const messages: Record<BacktestRefreshStatus, string> = {
       QUEUED: "최신 데이터 준비를 기다리고 있습니다.",
       PREPARING: "유니버스 준비가 끝나면 요청한 작업을 자동으로 시작합니다.",
