@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 /**
@@ -18,5 +19,10 @@ export const notifications = sqliteTable(
     read: integer("read", { mode: "boolean" }).notNull().default(false),
     createdAtMs: integer("created_at_ms").notNull(),
   },
-  (table) => [index("idx_notifications_created").on(table.createdAtMs)],
+  (table) => [
+    index("idx_notifications_created").on(table.createdAtMs),
+    index("idx_notifications_created_id").on(table.createdAtMs, table.id),
+    index("idx_notifications_severity_created").on(table.severity, table.createdAtMs, table.id),
+    index("idx_notifications_unread").on(table.read).where(sql`${table.read} = 0`),
+  ],
 );

@@ -27,7 +27,15 @@ export const backtestValidations = sqliteTable(
     createdAtMs: integer("created_at_ms").notNull(),
     completedAtMs: integer("completed_at_ms"),
   },
-  (table) => [index("idx_validation_source").on(table.sourceJobId)],
+  (table) => [
+    index("idx_validation_source").on(table.sourceJobId),
+    index("idx_backtest_validations_center").on(
+      table.status,
+      table.completedAtMs,
+      table.createdAtMs,
+      table.id,
+    ),
+  ],
 );
 
 /** 준비 참조는 위저드와 분리하며, 작업 연결은 enqueue와 같은 트랜잭션에서 저장한다. */

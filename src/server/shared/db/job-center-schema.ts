@@ -19,4 +19,7 @@ export const backgroundJobHistory = sqliteTable("background_job_history", {
   updatedAtMs: integer("updated_at_ms").notNull(),
   finishedAtMs: integer("finished_at_ms"),
   snapshotJson: text("snapshot_json").notNull(),
-}, (t) => [index("idx_background_jobs_finished").on(t.finishedAtMs)]);
+}, (t) => [
+  index("idx_background_jobs_finished").on(t.finishedAtMs),
+  index("idx_background_jobs_center").on(t.status, t.finishedAtMs, t.updatedAtMs, t.createdAtMs, t.id),
+]);

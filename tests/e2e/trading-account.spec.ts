@@ -225,7 +225,7 @@ test("데이터 복구 상태를 확인하고 실패 후 재시도해도 자동 
   await page.goto("/trading");
   await page.getByRole("button", { name: "데이터 확인·복구" }).click();
   await expect(page.getByRole("button", { name: "데이터 준비 중" })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "자동 매매 OFF" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "자동 매매 OFF" })).toBeEnabled();
   expect(revisions).toEqual([17]);
   const before = reads;
   current = { ...current, revision: 19, dataPreparation: { status: "FAILED", message: "005930 2024: 자본변동 결손" }, deployment: { ...current.deployment!, lastError: "005930 2024: 자본변동 결손" } };

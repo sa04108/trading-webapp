@@ -177,7 +177,7 @@ describe("모의투자 실행 경계", () => {
     expect(f.service.snapshot()).toMatchObject({ deployment: { status: "INACTIVE", lastDecisionAtMs: null }, orders: [], toggleJob: { status: "INTERRUPTED" } });
   });
   const repairNeed: TradingDataNeed = { masterDates: [], priceRange: null, financial: null, actions: null, entries: [], repairs: [{ kind: "CORPORATE_ACTION", symbol: "005930", year: 2025 }] };
-  it("활성화 중 결손은 자동 수집·재검증하고 완료 후에도 OFF와 잔고를 유지한다", async () => {
+  it("활성화 중 결손은 자동 수집·재검증하고 완료 후 바로 ACTIVE 상태로 전환한다", async () => {
     const f = fixture(true); await f.service.tick();
     await f.service.register(setup, f.service.snapshot().revision, "user");
     const evaluate = vi.mocked(f.engine.evaluate);
@@ -186,23 +186,201 @@ describe("모의투자 실행 경계", () => {
     const gate = { promise: new Promise<void>((resolve) => { release = resolve; }), resolve: () => release() };
     cleanup.unshift(async () => gate.resolve());
     f.prepareData.mockImplementationOnce(async (_need, progress) => { progress("005930 2025년 자본변동 복구 중"); await gate.promise; });
-    const started = await f.service.requestToggle("activate", f.service.snapshot().revision, "user");
-    expect(started.deployment?.status).toBe("INACTIVE");
-    expect(started.dataPreparation?.status).toBe("RUNNING");
-    expect(started.toggleJob).toMatchObject({ action: "activate", status: "RUNNING" });
+    const startRevision = f.service.snapshot().revision;
+    const activation = f.service.requestToggle("activate", startRevision, "user");
     await vi.waitFor(() => expect(f.service.snapshot().dataPreparation?.message).toContain("005930 2025년"));
+    expect(f.service.snapshot()).toMatchObject({
+      deployment: { status: "INACTIVE" },
+      dataPreparation: { status: "RUNNING" },
+      toggleJob: { action: "activate", status: "RUNNING", message: expect.stringContaining("005930 2025년") },
+    });
     expect(f.prepareData.mock.calls[0]?.[0]).toEqual(repairNeed);
-    expect(f.service.prepareData(f.service.snapshot().revision, "user").dataPreparation?.status).toBe("RUNNING");
-    await expect(f.service.activate(f.service.snapshot().revision, "user")).rejects.toThrow("데이터 준비 중");
+    expect(f.service.requestToggle("activate", startRevision, "user")).toBe(activation);
+    expect(() => f.service.prepareData(f.service.snapshot().revision, "user")).toThrow("활성화가 진행 중");
+    await expect(f.service.activate(f.service.snapshot().revision, "user")).rejects.toThrow("활성화가 이미 진행 중");
     gate.resolve();
-    await vi.waitFor(() => expect(f.service.snapshot().dataPreparation?.status).toBe("READY"));
+    const enabled = await activation;
     expect(f.prepareData).toHaveBeenCalledTimes(1);
     expect(evaluate.mock.calls.at(-1)?.[0].warmupOnly).toBe(true);
-    expect(f.service.snapshot()).toMatchObject({ deployment: { status: "INACTIVE", lastDecisionAtMs: null, lastError: null }, orders: [], positions: [], account: { cashBuyingPower: 100_000_000 } });
+    expect(enabled).toMatchObject({
+      deployment: { status: "ACTIVE", lastDecisionAtMs: 1, lastError: null },
+      dataPreparation: null,
+      toggleJob: { action: "activate", status: "COMPLETED", message: "자동 매매를 켰습니다." },
+      orders: [],
+      positions: [],
+      account: { cashBuyingPower: 100_000_000 },
+    });
     expect(f.broker.place).not.toHaveBeenCalled();
-    expect(f.service.snapshot().toggleJob).toMatchObject({ status: "FAILED", message: expect.stringContaining("다시 ON") });
-    const enabled = await f.service.requestToggle("activate", f.service.snapshot().revision, "user");
-    expect(enabled).toMatchObject({ deployment: { status: "ACTIVE" }, toggleJob: { action: "activate", status: "COMPLETED" } });
+  });
+
+  it("활성화 중 전략 버전 자동 업데이트와 다단계 데이터 준비를 한 번의 ON으로 마치고 바로 ACTIVE가 된다", async () => {
+    const f = fixture(true); await f.service.tick();
+    await f.service.register(setup, f.service.snapshot().revision, "user");
+    f.setArtifacts([artifact(oldHash, "1", false), artifact(newHash, "2", true)]);
+    const indexNeed: TradingDataNeed = {
+      masterDates: [],
+      priceRange: null,
+      financial: null,
+      actions: null,
+      entries: [],
+      marketIndex: { from: "2025-02-28", to: "2026-11-23", tradeFrom: "2026-11-20", minimumBars: 200 },
+    };
+    const evaluate = vi.mocked(f.engine.evaluate);
+    evaluate
+      .mockRejectedValueOnce(new TradingDataRequired("KOSPI 지수 이력이 부족합니다", indexNeed))
+      .mockRejectedValueOnce(new TradingDataRequired("005930 2025년 자본변동 결손", repairNeed))
+      .mockResolvedValueOnce({ checkpoint: "upgraded", barTsMs: 3, orders: [] });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    cleanup.unshift(async () => release());
+    f.prepareData
+      .mockImplementationOnce(async (_need, progress) => { progress("KOSPI 지수 수집 중"); await gate; })
+      .mockImplementationOnce(async (_need, progress) => { progress("005930 2025년 자본변동 복구 중"); });
+    const startRevision = f.service.snapshot().revision;
+    const activation = f.service.requestToggle("activate", startRevision, "user");
+    await vi.waitFor(() => expect(f.service.snapshot().dataPreparation?.message).toContain("KOSPI 지수"));
+    // 전략 버전 자동 업데이트로 리비전이 증가한 뒤에도 중복 ON 요청을 같은 작업으로 합친다.
+    expect(f.service.snapshot().revision).toBe(startRevision + 1);
+    expect(f.service.requestToggle("activate", f.service.snapshot().revision, "user")).toBe(activation);
+    release();
+    const enabled = await activation;
+    expect(f.prepareData.mock.calls.map(([need]) => need)).toEqual([indexNeed, repairNeed]);
+    expect(enabled).toMatchObject({
+      deployment: { status: "ACTIVE", artifactHash: newHash, version: "2", lastDecisionAtMs: 3, lastError: null },
+      dataPreparation: null,
+      toggleJob: { action: "activate", status: "COMPLETED" },
+      orders: [],
+    });
+  });
+
+  it("활성화 중 같은 결손이 반복되거나 수집기가 실패하면 재수집하지 않고 OFF와 오류를 유지한다", async () => {
+    const f = fixture(true); await f.service.tick();
+    await f.service.register(setup, f.service.snapshot().revision, "user");
+    vi.mocked(f.engine.evaluate).mockRejectedValue(new TradingDataRequired("005930 2025년 자본변동 결손", repairNeed));
+    f.prepareData.mockResolvedValueOnce("005930 2025년 자본변동: 직전 발행주식수 앵커가 없습니다.");
+    await expect(f.service.requestToggle("activate", f.service.snapshot().revision, "user")).rejects.toMatchObject({ code: "STRATEGY_NOT_READY" });
+    expect(f.prepareData).toHaveBeenCalledTimes(1);
+    expect(f.service.snapshot()).toMatchObject({
+      deployment: { status: "INACTIVE", lastError: expect.stringContaining("직전 발행주식수 앵커가 없습니다.") },
+      dataPreparation: { status: "FAILED", message: expect.stringContaining("005930 2025년 자본변동 결손") },
+      toggleJob: { action: "activate", status: "FAILED", message: expect.stringContaining("직전 발행주식수 앵커가 없습니다.") },
+      orders: [],
+    });
+
+    f.prepareData.mockRejectedValueOnce(new Error("KRX 응답 지연"));
+    await expect(f.service.requestToggle("activate", f.service.snapshot().revision, "user")).rejects.toMatchObject({ code: "STRATEGY_NOT_READY" });
+    expect(f.prepareData).toHaveBeenCalledTimes(2);
+    expect(f.service.snapshot()).toMatchObject({
+      deployment: { status: "INACTIVE", lastError: expect.stringContaining("KRX 응답 지연") },
+      dataPreparation: { status: "FAILED", message: expect.stringContaining("KRX 응답 지연") },
+      toggleJob: { action: "activate", status: "FAILED", message: expect.stringContaining("KRX 응답 지연") },
+      orders: [],
+    });
+  });
+
+  it("활성화 데이터 준비 중 켜기를 취소하면 수집을 중단하고 OFF를 유지한다", async () => {
+    const f = fixture(true); await f.service.tick();
+    await f.service.register(setup, f.service.snapshot().revision, "user");
+    vi.mocked(f.engine.evaluate).mockRejectedValueOnce(new TradingDataRequired("005930 2025년 자본변동 결손", repairNeed));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    cleanup.unshift(async () => release());
+    let stoppedAfterCancel = false;
+    f.prepareData.mockImplementationOnce(async (_need, progress, shouldStop) => {
+      progress("005930 2025년 자본변동 복구 중");
+      await gate;
+      stoppedAfterCancel = shouldStop();
+      progress("취소 후 늦은 진행");
+    });
+    const rev = f.service.snapshot().revision;
+    const activation = f.service.requestToggle("activate", rev, "user");
+    await vi.waitFor(() => expect(f.service.snapshot().dataPreparation?.message).toContain("005930 2025년"));
+    const cancelled = await f.service.requestToggle("deactivate", rev, "user");
+    expect(cancelled).toMatchObject({
+      deployment: { status: "INACTIVE", lastError: null, activity: expect.stringContaining("취소") },
+      dataPreparation: null,
+      toggleJob: { action: "deactivate", status: "COMPLETED" },
+    });
+    release();
+    await expect(activation).rejects.toThrow("변경");
+    expect(stoppedAfterCancel).toBe(true);
+    expect(f.service.snapshot()).toMatchObject({
+      deployment: { status: "INACTIVE", lastError: null, lastDecisionAtMs: null },
+      dataPreparation: null,
+      orders: [],
+    });
+    expect(f.database.sqlite.prepare("SELECT action, status FROM trading_toggle_jobs ORDER BY rowid").all()).toEqual([
+      { action: "activate", status: "CANCELLED" },
+      { action: "deactivate", status: "COMPLETED" },
+    ]);
+  });
+
+  it("데이터 확인·복구가 진행 중일 때 ON을 선택하면 중복 수집 없이 완료 후 바로 ACTIVE가 되고 실패 시 그대로 실패한다", async () => {
+    const f = fixture(true); await f.service.tick();
+    await f.service.register(setup, f.service.snapshot().revision, "user");
+    vi.mocked(f.engine.evaluate).mockRejectedValueOnce(new TradingDataRequired("005930 2025년 자본변동 결손", repairNeed));
+    let releaseFirst!: () => void;
+    let emitSecondProgress!: () => void;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    cleanup.unshift(async () => releaseFirst());
+    f.prepareData.mockImplementationOnce(async (_need, progress) => {
+      progress("1차 자본변동 수집 중");
+      emitSecondProgress = () => progress("2차 자본변동 검증 중");
+      await firstGate;
+    });
+    f.service.prepareData(f.service.snapshot().revision, "user");
+    await vi.waitFor(() => expect(f.service.snapshot().dataPreparation?.message).toContain("1차 자본변동"));
+    const activation = f.service.requestToggle("activate", f.service.snapshot().revision, "user");
+    expect(f.service.snapshot().toggleJob).toMatchObject({ action: "activate", status: "RUNNING", message: expect.stringContaining("1차 자본변동") });
+    emitSecondProgress();
+    expect(f.service.snapshot().toggleJob).toMatchObject({ action: "activate", status: "RUNNING", message: expect.stringContaining("2차 자본변동") });
+    releaseFirst();
+    const enabled = await activation;
+    expect(f.prepareData).toHaveBeenCalledTimes(1);
+    expect(enabled).toMatchObject({
+      deployment: { status: "ACTIVE", lastError: null },
+      dataPreparation: null,
+      toggleJob: { action: "activate", status: "COMPLETED" },
+      orders: [],
+    });
+
+    await f.service.requestToggle("deactivate", enabled.revision, "user");
+    vi.mocked(f.engine.evaluate).mockRejectedValueOnce(new TradingDataRequired("005930 2025년 자본변동 결손", repairNeed));
+    let releaseFail!: () => void;
+    const failGate = new Promise<void>((resolve) => { releaseFail = resolve; });
+    cleanup.unshift(async () => releaseFail());
+    f.prepareData.mockImplementationOnce(async (_need, progress) => {
+      progress("실패 예정 수집 중");
+      await failGate;
+      throw new Error("원본 자료 응답 실패");
+    });
+    f.service.prepareData(f.service.snapshot().revision, "user");
+    await vi.waitFor(() => expect(f.service.snapshot().dataPreparation?.message).toContain("실패 예정"));
+    const failedActivation = f.service.requestToggle("activate", f.service.snapshot().revision, "user");
+    releaseFail();
+    await expect(failedActivation).rejects.toMatchObject({ code: "STRATEGY_NOT_READY" });
+    expect(f.prepareData).toHaveBeenCalledTimes(2);
+    expect(f.service.snapshot()).toMatchObject({
+      deployment: { status: "INACTIVE", lastError: expect.stringContaining("원본 자료 응답 실패") },
+      dataPreparation: { status: "FAILED", message: expect.stringContaining("원본 자료 응답 실패") },
+      toggleJob: { action: "activate", status: "FAILED", message: expect.stringContaining("원본 자료 응답 실패") },
+    });
+  });
+
+  it("활성화 데이터 준비 후 계좌 재동기화에 실패하면 ACTIVE로 전환하지 않고 진행 중 상태를 정리한다", async () => {
+    const f = fixture(false); await prepare(f);
+    vi.mocked(f.engine.evaluate).mockRejectedValueOnce(new TradingDataRequired("005930 2025년 자본변동 결손", repairNeed));
+    f.prepareData.mockImplementationOnce(async (_need, progress) => {
+      progress("005930 2025년 자본변동 복구 중");
+      f.broker.holdings.mockRejectedValueOnce(new Error("재동기화 잔고 조회 실패"));
+    });
+    await expect(f.service.requestToggle("activate", f.service.snapshot().revision, "user")).rejects.toMatchObject({ code: "BROKER_SYNC_FAILED" });
+    expect(f.service.snapshot()).toMatchObject({
+      deployment: { status: "INACTIVE", lastError: expect.stringContaining("재동기화 잔고 조회 실패") },
+      dataPreparation: null,
+      toggleJob: { action: "activate", status: "FAILED", message: expect.stringContaining("재동기화 잔고 조회 실패") },
+      orders: [],
+    });
   });
   it("동일 결손을 반복 수집하지 않으며 명시적 재시도에서 다시 검증한다", async () => {
     const f = fixture(true); await f.service.tick();

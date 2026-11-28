@@ -22,6 +22,14 @@ export const intradayCollections = sqliteTable(
   (t) => [
     index("intraday_collections_owner").on(t.ownerId, t.createdAtMs),
     index("intraday_collections_parent").on(t.parentRunId),
+    index("idx_intraday_collections_center").on(
+      t.ownerId,
+      t.parentRunId,
+      t.status,
+      t.updatedAtMs,
+      t.createdAtMs,
+      t.id,
+    ),
   ],
 );
 
@@ -45,5 +53,6 @@ export const intradayRuns = sqliteTable(
   (t) => [
     index("intraday_runs_owner").on(t.ownerId, t.createdAtMs),
     index("intraday_runs_history").on(t.ownerId, historyStrategyId, t.createdAtMs, t.id, historyMetrics, t.updatedAtMs),
+    index("idx_intraday_runs_center").on(t.ownerId, t.status, t.updatedAtMs, t.createdAtMs, t.id),
   ],
 );

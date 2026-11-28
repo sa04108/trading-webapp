@@ -18,8 +18,8 @@ export function registerNotificationRoutes(
   requireAuth: PreHandler,
 ): void {
   const list = (severity?: NotificationSeverity, excludeIds: readonly string[] = []) => {
-    const total = service.count(severity);
-    return { notifications: service.list(severity), total, selectionCount: excludeIds.length ? service.count(severity, excludeIds) : total };
+    const { total, selectionCount } = service.counts(severity, excludeIds);
+    return { notifications: service.listPreviews(severity), total, selectionCount };
   };
   app.get("/notifications", { preHandler: requireAuth }, async (request, reply) => {
     const query = z.object({ severity: z.enum(["error", "info"]).optional() }).safeParse(request.query);
@@ -115,6 +115,17 @@ export function registerNotificationRoutes(
         clearInterval(heartbeat);
         service.events.off("notification", listener);
       });
+    },
+  );
+
+  app.get(
+    "/notifications/:id",
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const notification = service.get(id);
+      if (!notification) return reply.code(404).send({ error: "알림을 찾을 수 없습니다." });
+      return { notification };
     },
   );
 }

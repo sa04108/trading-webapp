@@ -38,6 +38,9 @@ function verifyMetadata(bytes: Buffer, manifest: Manifest): void {
 export class StrategyArtifacts {
   private readonly archiveRoot: string;
   private readonly currentHash: string | null;
+  // 불변 아카이브 목록 조회가 5초 주기 틱마다 디스크 I/O·SHA-256을 반복하지 않도록 검증된 매니페스트를 캐시한다.
+  // 실제 실행 경로(bundlePath·load)는 매번 디스크에서 다시 검증해 변조를 차단한다.
+  private readonly manifestCache = new Map<string, Manifest>();
   constructor(options: { dataRoot: string; buildRoot?: string }) {
     this.archiveRoot = path.join(options.dataRoot, "trading-artifacts");
     mkdirSync(this.archiveRoot, { recursive: true });
@@ -60,6 +63,7 @@ export class StrategyArtifacts {
     }
     const archived = this.readArchive(manifest.artifactHash);
     if (canonical(archived) !== canonical(manifest)) throw new Error("보관된 전략 메타데이터가 현재 빌드와 다릅니다");
+    this.manifestCache.set(manifest.artifactHash, archived);
     this.currentHash = manifest.artifactHash;
   }
   private readArchive(hash: string): Manifest {
@@ -77,7 +81,11 @@ export class StrategyArtifacts {
     for (const dir of readdirSync(this.archiveRoot, { withFileTypes: true })) {
       if (!/^[a-f0-9]{64}$/.test(dir.name)) continue;
       if (!dir.isDirectory()) throw new Error("전략 보관 경로가 올바르지 않습니다");
-      const manifest = this.readArchive(dir.name);
+      let manifest = this.manifestCache.get(dir.name);
+      if (!manifest) {
+        manifest = this.readArchive(dir.name);
+        this.manifestCache.set(dir.name, manifest);
+      }
       for (const strategy of manifest.strategies) entries.push({ ...strategy, artifactHash: manifest.artifactHash, executionVersion: manifest.executionVersion, latest: manifest.artifactHash === this.currentHash });
     }
     return entries;

@@ -20,6 +20,16 @@ export function useNotifications(severity?: NotificationSeverity, excludeIds: re
   return useQuery(notificationsQueryOptions(severity, excludeIds));
 }
 
+export function useNotificationDetail(id: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["notifications", "detail", id],
+    queryFn: ({ signal }) => api<{ notification: NotificationItem }>(`/notifications/${encodeURIComponent(id)}`, { signal }),
+    enabled: enabled && Boolean(id),
+    // 저장된 알림 본문은 변하지 않으므로 한 번 펼치면 재조회하지 않는다.
+    staleTime: Infinity,
+  });
+}
+
 export function useUnreadCount(pollingFallback: boolean) {
   return useQuery({
     queryKey: ["notifications", "unread-count"],
@@ -40,16 +50,22 @@ export function useNotificationStream(): boolean {
 
   useEffect(() => {
     if (sourceRef.current || sseFailed) return;
+    const openedAt = Date.now();
     const source = new EventSource("/api/v1/notifications/events");
     sourceRef.current = source;
-    const refreshNotifications = () => {
-      // 내용은 쓰지 않는다 — 목록·카운트 쿼리를 무효화하면 화면이 알아서 당겨 온다
-      void queryClient.invalidateQueries({ queryKey: ["notifications"] });
+    const invalidateListAndCount = (staleBefore?: number) => {
+      const predicate = staleBefore === undefined
+        ? (query: { queryKey: readonly unknown[] }) => query.queryKey[1] !== "detail"
+        : (query: { queryKey: readonly unknown[]; state: { fetchStatus: string; dataUpdatedAt: number } }) =>
+            query.queryKey[1] !== "detail" &&
+            query.state.fetchStatus !== "fetching" &&
+            query.state.dataUpdatedAt < staleBefore;
+      void queryClient.invalidateQueries({ queryKey: ["notifications"], predicate });
     };
-    source.onmessage = refreshNotifications;
-    // 서버가 listener를 붙인 직후 보내는 재동기화 신호. 최초 REST 조회와 SSE 구독
-    // 사이에 생긴 알림도 이 재조회로 회수한다.
-    source.addEventListener("sync", refreshNotifications);
+    source.onmessage = () => invalidateListAndCount();
+    // 초기 마운트 직후의 sync는 방금 시작한 REST 조회와 중복되므로, 재연결 등으로
+    // 데이터가 오래된 경우에만 재조회한다.
+    source.addEventListener("sync", () => invalidateListAndCount(openedAt - 1_000));
     source.onerror = () => {
       source.close();
       sourceRef.current = null;

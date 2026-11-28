@@ -17,7 +17,12 @@ export const configurationSearches = sqliteTable("configuration_searches", {
   createdAtMs: integer("created_at_ms").notNull(),
   completedAtMs: integer("completed_at_ms"),
   notifiedAtMs: integer("notified_at_ms"),
-}, table => [uniqueIndex("idx_configuration_search_request").on(table.ownerId, table.requestId), index("idx_configuration_search_source").on(table.mode, table.sourceJobId), index("idx_configuration_search_status").on(table.status)]);
+}, table => [
+  uniqueIndex("idx_configuration_search_request").on(table.ownerId, table.requestId),
+  index("idx_configuration_search_source").on(table.mode, table.sourceJobId),
+  index("idx_configuration_search_status").on(table.status),
+  index("idx_configuration_searches_center").on(table.ownerId, table.status, table.completedAtMs, table.createdAtMs, table.id),
+]);
 
 /** 항목마다 준비 참조를 소유한다. 자식 생성과 jobId 연결은 하나의 트랜잭션이다. */
 export const configurationSearchItems = sqliteTable("configuration_search_items", {

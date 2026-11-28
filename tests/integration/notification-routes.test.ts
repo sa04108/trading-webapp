@@ -7,6 +7,7 @@ describe('notification routes', () => {
   it('requires auth on every endpoint', async ({ ctx }) => {
     for (const [method, url] of [
       ['GET', '/api/v1/notifications'],
+      ['GET', '/api/v1/notifications/ntf_missing'],
       ['GET', '/api/v1/notifications/unread-count'],
       ['GET', '/api/v1/notifications/events'],
       ['POST', '/api/v1/notifications/read-all'],
@@ -158,5 +159,39 @@ describe('notification routes', () => {
     });
     expect(all.statusCode).toBe(204);
     expect(service.list()).toEqual([]);
+  });
+
+  // 목록은 접힌 한 줄 미리보기만 내려주고, 전체 본문은 단건 API에서만 읽는다.
+  it('truncates multiline or long bodies in list responses and serves full body by id', async ({ ctx, cookie }) => {
+    const service = ctx.container.notificationService;
+    const shortRow = service.create({ type: 'backtest', severity: 'info', title: '짧은 알림', body: '한 줄 요약' });
+    const multiRow = service.create({ type: 'backtest', severity: 'error', title: '다중 줄 알림', body: '첫 번째 줄\n두 번째 상세 사유' });
+    const longBody = '가'.repeat(300);
+    const longRow = service.create({ type: 'data-sync', severity: 'error', title: '긴 알림', body: longBody });
+
+    const listRes = await ctx.app.inject({ method: 'GET', url: '/api/v1/notifications', cookies: { session: cookie } });
+    expect(listRes.statusCode).toBe(200);
+    const items = listRes.json().notifications as Array<{ id: string; body: string | null; bodyTruncated: boolean }>;
+    expect(items.find((n) => n.id === shortRow.id)).toMatchObject({ body: '한 줄 요약', bodyTruncated: false });
+    expect(items.find((n) => n.id === multiRow.id)).toMatchObject({ body: '첫 번째 줄', bodyTruncated: true });
+    expect(items.find((n) => n.id === longRow.id)).toMatchObject({ body: '가'.repeat(240), bodyTruncated: true });
+
+    const detailRes = await ctx.app.inject({ method: 'GET', url: `/api/v1/notifications/${multiRow.id}`, cookies: { session: cookie } });
+    expect(detailRes.statusCode).toBe(200);
+    expect(detailRes.json().notification).toMatchObject({ id: multiRow.id, body: '첫 번째 줄\n두 번째 상세 사유' });
+
+    const longDetail = await ctx.app.inject({ method: 'GET', url: `/api/v1/notifications/${longRow.id}`, cookies: { session: cookie } });
+    expect(longDetail.statusCode).toBe(200);
+    expect(longDetail.json().notification.body).toBe(longBody);
+
+    const missingRes = await ctx.app.inject({ method: 'GET', url: '/api/v1/notifications/ntf_missing', cookies: { session: cookie } });
+    expect(missingRes.statusCode).toBe(404);
+
+    const sqlite = ctx.container.database.sqlite;
+    const unreadPlan = (sqlite.prepare('EXPLAIN QUERY PLAN SELECT count(*) FROM notifications WHERE read = 0').all() as Array<{ detail: string }>).map((r) => r.detail).join(' ');
+    expect(unreadPlan).toContain('idx_notifications_unread');
+    const errorPlan = (sqlite.prepare('EXPLAIN QUERY PLAN SELECT id FROM notifications WHERE severity = ? ORDER BY created_at_ms DESC, id DESC LIMIT 200').all('error') as Array<{ detail: string }>).map((r) => r.detail).join(' ');
+    expect(errorPlan).toContain('idx_notifications_severity_created');
+    expect(errorPlan).not.toContain('TEMP B-TREE');
   });
 });

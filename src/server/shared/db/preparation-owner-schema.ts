@@ -42,7 +42,10 @@ export const backtestWizardJobs = sqliteTable("backtest_wizard_jobs", {
   createdAtMs: integer("created_at_ms").notNull(),
   updatedAtMs: integer("updated_at_ms").notNull(),
   finishedAtMs: integer("finished_at_ms"),
-}, (table) => [index("idx_backtest_wizard_owner_status").on(table.ownerId, table.status)]);
+}, (table) => [
+  index("idx_backtest_wizard_owner_status").on(table.ownerId, table.status),
+  index("idx_backtest_wizard_center").on(table.ownerId, table.status, table.finishedAtMs, table.updatedAtMs, table.createdAtMs, table.id),
+]);
 
 /** 재시도한 자식까지 묶고, 같은 준비 작업을 공유하는 위저드도 표현한다. */
 export const backtestWizardChildren = sqliteTable("backtest_wizard_children", {

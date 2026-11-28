@@ -44,7 +44,10 @@ describe("strategy artifacts", () => {
     expect(old?.latest).toBe(false);
     expect(current?.artifactHash).not.toBe(original.artifactHash);
     expect((await restarted.load(original.strategyId, original.artifactHash)).version).toBe(original.version);
+    // list()는 캐시된 검증 결과를 재사용하되, 실제 실행 경로(bundlePath·load)는 디스크 변조를 매번 차단한다.
     writeFileSync(restarted.bundlePath(original.artifactHash), "tampered");
+    expect(restarted.list().some((item) => item.artifactHash === original.artifactHash)).toBe(true);
+    expect(() => restarted.bundlePath(original.artifactHash)).toThrow();
     await expect(restarted.load(original.strategyId, original.artifactHash)).rejects.toThrow();
   }, 30_000);
   it("rejects modified archived manifests and does not invent a current version", () => {

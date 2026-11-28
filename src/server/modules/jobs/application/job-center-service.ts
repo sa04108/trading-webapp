@@ -41,8 +41,8 @@ const sources: Source[] = [
   { kind: "intraday-collection", table: "intraday_collections", status: intradayStatus, updated: "updated_at_ms", finished: "updated_at_ms", where: "owner_id=@owner AND parent_run_id IS NULL" },
 ];
 
-// 목록 조회는 큰 요청·결과 JSON을 읽지 않고, 실제 표시할 페이지의 상태만 보완한다.
-const jobsCte = `WITH jobs AS (${sources.map((source) => {
+// 목록 조회는 커버링 인덱스로 큰 요청·결과 JSON을 읽지 않고, 실제 표시할 페이지의 상태만 보완한다.
+const jobsUnionSql = `WITH jobs AS (${sources.map((source) => {
   const status = source.status ?? normalizedStatus;
   return `SELECT '${source.kind}:' || id AS id, '${source.kind}' AS kind, id AS sourceId,
     ${status} AS status, created_at_ms AS createdAtMs, ${source.updated} AS updatedAtMs,
@@ -50,13 +50,53 @@ const jobsCte = `WITH jobs AS (${sources.map((source) => {
     FROM ${source.table}${source.where ? ` WHERE ${source.where}` : ""}`;
 }).join(" UNION ALL ")}
   UNION ALL SELECT id, substr(id, 1, instr(id, ':')-1), id, status, created_at_ms, updated_at_ms, finished_at_ms
-  FROM background_job_history h WHERE NOT EXISTS (SELECT 1 FROM backtest_wizard_children w JOIN backtest_wizard_jobs parent ON parent.id=w.wizard_id WHERE parent.owner_id=@owner AND h.id=w.kind || ':' || w.job_id AND NOT (w.kind='preparation' AND EXISTS (SELECT 1 FROM preparation_wizard_references r WHERE r.preparation_job_id=w.job_id AND r.user_id=@owner AND r.context NOT IN (SELECT id FROM backtest_wizard_jobs))))), visible AS (
-  SELECT * FROM jobs j WHERE (status IN ${active} OR @cutoff=0 OR finishedAtMs>=@cutoff)
+  FROM background_job_history h WHERE NOT EXISTS (SELECT 1 FROM backtest_wizard_children w JOIN backtest_wizard_jobs parent ON parent.id=w.wizard_id WHERE parent.owner_id=@owner AND h.id=w.kind || ':' || w.job_id AND NOT (w.kind='preparation' AND EXISTS (SELECT 1 FROM preparation_wizard_references r WHERE r.preparation_job_id=w.job_id AND r.user_id=@owner AND r.context NOT IN (SELECT id FROM backtest_wizard_jobs)))))`;
+const visibleBodySql = `SELECT * FROM jobs j WHERE (status IN ${active} OR @cutoff=0 OR finishedAtMs>=@cutoff)
     AND (status IN ${active} OR NOT EXISTS (SELECT 1 FROM job_dismissals d
-      WHERE d.user_id=@owner AND d.job_id=j.id AND d.finished_at_ms=j.finishedAtMs)))`;
+      WHERE d.user_id=@owner AND d.job_id=j.id AND d.finished_at_ms=j.finishedAtMs))`;
+const jobsCte = `${jobsUnionSql}, visible AS (${visibleBodySql})`;
 const filterSql = `(@filter='all' OR (@filter='active' AND status IN ${active}) OR (@filter='finished' AND status IN ${terminal}) OR (@filter='error' AND status IN ('FAILED', 'INTERRUPTED')))`;
 
 const includedInSelection = `visible.id NOT IN (SELECT value FROM json_each(@excludeIds))`;
+
+// 집계와 페이지 추출이 visible을 한 번만 평가하도록 MATERIALIZED CTE로 묶는다.
+const listSql = `${jobsUnionSql},
+  visible AS MATERIALIZED (${visibleBodySql}),
+  counts AS (
+    SELECT coalesce(sum(CASE WHEN ${filterSql} THEN 1 ELSE 0 END),0) AS total,
+      coalesce(sum(CASE WHEN status IN ${active} THEN 1 ELSE 0 END),0) AS activeCount,
+      coalesce(sum(CASE WHEN ${filterSql} AND status IN ${terminal} THEN 1 ELSE 0 END),0) AS finishedCount,
+      coalesce(sum(CASE WHEN ${filterSql} AND status IN ${terminal} AND ${includedInSelection} THEN 1 ELSE 0 END),0) AS selectionCount
+    FROM visible
+  ),
+  bounds AS (
+    SELECT total, activeCount, finishedCount, selectionCount,
+      CASE WHEN total = 0 THEN 0 ELSE min(@offset, ((total - 1) / @limit) * @limit) END AS clampedOffset
+    FROM counts
+  )
+  SELECT b.total, b.activeCount, b.finishedCount, b.selectionCount, b.clampedOffset,
+    p.id, p.sourceId, p.kind, p.status, p.createdAtMs, p.updatedAtMs, p.finishedAtMs
+  FROM bounds b
+  LEFT JOIN (
+    SELECT v.id, v.sourceId, v.kind, v.status, v.createdAtMs, v.updatedAtMs, v.finishedAtMs
+    FROM visible v
+    WHERE ${filterSql}
+    ORDER BY CASE WHEN v.status IN ${active} THEN 0 ELSE 1 END, coalesce(v.finishedAtMs, v.createdAtMs) DESC, v.id DESC
+    LIMIT @limit OFFSET (SELECT clampedOffset FROM bounds)
+  ) p ON 1=1
+  ORDER BY CASE WHEN p.status IN ${active} THEN 0 ELSE 1 END, coalesce(p.finishedAtMs, p.createdAtMs) DESC, p.id DESC`;
+
+function parseJsonObject(raw: string | null | undefined): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
 
 interface Metadata {
   id: string;
@@ -65,6 +105,21 @@ interface Metadata {
   status: JobStatus;
   createdAtMs: number;
   updatedAtMs: number;
+  finishedAtMs: number | null;
+}
+
+interface ListRow {
+  total: number;
+  activeCount: number;
+  finishedCount: number;
+  selectionCount: number;
+  clampedOffset: number;
+  id: string | null;
+  sourceId: string | null;
+  kind: JobKind | null;
+  status: JobStatus | null;
+  createdAtMs: number | null;
+  updatedAtMs: number | null;
   finishedAtMs: number | null;
 }
 
@@ -83,16 +138,34 @@ export class JobCenterService {
   list(owner: string, filter: JobFilter, limit: number, requestedOffset: number, excludeIds: readonly string[] = []): JobsResponse {
     this.container.backtestWizardService.sync(owner);
     const db = this.container.database.sqlite;
-    const bindings = { ...this.bindings(owner), filter };
-    const counts = db.prepare(`${jobsCte} SELECT coalesce(sum(CASE WHEN ${filterSql} THEN 1 ELSE 0 END),0) AS total,
-      coalesce(sum(CASE WHEN status IN ${active} THEN 1 ELSE 0 END),0) AS activeCount,
-      coalesce(sum(CASE WHEN ${filterSql} AND status IN ${terminal} THEN 1 ELSE 0 END),0) AS finishedCount,
-      coalesce(sum(CASE WHEN ${filterSql} AND status IN ${terminal} AND ${includedInSelection} THEN 1 ELSE 0 END),0) AS selectionCount
-      FROM visible`).get({ ...bindings, excludeIds: JSON.stringify(excludeIds) }) as { total: number; activeCount: number; finishedCount: number; selectionCount: number };
-    const offset = Math.min(requestedOffset, Math.max(0, Math.floor((counts.total - 1) / limit) * limit));
-    const rows = db.prepare(`${jobsCte} SELECT * FROM visible WHERE ${filterSql}
-      ORDER BY CASE WHEN status IN ${active} THEN 0 ELSE 1 END, coalesce(finishedAtMs,createdAtMs) DESC, id DESC LIMIT @limit OFFSET @offset`)
-      .all({ ...bindings, limit, offset }) as Metadata[];
+    const rawRows = db.prepare(listSql).all({
+      ...this.bindings(owner),
+      filter,
+      excludeIds: JSON.stringify(excludeIds),
+      limit,
+      offset: requestedOffset,
+    }) as ListRow[];
+    const first = rawRows[0];
+    const counts = {
+      total: first?.total ?? 0,
+      activeCount: first?.activeCount ?? 0,
+      finishedCount: first?.finishedCount ?? 0,
+      selectionCount: first?.selectionCount ?? 0,
+    };
+    const offset = first?.clampedOffset ?? 0;
+    const rows: Metadata[] = [];
+    for (const item of rawRows) {
+      if (item.id === null || item.sourceId === null || item.kind === null || item.status === null || item.createdAtMs === null || item.updatedAtMs === null) continue;
+      rows.push({
+        id: item.id,
+        sourceId: item.sourceId,
+        kind: item.kind,
+        status: item.status,
+        createdAtMs: item.createdAtMs,
+        updatedAtMs: item.updatedAtMs,
+        finishedAtMs: item.finishedAtMs,
+      });
+    }
     const jobs = rows.map((row) => {
       const job = this.hydrate(owner, row, false);
       return { ...job, description: job.description?.slice(0, 500) ?? null, error: job.error?.slice(0, 500) ?? null };
@@ -143,16 +216,22 @@ export class JobCenterService {
         break;
       }
       case "backtest-wizard": {
-        const wizard = this.container.backtestWizardService.get(owner, row.sourceId);
+        const draftStrategy = this.container.backtestWizardDraftService.get(owner, row.sourceId, "strategy")?.payload.strategyId;
+        const draftDates = this.container.backtestWizardDraftService.get(owner, row.sourceId, "period")?.payload;
+        const wizard = this.container.backtestWizardService.get(owner, row.sourceId, {
+          includePreparationInput: !draftStrategy || !draftDates,
+        });
         recoveryActive = Boolean(wizard.recovery);
-        const strategy = this.container.backtestWizardDraftService.get(owner, row.sourceId, "strategy")?.payload.strategyId
-          ?? wizard.preparationInput?.strategyId;
-        const dates = this.container.backtestWizardDraftService.get(owner, row.sourceId, "period")?.payload
-          ?? wizard.preparationInput?.period;
+        const strategy = draftStrategy ?? wizard.preparationInput?.strategyId;
+        const dates = draftDates ?? wizard.preparationInput?.period;
         job = { ...job, title: `${strategy ? `${strategyName(strategy)} · ` : ""}백테스트 위저드`, phase: wizard.phase,
           error: wizard.error, description: dates ? period(dates.from, dates.to) : null, link: wizard.link };
         if (wizard.backtestJobId && !isFinishedJob(wizard.status)) {
-          const child = this.container.jobQueue.getJob(wizard.backtestJobId);
+          // 진행 표시용 스칼라 컬럼만 조회해 universe_json·universe_schedule_json 로드를 피한다.
+          const child = db.prepare(`SELECT id, status, created_at_ms AS createdAtMs, estimated_bars AS estimatedBars,
+            attempt, lease_failures AS leaseFailures FROM backtest_jobs WHERE id=?`).get(wizard.backtestJobId) as {
+              id: string; status: string; createdAtMs: number; estimatedBars: number; attempt: number; leaseFailures: number;
+            } | undefined;
           if (child && !this.container.jobQueue.isTerminal(child.status)) {
             const progress = this.container.agentCoordinator.backtestProgress(child);
             if (progress) job = { ...job, phase: wizard.recovery ? wizard.phase : jobPhase(progress.activity), progress: executionJobProgress(progress) };
@@ -167,8 +246,7 @@ export class JobCenterService {
         break;
       }
       case "backtest-refresh": {
-        const refresh = this.refreshJobs.get(owner, row.sourceId);
-        const preparation = refresh.preparationJobId ? this.container.backtestPreparationOrchestrator.get(refresh.preparationJobId) : null;
+        const { refresh, preparation } = this.refreshJobs.getSummary(owner, row.sourceId);
         job = { ...job, title: `${backtestRefreshActionLabel(refresh.action)} · 데이터 업데이트`, phase: refresh.message,
           error: refresh.error, description: "최신 데이터로 준비한 뒤 요청한 작업을 자동으로 실행합니다.",
           progress: preparation ? jobProgress(preparation.doneSymbols, preparation.totalSymbols, "종목") : null,
@@ -181,6 +259,22 @@ export class JobCenterService {
         return { ...snapshot, link: snapshot.link ?? `/jobs/${encodeURIComponent(row.id)}` };
       }
       case "backtest": {
+        if (isFinishedJob(row.status)) {
+          // 완료 행은 error가 항상 NULL이므로 universe_json·universe_schedule_json 앞의 컬럼만 읽는다.
+          const data = row.status === "COMPLETED"
+            ? db.prepare(`SELECT status, strategy_id AS strategyId, NULL AS error,
+                json_extract(request_json,'$.period.from') AS dateFrom, json_extract(request_json,'$.period.to') AS dateTo
+                FROM backtest_jobs WHERE id=?`).get(row.sourceId) as {
+                  status: string; strategyId: string; error: string | null; dateFrom: string | null; dateTo: string | null;
+                }
+            : db.prepare(`SELECT status, strategy_id AS strategyId, error,
+                json_extract(request_json,'$.period.from') AS dateFrom, json_extract(request_json,'$.period.to') AS dateTo
+                FROM backtest_jobs WHERE id=?`).get(row.sourceId) as {
+                  status: string; strategyId: string; error: string | null; dateFrom: string | null; dateTo: string | null;
+                };
+          job = { ...job, title: `${strategyName(data.strategyId)} · 일봉 백테스트`, description: period(data.dateFrom, data.dateTo), phase: jobPhase(data.status), error: data.error, progress: null, link: `/backtests/${encodeURIComponent(row.sourceId)}` };
+          break;
+        }
         const data = db.prepare(`SELECT id, status, strategy_id AS strategyId, execution_activity AS activity, progress_bars AS current,
           total_bars AS total, progress_label AS label, result_transfer_bytes AS transfer, result_transfer_total_bytes AS transferTotal,
           agent_id AS agentId, last_progress_at_ms AS lastProgressAtMs, created_at_ms AS createdAtMs,
@@ -202,16 +296,25 @@ export class JobCenterService {
         break;
       }
       case "preparation": {
-        const archive = db.prepare("SELECT snapshot_json FROM background_job_history WHERE id=?").get(row.id) as { snapshot_json: string } | undefined;
-        if (archive) {
-          const snapshot = JSON.parse(archive.snapshot_json) as JobItem;
-          return { ...snapshot, link: snapshot.link ?? `/jobs/${encodeURIComponent(row.id)}` };
+        if (row.sourceId === row.id) {
+          const archive = db.prepare("SELECT snapshot_json FROM background_job_history WHERE id=?").get(row.id) as { snapshot_json: string } | undefined;
+          if (archive) {
+            const snapshot = JSON.parse(archive.snapshot_json) as JobItem;
+            return { ...snapshot, link: snapshot.link ?? `/jobs/${encodeURIComponent(row.id)}` };
+          }
         }
-        const data = db.prepare(`SELECT phase, done_symbols AS current, total_symbols AS total, error,
-          json_extract(request_json,'$.strategyId') AS strategyId, json_extract(request_json,'$.period.from') AS dateFrom,
-          json_extract(request_json,'$.period.to') AS dateTo FROM backtest_preparation_jobs WHERE id=?`).get(row.sourceId) as {
-            phase: string; current: number; total: number; error: string | null; strategyId: string | null; dateFrom: string | null; dateTo: string | null;
-          };
+        // 완료 행은 preview_json(12번 컬럼) 뒤의 error를 읽지 않아 overflow 순회를 피한다.
+        const data = row.status === "COMPLETED"
+          ? db.prepare(`SELECT phase, done_symbols AS current, total_symbols AS total, NULL AS error,
+              json_extract(request_json,'$.strategyId') AS strategyId, json_extract(request_json,'$.period.from') AS dateFrom,
+              json_extract(request_json,'$.period.to') AS dateTo FROM backtest_preparation_jobs WHERE id=?`).get(row.sourceId) as {
+                phase: string; current: number; total: number; error: string | null; strategyId: string | null; dateFrom: string | null; dateTo: string | null;
+              }
+          : db.prepare(`SELECT phase, done_symbols AS current, total_symbols AS total, error,
+              json_extract(request_json,'$.strategyId') AS strategyId, json_extract(request_json,'$.period.from') AS dateFrom,
+              json_extract(request_json,'$.period.to') AS dateTo FROM backtest_preparation_jobs WHERE id=?`).get(row.sourceId) as {
+                phase: string; current: number; total: number; error: string | null; strategyId: string | null; dateFrom: string | null; dateTo: string | null;
+              };
         const shared = job.cancellable && this.sharedPreparation(owner, row.sourceId);
         job = { ...job, title: `${data.strategyId ? `${strategyName(data.strategyId)} · ` : ""}유니버스 준비`, phase: jobPhase(data.phase),
           description: [period(data.dateFrom, data.dateTo), shared ? "진행 중인 다른 작업과 공유 중입니다. 연결된 백테스트·실험을 먼저 취소하세요." : null].filter(Boolean).join("\n") || null,
@@ -248,9 +351,16 @@ export class JobCenterService {
         break;
       }
       case "intraday-backtest": {
-        const data = db.prepare(`SELECT json_extract(CASE WHEN json_valid(request_json) THEN request_json ELSE '{}' END,'$.strategyId') AS strategyId, json_extract(CASE WHEN json_valid(request_json) THEN request_json ELSE '{}' END,'$.symbol') AS symbol,
-          json_extract(CASE WHEN json_valid(request_json) THEN request_json ELSE '{}' END,'$.period.from') AS dateFrom, json_extract(CASE WHEN json_valid(request_json) THEN request_json ELSE '{}' END,'$.period.to') AS dateTo, status, error FROM intraday_runs WHERE id=? AND owner_id=?`).get(row.sourceId, owner) as { strategyId: string; symbol: string; dateFrom: string; dateTo: string; status: string; error: string | null };
-        job = { ...job, title: `${strategyName(data.strategyId ?? "알 수 없는 전략")} · 분봉 백테스트`, description: `${data.symbol ?? "알 수 없는 종목"} · ${period(data.dateFrom, data.dateTo)}`, phase: jobPhase(data.status), error: data.error, link: `/backtests/intraday/${encodeURIComponent(row.sourceId)}` };
+        const data = db.prepare(`SELECT request_json AS requestJson, status, error FROM intraday_runs WHERE id=? AND owner_id=?`).get(row.sourceId, owner) as { requestJson: string; status: string; error: string | null };
+        const req = parseJsonObject(data.requestJson);
+        const reqPeriod = req.period !== null && typeof req.period === "object" && !Array.isArray(req.period)
+          ? (req.period as Record<string, unknown>)
+          : {};
+        const strategyId = typeof req.strategyId === "string" ? req.strategyId : "알 수 없는 전략";
+        const symbol = typeof req.symbol === "string" ? req.symbol : "알 수 없는 종목";
+        const dateFrom = typeof reqPeriod.from === "string" ? reqPeriod.from : null;
+        const dateTo = typeof reqPeriod.to === "string" ? reqPeriod.to : null;
+        job = { ...job, title: `${strategyName(strategyId)} · 분봉 백테스트`, description: `${symbol} · ${period(dateFrom, dateTo)}`, phase: jobPhase(data.status), error: data.error, link: `/backtests/intraday/${encodeURIComponent(row.sourceId)}` };
         if (data.status === "PREPARING") {
           const collection = db.prepare("SELECT fetched_bars AS bars, pages FROM intraday_collections WHERE parent_run_id=? AND owner_id=? ORDER BY created_at_ms DESC LIMIT 1").get(row.sourceId, owner) as { bars: number; pages: number } | undefined;
           if (collection) job = { ...job, progress: jobProgress(collection.bars, null, `${collection.pages}페이지 · ${collection.bars.toLocaleString("ko-KR")}봉 수집`) };
@@ -258,9 +368,11 @@ export class JobCenterService {
         break;
       }
       case "intraday-collection": {
-        const data = db.prepare(`SELECT symbol, json_extract(CASE WHEN json_valid(period_json) THEN period_json ELSE '{}' END,'$.from') AS dateFrom, json_extract(CASE WHEN json_valid(period_json) THEN period_json ELSE '{}' END,'$.to') AS dateTo,
-          fetched_bars AS bars, pages, error FROM intraday_collections WHERE id=? AND owner_id=?`).get(row.sourceId, owner) as { symbol: string; dateFrom: string; dateTo: string; bars: number; pages: number; error: string | null };
-        job = { ...job, title: `${data.symbol ?? "알 수 없는 종목"} · 분봉 수집`, description: period(data.dateFrom, data.dateTo), progress: jobProgress(data.bars, null, `${data.pages}페이지 · ${data.bars.toLocaleString("ko-KR")}봉 수집`), error: data.error, link: `/datasets/intraday?symbol=${encodeURIComponent(data.symbol ?? "")}` };
+        const data = db.prepare(`SELECT symbol, period_json AS periodJson, fetched_bars AS bars, pages, error FROM intraday_collections WHERE id=? AND owner_id=?`).get(row.sourceId, owner) as { symbol: string; periodJson: string; bars: number; pages: number; error: string | null };
+        const reqPeriod = parseJsonObject(data.periodJson);
+        const dateFrom = typeof reqPeriod.from === "string" ? reqPeriod.from : null;
+        const dateTo = typeof reqPeriod.to === "string" ? reqPeriod.to : null;
+        job = { ...job, title: `${data.symbol ?? "알 수 없는 종목"} · 분봉 수집`, description: period(dateFrom, dateTo), progress: jobProgress(data.bars, null, `${data.pages}페이지 · ${data.bars.toLocaleString("ko-KR")}봉 수집`), error: data.error, link: `/datasets/intraday?symbol=${encodeURIComponent(data.symbol ?? "")}` };
         break;
       }
     }

@@ -55,6 +55,14 @@ export const backtestPreparationJobs = sqliteTable(
   },
   (table) => [
     index("preparation_jobs_hash_idx").on(table.requestHash, table.status),
+    index("idx_preparation_jobs_center").on(
+      table.status,
+      table.cancelRequested,
+      table.completedAtMs,
+      table.updatedAtMs,
+      table.createdAtMs,
+      table.id,
+    ),
   ],
 );
 
@@ -146,6 +154,15 @@ export const backtestJobs = sqliteTable(
     index("idx_backtest_jobs_status").on(table.status, table.createdAtMs),
     index("idx_backtest_jobs_created").on(table.createdAtMs),
     index("idx_backtest_jobs_preparation").on(table.preparationJobId),
+    index("idx_backtest_jobs_center").on(
+      table.status,
+      table.completedAtMs,
+      table.createdAtMs,
+      table.startedAtMs,
+      table.lastProgressAtMs,
+      table.lastReceivedAtMs,
+      table.id,
+    ),
   ],
 );
 

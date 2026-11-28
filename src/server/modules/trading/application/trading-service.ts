@@ -69,6 +69,7 @@ export class TradingService {
   private running: Promise<void> | null = null;
   private refreshing: Promise<void> | null = null;
   private preparing: Promise<void> | null = null;
+  private activation: Promise<TradingSnapshot> | null = null;
   private preparation: { deploymentId: string; revision: number; state: NonNullable<TradingSnapshot["dataPreparation"]> } | null = null;
   private brokerOperation: Promise<unknown> = Promise.resolve();
   private stopping = false;
@@ -196,6 +197,7 @@ export class TradingService {
     if (this.control().revision !== expectedRevision) throw new TradingError("매매 설정이 변경되었습니다.", "STALE_REVISION");
     if (!this.deps.prepareData) throw new TradingError("매매 데이터 수집기를 사용할 수 없습니다.");
     if (this.stopping) throw new TradingError("서버 종료 중에는 데이터 준비를 시작할 수 없습니다.");
+    if (this.activation) throw new TradingError("자동 매매 활성화가 진행 중입니다.");
     if (this.preparing) {
       if (this.preparation?.deploymentId === before.id && this.preparation.revision === expectedRevision) return this.snapshot();
       throw new TradingError("이전 설정의 데이터 준비를 정리하고 있습니다. 잠시 후 다시 시도하세요.");
@@ -220,7 +222,15 @@ export class TradingService {
         if (!current()) return;
         this.preparation = { ...preparation, state: { status, message } };
         this.db.update(tradingDeployments).set({ activity: message, lastError: status === "FAILED" ? message : null }).where(eq(tradingDeployments.id, before.id)).run();
-        if (status !== "RUNNING") this.event(message, "system", status === "FAILED" ? "ERROR" : "INFO", before.id);
+        if (status === "RUNNING") {
+          // 사용자가 데이터 준비 중 ON을 선택했다면 작업 목록에도 같은 진행 상태를 이어서 표시한다.
+          const activeToggle = this.toggleHistory.active();
+          if (this.activation && activeToggle?.deploymentId === before.id && activeToggle.action === "activate") {
+            this.toggleHistory.update(activeToggle.id, "RUNNING", message);
+          }
+        } else {
+          this.event(message, "system", status === "FAILED" ? "ERROR" : "INFO", before.id);
+        }
       }).immediate();
     };
     // HTTP 응답 뒤 수집·검증을 이어간다. 워밍업 주문과 체크포인트는 저장하지 않는다.
@@ -244,6 +254,10 @@ export class TradingService {
         try {
           const ready = await this.deps.engine.evaluate({ deployment: this.deployment(before), portfolio: this.portfolio(before), cashKrw: this.strategyCash(before), checkpoint: before.checkpoint, warmupOnly: true });
           if (shouldStop()) throw new Error("서버 종료 또는 매매 설정 변경으로 데이터 준비를 중단했습니다.");
+          if (this.activation) {
+            progress("매매 데이터 준비 완료 · 자동매매 활성화를 진행하고 있습니다.");
+            return;
+          }
           progress("매매 데이터 준비 완료 · 자동매매를 켜면 다시 확인 후 시작합니다." + entryHoldSummary(ready.entryHolds, ready.actionGapHolds), "READY");
           return;
         } catch (error) {
@@ -260,7 +274,9 @@ export class TradingService {
       progress(message, "FAILED");
     }).finally(() => {
       this.preparing = null;
-      if (this.preparation?.state.status === "RUNNING") this.preparation = { ...preparation, state: { status: "FAILED", message: "실행기 또는 매매 상태가 변경되어 준비를 중단했습니다. 다시 확인·복구해 주세요." } };
+      if (!this.activation && this.preparation?.deploymentId === before.id && this.preparation.revision === revision && this.preparation.state.status === "RUNNING") {
+        this.preparation = { ...preparation, state: { status: "FAILED", message: "실행기 또는 매매 상태가 변경되어 준비를 중단했습니다. 다시 확인·복구해 주세요." } };
+      }
     });
     return this.snapshot();
   }
@@ -522,19 +538,31 @@ export class TradingService {
       if (!row) throw new TradingError("등록된 전략이 없습니다.");
       const active = this.toggleHistory.active();
       if (active?.deploymentId === row.id && active.action === action && active.ownerId === actor &&
-          (active.expectedRevision === expectedRevision || (action === "deactivate" && this.control().revision === expectedRevision))) {
+          (active.expectedRevision === expectedRevision || this.control().revision === expectedRevision)) {
         return { job: active, existing: true };
       }
       if (this.control().revision !== expectedRevision) throw new TradingError("매매 설정이 변경되었습니다.", "STALE_REVISION");
       if (active && (action !== "deactivate" || active.action !== "activate")) throw new TradingError("계좌에서 자동 매매를 전환하고 있습니다.");
       if (action === "activate") {
         this.requireInactive();
-        if (this.preparing) throw new TradingError("매매 데이터 준비가 끝난 뒤 자동 매매를 켜 주세요.");
+        if (this.activation) throw new TradingError("자동 매매 활성화가 이미 진행 중입니다.");
+        if (this.preparing && this.preparation?.deploymentId !== row.id) {
+          throw new TradingError("이전 설정의 데이터 준비를 정리하고 있습니다. 잠시 후 다시 시도하세요.");
+        }
         if (!this.acquire()) throw new TradingError("다른 실행기가 이 계좌를 처리하고 있습니다.");
       }
-      if (active) this.toggleHistory.update(active.id, "CANCELLED", "끄기 요청으로 활성화 준비를 중단했습니다.");
+      if (active) {
+        this.toggleHistory.update(active.id, "CANCELLED", "끄기 요청으로 활성화 준비를 중단했습니다.");
+        if (action === "deactivate" && active.action === "activate" && row.status === "INACTIVE") {
+          this.db.update(tradingDeployments).set({ activity: "비활성 · 활성화 준비를 취소했습니다.", lastError: null, updatedAtMs: this.now() })
+            .where(eq(tradingDeployments.id, row.id)).run();
+        }
+      }
       const job = this.toggleHistory.create({ deploymentId: row.id, ownerId: actor, action, expectedRevision,
         title: JSON.parse(row.setupJson).title || row.name, executorToken: this.token });
+      if (action === "activate" && this.preparing && this.preparation?.deploymentId === row.id && this.preparation.state.status === "RUNNING") {
+        this.toggleHistory.update(job.id, "RUNNING", this.preparation.state.message);
+      }
       // 중지 접수와 신규 주문 차단을 함께 커밋한다. 최종 체결 대조는 서버 실행기가 계속한다.
       if (action === "deactivate") {
         this.deactivate(expectedRevision, actor);
@@ -548,20 +576,10 @@ export class TradingService {
       return this.toggleRequests.get(job.id) ?? Promise.resolve(this.snapshot());
     }
     const result = this.activate(expectedRevision, actor, job.id).then(snapshot => {
-      if (snapshot.deployment?.status === "ACTIVE") return snapshot;
-      if (this.preparing) {
-        this.toggleHistory.update(job.id, "RUNNING", snapshot.dataPreparation?.message ?? "매매 데이터를 준비하고 있습니다.");
-        const finishPreparation = () => {
-          const state = this.preparation?.state;
-          this.toggleHistory.update(job.id, "FAILED", state?.status === "READY"
-            ? "데이터 준비를 마쳤습니다. 자동 매매를 켜려면 다시 ON을 선택하세요."
-            : state?.message ?? "자동 매매 준비를 마치지 못했습니다.");
-        };
-        void this.preparing.then(finishPreparation);
-      } else {
+      if (snapshot.deployment?.status !== "ACTIVE") {
         this.toggleHistory.update(job.id, "FAILED", snapshot.deployment?.lastError ?? "자동 매매를 켜지 못했습니다.");
       }
-      return this.snapshot();
+      return snapshot;
     }, (error: unknown) => {
       this.toggleHistory.update(job.id, this.stopping ? "INTERRUPTED" : "FAILED", error instanceof Error ? error.message : "자동 매매를 켜지 못했습니다.");
       throw error;
@@ -579,60 +597,209 @@ export class TradingService {
     }
   }
 
-  async activate(expectedRevision:number,actor:string,jobId?:string) {
-    if(this.preparing)throw new TradingError("매매 데이터 준비 중입니다. 검증 완료 후 자동매매를 켜 주세요.");
-    let before=this.requireInactive();
-    if(this.control().revision!==expectedRevision)throw new TradingError("매매 설정이 변경되었습니다.","STALE_REVISION");
-    if(!this.acquire())throw new TradingError("다른 실행기가 이 계좌를 처리하고 있습니다. 잠시 후 다시 시도하세요.");
-    const updated = await this.upgradeStrategy(before, expectedRevision, jobId);
-    if (updated !== before) {
-      before = updated;
-      expectedRevision++;
+  activate(expectedRevision: number, actor: string, jobId?: string): Promise<TradingSnapshot> {
+    if (this.activation) return Promise.reject(new TradingError("자동 매매 활성화가 이미 진행 중입니다."));
+    let before: DeploymentRow;
+    try {
+      before = this.requireInactive();
+      if (this.control().revision !== expectedRevision) throw new TradingError("매매 설정이 변경되었습니다.", "STALE_REVISION");
+      if (this.preparing && this.preparation?.deploymentId !== before.id) {
+        throw new TradingError("이전 설정의 데이터 준비를 정리하고 있습니다. 잠시 후 다시 시도하세요.");
+      }
+      if (!this.acquire()) throw new TradingError("다른 실행기가 이 계좌를 처리하고 있습니다. 잠시 후 다시 시도하세요.");
+    } catch (error) {
+      return Promise.reject(error);
     }
-    const minute = minuteSetup(before);
-    if (minute) {
-      const blockers = this.snapshot().blockers;
-      if (blockers.length) throw new TradingError(blockers.join(" "));
+    const run = this.runActivation(before, expectedRevision, actor, jobId).finally(() => {
+      if (this.activation === run) this.activation = null;
+    });
+    this.activation = run;
+    return run;
+  }
+
+  /** 활성화에 필요한 데이터 수집·복구와 재검증을 모두 마치고 워밍업 결과를 반환한다. */
+  private async evaluateForActivation(
+    before: DeploymentRow,
+    deployment: TradingDeployment,
+    jobId: string | undefined,
+    ownsActivation: () => boolean,
+    updateProgress: (message: string) => void,
+    failActivation: (message: string, logEvent?: boolean) => never,
+  ): Promise<{ prepared: Awaited<ReturnType<TradingDecisionEngine["evaluate"]>>; collected: boolean }> {
+    const attempted = new Map<string, string | void>();
+    for (let stage = 0; ; stage++) {
+      try {
+        const prepared = await this.deps.engine.evaluate({
+          deployment,
+          portfolio: this.portfolio(before),
+          cashKrw: this.strategyCash(before),
+          checkpoint: before.checkpoint,
+          warmupOnly: true,
+        });
+        return { prepared, collected: attempted.size > 0 };
+      } catch (error) {
+        this.assertActivationOwner(jobId);
+        if (!(error instanceof TradingDataRequired)) {
+          failActivation(error instanceof Error ? error.message : "전략 준비에 실패했습니다.", attempted.size > 0);
+        }
+        if (!this.deps.prepareData) {
+          failActivation(error.message, attempted.size > 0);
+        }
+        const key = JSON.stringify(error.need);
+        if (attempted.has(key)) {
+          const details = [error.message, attempted.get(key)].filter(Boolean).join(" · ");
+          failActivation(`매매 데이터 준비 실패: 수집·재검증 후에도 해결되지 않았습니다. ${details}`, true);
+        }
+        if (stage >= 20) {
+          failActivation("매매 데이터 준비 실패: 매매 데이터 준비 단계가 한도를 초과했습니다. 남은 결손을 확인한 뒤 다시 시도하세요.", true);
+        }
+        updateProgress(error.message);
+        let diagnostics: string | void;
+        try {
+          diagnostics = await this.deps.prepareData(
+            error.need,
+            (message) => updateProgress(message),
+            () => !ownsActivation(),
+          );
+        } catch (prepareError) {
+          this.assertActivationOwner(jobId);
+          const detail = prepareError instanceof Error ? prepareError.message : "수집 오류";
+          failActivation(`매매 데이터 준비 실패: ${detail}`, true);
+        }
+        this.assertActivationOwner(jobId);
+        attempted.set(key, diagnostics);
+        updateProgress("매매 데이터 수집 후 전략 입력 검증 중");
+      }
+    }
+  }
+
+  private async runActivation(initial: DeploymentRow, expectedRevision: number, actor: string, jobId?: string): Promise<TradingSnapshot> {
+    let before = initial;
+    let preparedData = false;
+    const ownsActivation = () => {
+      const control = this.control(), current = this.current();
+      return !this.stopping && control.executorToken === this.token && (control.executorExpiresAtMs ?? 0) > this.now()
+        && control.revision === expectedRevision && current?.id === before.id && current.status === "INACTIVE"
+        && (!jobId || this.toggleHistory.active()?.id === jobId);
+    };
+    const updateProgress = (message: string) => {
+      this.deps.database.sqlite.transaction(() => {
+        if (!ownsActivation()) return;
+        this.preparation = { deploymentId: before.id, revision: expectedRevision, state: { status: "RUNNING", message } };
+        this.db.update(tradingDeployments).set({ activity: message, lastError: null, updatedAtMs: this.now() }).where(eq(tradingDeployments.id, before.id)).run();
+        if (jobId) this.toggleHistory.update(jobId, "RUNNING", message);
+      }).immediate();
+    };
+    const failActivation = (message: string, logEvent = false): never => {
+      this.assertActivationOwner(jobId);
+      this.deps.database.sqlite.transaction(() => {
+        if (!ownsActivation()) return;
+        this.db.update(tradingDeployments).set({ lastError: message, activity: "비활성 · 전략 준비 확인 필요", updatedAtMs: this.now() }).where(eq(tradingDeployments.id, before.id)).run();
+        this.preparation = { deploymentId: before.id, revision: expectedRevision, state: { status: "FAILED", message } };
+        if (logEvent) this.event(message, "system", "ERROR", before.id);
+      }).immediate();
+      throw new TradingError(message, "STRATEGY_NOT_READY");
+    };
+    const refreshAndVerifyReady = async () => {
+      try {
+        await this.refresh();
+        this.assertActivationOwner(jobId);
+        const blockers = this.snapshot().blockers;
+        if (blockers.length) throw new TradingError(blockers.join(" "));
+        if (this.pending().length) throw new TradingError("기존 주문을 모두 확인한 후 활성화하세요.");
+      } catch (error) {
+        if (preparedData) {
+          this.deps.database.sqlite.transaction(() => {
+            if (!ownsActivation()) return;
+            const message = error instanceof Error ? error.message : "자동 매매를 켜지 못했습니다.";
+            this.db.update(tradingDeployments).set({ lastError: message, activity: "비활성 · 활성화 확인 필요", updatedAtMs: this.now() })
+              .where(eq(tradingDeployments.id, before.id)).run();
+          }).immediate();
+        }
+        throw error;
+      }
+    };
+    try {
+      if (this.preparing) {
+        if (this.preparation?.deploymentId !== before.id) {
+          throw new TradingError("이전 설정의 데이터 준비를 정리하고 있습니다. 잠시 후 다시 시도하세요.");
+        }
+        if (jobId && this.preparation.state.status === "RUNNING") {
+          this.toggleHistory.update(jobId, "RUNNING", this.preparation.state.message);
+        }
+        preparedData = true;
+        await this.preparing;
+        this.assertActivationOwner(jobId);
+        const current = this.requireInactive();
+        if (current.id !== before.id || this.control().revision !== expectedRevision) {
+          throw new TradingError("매매 설정이 변경되었습니다.", "STALE_REVISION");
+        }
+        before = current;
+        if (this.preparation?.deploymentId === before.id && this.preparation.revision === expectedRevision && this.preparation.state.status === "FAILED") {
+          throw new TradingError(this.preparation.state.message, "STRATEGY_NOT_READY");
+        }
+      }
+      const updated = await this.upgradeStrategy(before, expectedRevision, jobId);
+      if (updated !== before) {
+        before = updated;
+        expectedRevision++;
+      }
+      const minute = minuteSetup(before);
+      if (minute) {
+        const blockers = this.snapshot().blockers;
+        if (blockers.length) throw new TradingError(blockers.join(" "));
+        this.change(expectedRevision, () => {
+          const row = this.requireInactive();
+          if (row.id !== before.id) throw new TradingError("등록 전략이 변경되었습니다.");
+          const now = this.now();
+          this.assertActivationOwner(jobId);
+          let checkpoint;
+          try { checkpoint = startMinuteCheckpoint(row, minute, now); }
+          catch (error) { throw new TradingError((error as Error).message); }
+          this.db.update(tradingDeployments).set({ status: "ACTIVE", checkpoint: JSON.stringify(checkpoint), updatedAtMs: now,
+            activatedAtMs: row.activatedAtMs ?? now, activity: "활성 · 다음 확정 분봉 대기", lastError: null }).where(eq(tradingDeployments.id, row.id)).run();
+          this.event("분봉 모의투자 ON · 활성화 이후의 신호부터 주문", actor);
+          this.retryMinuteAt = 0;
+          if (jobId) this.toggleHistory.update(jobId, "COMPLETED", "자동 매매를 켰습니다.");
+        });
+        return this.snapshot();
+      }
+      await refreshAndVerifyReady();
+      const deployment = this.deployment(before);
+      const { prepared, collected } = await this.evaluateForActivation(before, deployment, jobId, ownsActivation, updateProgress, failActivation);
+      if (collected) {
+        preparedData = true;
+        updateProgress("계좌 상태를 다시 확인하고 자동 매매를 켜고 있습니다.");
+        await refreshAndVerifyReady();
+      }
       this.change(expectedRevision, () => {
+        this.assertActivationOwner(jobId);
         const row = this.requireInactive();
         if (row.id !== before.id) throw new TradingError("등록 전략이 변경되었습니다.");
-        const now = this.now();
-        this.assertActivationOwner(jobId);
-        let checkpoint;
-        try { checkpoint = startMinuteCheckpoint(row, minute, now); }
-        catch (error) { throw new TradingError((error as Error).message); }
-        this.db.update(tradingDeployments).set({ status: "ACTIVE", checkpoint: JSON.stringify(checkpoint), updatedAtMs: now,
-          activatedAtMs: row.activatedAtMs ?? now, activity: "활성 · 다음 확정 분봉 대기", lastError: null }).where(eq(tradingDeployments.id,row.id)).run();
-        this.event("분봉 모의투자 ON · 활성화 이후의 신호부터 주문", actor);
-        this.retryMinuteAt = 0;
+        this.db.update(tradingDeployments).set({
+          status: "ACTIVE",
+          checkpoint: prepared.checkpoint,
+          lastDecisionAtMs: prepared.barTsMs,
+          activatedAtMs: row.activatedAtMs ?? this.now(),
+          updatedAtMs: this.now(),
+          lastError: null,
+          activity: "활성 · 다음 거래일의 유효한 신호를 기다립니다." + entryHoldSummary(prepared.entryHolds, prepared.actionGapHolds),
+        }).where(eq(tradingDeployments.id, row.id)).run();
+        this.preparation = null;
+        this.event(
+          preparedData
+            ? "매매 데이터 준비 완료 · 사용자가 매매 활성화 · 기존 포지션 유지, 새 판단부터 주문 허용"
+            : "사용자가 매매 활성화 · 기존 포지션 유지, 새 판단부터 주문 허용",
+          actor,
+        );
         if (jobId) this.toggleHistory.update(jobId, "COMPLETED", "자동 매매를 켰습니다.");
       });
       return this.snapshot();
-    }
-    await this.refresh();
-    const blockers=this.snapshot().blockers;if(blockers.length)throw new TradingError(blockers.join(" "));
-    if(this.pending().length)throw new TradingError("기존 주문을 모두 확인한 후 활성화하세요.");
-    const deployment=this.deployment(before);
-    let prepared:Awaited<ReturnType<TradingDecisionEngine["evaluate"]>>;
-    try { prepared=await this.deps.engine.evaluate({deployment,portfolio:this.portfolio(before),cashKrw:this.strategyCash(before),checkpoint:before.checkpoint,warmupOnly:true}); }
-    catch(error){
-      this.assertActivationOwner(jobId);
-      if(error instanceof TradingDataRequired&&this.deps.prepareData&&this.control().revision===expectedRevision&&this.current()?.id===before.id&&this.current()?.status==="INACTIVE")return this.prepareData(expectedRevision,actor,error.need);
-      const message=error instanceof Error?error.message:"전략 준비에 실패했습니다.";
-      const row = this.current();
-      if(this.control().revision===expectedRevision&&row?.id===before.id&&row.status==="INACTIVE"){
-        this.db.update(tradingDeployments).set({lastError:message,activity:"비활성 · 전략 준비 확인 필요"}).where(eq(tradingDeployments.id,before.id)).run();
-        this.preparation = { deploymentId: before.id, revision: expectedRevision, state: { status: "FAILED", message } };
+    } finally {
+      if (this.preparation?.deploymentId === before.id && this.preparation.state.status === "RUNNING") {
+        this.preparation = null;
       }
-      throw new TradingError(message,"STRATEGY_NOT_READY");
     }
-    this.change(expectedRevision,()=>{
-      this.assertActivationOwner(jobId);
-      const row=this.requireInactive();if(row.id!==before.id)throw new TradingError("등록 전략이 변경되었습니다.");
-      this.db.update(tradingDeployments).set({status:"ACTIVE",checkpoint:prepared.checkpoint,lastDecisionAtMs:prepared.barTsMs,activatedAtMs:row.activatedAtMs??this.now(),updatedAtMs:this.now(),lastError:null,activity:"활성 · 다음 거래일의 유효한 신호를 기다립니다." + entryHoldSummary(prepared.entryHolds, prepared.actionGapHolds)}).where(eq(tradingDeployments.id,row.id)).run();
-      this.event("사용자가 매매 활성화 · 기존 포지션 유지, 새 판단부터 주문 허용",actor);
-      if (jobId) this.toggleHistory.update(jobId, "COMPLETED", "자동 매매를 켰습니다.");
-    });return this.snapshot();
   }
   deactivate(expectedRevision:number,actor:string) {
     this.change(expectedRevision,()=>{
@@ -1259,7 +1426,7 @@ export class TradingService {
     }
   }
   async close() {
-    this.stopping=true;if(this.timer)clearInterval(this.timer);await this.running;await this.refreshing?.catch(()=>{});await this.deps.engine.close();await Promise.allSettled(this.toggleRequests.values());await this.preparing;
+    this.stopping=true;if(this.timer)clearInterval(this.timer);await this.running;await this.refreshing?.catch(()=>{});await this.deps.engine.close();await Promise.allSettled(this.toggleRequests.values());await this.activation?.catch(()=>{});await this.preparing;
     this.db.update(tradingControl).set({executorToken:null,executorExpiresAtMs:null}).where(and(eq(tradingControl.singleton,this.slot),eq(tradingControl.executorToken,this.token))).run();
   }
 }
