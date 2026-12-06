@@ -1,11 +1,27 @@
 import { isValidCandle, type Candle } from "../../../../../runtime/modules/market-data/domain/candle.js";
 import type { Logger } from "../../../../shared/logger.js";
-import { BrokerRequestError, type BrokerOrder, type TradingBroker } from "../../../trading/application/broker-port.js";
+import { BrokerRequestError, type BrokerOrder, type BrokerOrderbookLevel, type BrokerQuote, type TradingBroker } from "../../../trading/application/broker-port.js";
 import { createTossClient, type TossClient, type TossClientOptions } from "./toss-client.js";
 import type { TossConfig } from "./toss-stock-info-source.js";
 
-/** 토스 OpenAPI 1.2.28 기준. https://openapi.tossinvest.com/openapi-docs/latest/openapi.json */
+/** 토스 OpenAPI 1.2.32 기준. https://openapi.tossinvest.com/openapi-docs/latest/openapi.json */
 const MAX_PAGES = 100;
+const QUOTE_BATCH_LIMIT = 200;
+const ISO_TIMESTAMP_WITH_TZ = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+function timestampWithTimezone(value: unknown, label: string): number {
+  const raw = string(value);
+  if (!ISO_TIMESTAMP_WITH_TZ.test(raw)) throw new Error(`${label}이 올바르지 않습니다`);
+  const parsed = Date.parse(raw);
+  if (!Number.isFinite(parsed)) throw new Error(`${label}이 올바르지 않습니다`);
+  return parsed;
+}
+function parseOrderbookLevels(value: unknown): BrokerOrderbookLevel[] {
+  if (!Array.isArray(value)) throw new Error("호가 목록이 올바르지 않습니다");
+  return value.map((entry) => {
+    const row = object(entry);
+    return { price: decimal(row.price), volume: quantity(row.volume) };
+  });
+}
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("토스 응답 객체가 올바르지 않습니다");
   return value as Record<string, unknown>;
@@ -119,10 +135,42 @@ export function createTossTradingBroker(config: TossConfig | null, logger: Logge
     },
     async cancel(accountId, orderId) { const raw = await requireClient().request(`/api/v1/orders/${encodeURIComponent(string(orderId))}/cancel`, { method: "POST", headers: accountHeaders(accountId) }); try { string(object(result(raw)).orderId); } catch { throw new BrokerRequestError("주문 취소 응답을 확인할 수 없습니다", true); } },
     async quotes(symbols) {
-      if (symbols.length > 200 || new Set(symbols).size !== symbols.length) throw new Error("시세 조회 종목이 올바르지 않습니다"); symbols.forEach(krSymbol); if (!symbols.length) return [];
-      const data = await get(`/api/v1/prices?${new URLSearchParams({ symbols: symbols.join(",") })}`); if (!Array.isArray(data)) throw new Error("시세 응답이 올바르지 않습니다");
-      const rows = data.map((value) => { const row = object(value); const symbol = krSymbol(row.symbol); const timestampMs = Date.parse(string(row.timestamp)); if (row.currency !== "KRW" || !Number.isFinite(timestampMs) || !symbols.includes(symbol)) throw new Error("시세 정보가 올바르지 않습니다"); const price = decimal(row.lastPrice); if (price <= 0) throw new Error("시세가 올바르지 않습니다"); return { symbol, price, timestampMs }; });
-      if (rows.length !== symbols.length || new Set(rows.map((row) => row.symbol)).size !== symbols.length) throw new Error("시세가 누락되었습니다"); return rows;
+      if (new Set(symbols).size !== symbols.length) throw new Error("시세 조회 종목이 올바르지 않습니다");
+      symbols.forEach(krSymbol);
+      if (!symbols.length) return [];
+      const collected: BrokerQuote[] = [];
+      for (let i = 0; i < symbols.length; i += QUOTE_BATCH_LIMIT) {
+        const chunk = symbols.slice(i, i + QUOTE_BATCH_LIMIT);
+        const data = await get(`/api/v1/prices?${new URLSearchParams({ symbols: chunk.join(",") })}`);
+        if (!Array.isArray(data)) throw new Error("시세 응답이 올바르지 않습니다");
+        const rows: BrokerQuote[] = data.map((value) => {
+          const row = object(value);
+          const symbol = krSymbol(row.symbol);
+          const timestampMs = row.timestamp === null ? null : timestampWithTimezone(row.timestamp, "시세 시각");
+          if (row.currency !== "KRW" || !chunk.includes(symbol)) throw new Error("시세 정보가 올바르지 않습니다");
+          const price = decimal(row.lastPrice);
+          if (timestampMs !== null && price <= 0) throw new Error("시세가 올바르지 않습니다");
+          return { symbol, price, timestampMs };
+        });
+        if (rows.length !== chunk.length || new Set(rows.map((row) => row.symbol)).size !== chunk.length) throw new Error("시세가 누락되었습니다");
+        collected.push(...rows);
+      }
+      return collected;
+    },
+    async orderbook(symbol) {
+      krSymbol(symbol);
+      const raw = await get(`/api/v1/orderbook?${new URLSearchParams({ symbol })}`);
+      if (raw == null) return null;
+      const data = object(raw);
+      if (data.currency !== "KRW") throw new Error("호가 통화가 올바르지 않습니다");
+      if (data.timestamp === null) return null;
+      const timestampMs = timestampWithTimezone(data.timestamp, "호가 시각");
+      return {
+        symbol,
+        timestampMs,
+        asks: parseOrderbookLevels(data.asks),
+        bids: parseOrderbookLevels(data.bids),
+      };
     },
     async dailyCandles(symbol, fromMs, toMs) {
       krSymbol(symbol); if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs > toMs) throw new Error("봉 조회 기간이 올바르지 않습니다");

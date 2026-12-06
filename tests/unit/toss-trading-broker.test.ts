@@ -103,4 +103,61 @@ describe("Toss trading adapter", () => {
     await expect(broker.order("1", "old")).rejects.toThrow();
   });
 
+  it("chunks >200 quote symbols, accepts null trade timestamps, and rejects missing timezones", async () => {
+    const symbols = Array.from({ length: 205 }, (_, i) => String(i + 1).padStart(6, "0"));
+    const fetchImpl = vi.fn(async (url: string | URL | Request) => {
+      const target = String(url);
+      if (target.endsWith("/oauth2/token")) return json(token);
+      const parsed = new URL(target);
+      const requested = parsed.searchParams.get("symbols")!.split(",");
+      return json({
+        result: requested.map((symbol, index) => ({
+          symbol,
+          currency: "KRW",
+          lastPrice: index === 0 ? "0" : "31100",
+          timestamp: index === 0 ? null : "2026-12-02T09:01:00.000+09:00",
+        })),
+      });
+    });
+    const broker = createTossTradingBroker(config, logger, { fetchImpl: fetchImpl as typeof fetch, sleep: noop, now });
+    const rows = await broker.quotes(symbols);
+    expect(rows).toHaveLength(205);
+    expect(rows[0]).toEqual({ symbol: "000001", price: 0, timestampMs: null });
+    expect(rows[204]).toEqual({ symbol: "000205", price: 31100, timestampMs: Date.parse("2026-12-02T09:01:00.000+09:00") });
+    expect(fetchImpl.mock.calls.filter(([url]) => String(url).includes("/api/v1/prices"))).toHaveLength(2);
+
+    const badTzFetch = vi.fn()
+      .mockResolvedValueOnce(json(token))
+      .mockResolvedValueOnce(json({ result: [{ symbol: "003490", currency: "KRW", lastPrice: "31100", timestamp: "2026-12-02T09:01:00.000" }] }));
+    const badTzBroker = createTossTradingBroker(config, logger, { fetchImpl: badTzFetch, sleep: noop, now });
+    await expect(badTzBroker.quotes(["003490"])).rejects.toThrow(/시세 시각/);
+  });
+
+  it("parses KRW orderbooks, returns null on null timestamp, and rejects invalid currency or timezone", async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(json(token))
+      .mockResolvedValueOnce(json({
+        result: {
+          timestamp: "2026-12-02T09:01:28.000+09:00",
+          currency: "KRW",
+          asks: [{ price: "31150", volume: "120" }, { price: "31200", volume: "50" }],
+          bids: [{ price: "31100", volume: "200" }, { price: "31050", volume: "80" }],
+        },
+      }))
+      .mockResolvedValueOnce(json({ result: { timestamp: null, currency: "KRW", asks: [], bids: [] } }))
+      .mockResolvedValueOnce(json({ result: { timestamp: "2026-12-02T09:01:28.000+09:00", currency: "USD", asks: [], bids: [] } }))
+      .mockResolvedValueOnce(json({ result: { timestamp: "2026-12-02T09:01:28.000", currency: "KRW", asks: [], bids: [] } }));
+    const broker = createTossTradingBroker(config, logger, { fetchImpl, sleep: noop, now });
+    await expect(broker.orderbook!("003490")).resolves.toEqual({
+      symbol: "003490",
+      timestampMs: Date.parse("2026-12-02T09:01:28.000+09:00"),
+      asks: [{ price: 31150, volume: 120 }, { price: 31200, volume: 50 }],
+      bids: [{ price: 31100, volume: 200 }, { price: 31050, volume: 80 }],
+    });
+    expect(String(fetchImpl.mock.calls[1]![0])).toContain("/api/v1/orderbook?symbol=003490");
+    await expect(broker.orderbook!("003490")).resolves.toBeNull();
+    await expect(broker.orderbook!("003490")).rejects.toThrow(/통화/);
+    await expect(broker.orderbook!("003490")).rejects.toThrow(/호가 시각/);
+  });
+
 });

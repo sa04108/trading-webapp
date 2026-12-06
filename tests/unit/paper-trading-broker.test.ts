@@ -101,4 +101,42 @@ describe("paper trading broker", () => {
     expect(quotes).toHaveBeenCalledWith([buy.symbol]);
     expect(dailyCandles).toHaveBeenCalledWith(buy.symbol, 1, 2);
   });
+
+  it("falls back to a fresh regular-session orderbook when trades pause and rejects crossed, pre-open, or wide books", async () => {
+    database = openDatabase(":memory:");
+    const regularNow = Date.parse("2026-12-02T09:02:00+09:00");
+    const quotes = vi.fn(async (symbols: string[]) => symbols.map(symbol => ({ symbol, price: 1000, timestampMs: regularNow - 60_000 })));
+    const orderbook = vi.fn(async (symbol: string) => ({
+      symbol,
+      timestampMs: regularNow - 2_000,
+      asks: [{ price: 1001, volume: 50 }],
+      bids: [{ price: 1000, volume: 80 }],
+    }));
+    const dailyCandles = vi.fn(async () => []);
+    const broker = createPaperTradingBroker({ database, marketData: { quotes, orderbook, dailyCandles }, now: () => regularNow });
+
+    // 당일 09:01 체결가(1000)가 정상 호가 [1000, 1001] 안에 있으므로 체결가를 유지한다.
+    await broker.place("PAPER", { ...buy, clientOrderId: "in-spread", quantity: 1, price: 1005 });
+    expect(await broker.order("PAPER", "in-spread")).toMatchObject({ status: "FILLED", averageFillPrice: 1000 });
+
+    // 체결가가 호가 범위 밖(또는 전일 체결)이면 정수 중간가 Math.round((1000+1001)/2) = 1001로 안전하게 체결한다.
+    quotes.mockResolvedValueOnce([{ symbol: buy.symbol, price: 950, timestampMs: Date.parse("2026-12-01T15:30:00+09:00") }]);
+    await broker.place("PAPER", { ...buy, clientOrderId: "midpoint", quantity: 1, price: 1005 });
+    expect(await broker.order("PAPER", "midpoint")).toMatchObject({ status: "FILLED", averageFillPrice: 1001 });
+
+    // 동시호가·VI 교차 호가(bestBid >= bestAsk)는 거절한다.
+    orderbook.mockResolvedValueOnce({ symbol: buy.symbol, timestampMs: regularNow - 1_000, asks: [{ price: 1000, volume: 10 }], bids: [{ price: 1000, volume: 10 }] });
+    await expect(broker.place("PAPER", { ...buy, clientOrderId: "crossed" })).rejects.toMatchObject({ uncertain: false, message: expect.stringContaining("동시호가·단일가") });
+
+    // 09:00 이전(개장 전 동시호가) 호가는 30초 이내라도 거절한다.
+    const openNow = Date.parse("2026-12-02T09:00:05+09:00");
+    const openBroker = createPaperTradingBroker({ database, marketData: { quotes, orderbook, dailyCandles }, now: () => openNow });
+    quotes.mockResolvedValueOnce([{ symbol: buy.symbol, price: 1000, timestampMs: Date.parse("2026-12-01T20:00:00+09:00") }]);
+    orderbook.mockResolvedValueOnce({ symbol: buy.symbol, timestampMs: Date.parse("2026-12-02T08:59:58+09:00"), asks: [{ price: 1005, volume: 10 }], bids: [{ price: 1000, volume: 10 }] });
+    await expect(openBroker.place("PAPER", { ...buy, clientOrderId: "pre-open" })).rejects.toMatchObject({ uncertain: false, message: expect.stringContaining("개장 전 호가") });
+
+    // 5% 초과 비정상 스프레드 호가는 거절한다.
+    orderbook.mockResolvedValueOnce({ symbol: buy.symbol, timestampMs: regularNow - 1_000, asks: [{ price: 1100, volume: 10 }], bids: [{ price: 1000, volume: 10 }] });
+    await expect(broker.place("PAPER", { ...buy, clientOrderId: "wide" })).rejects.toMatchObject({ uncertain: false, message: expect.stringContaining("스프레드") });
+  });
 });

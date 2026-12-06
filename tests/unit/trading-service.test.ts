@@ -1377,4 +1377,133 @@ describe("실매매 전략 생명주기", () => {
     expect(f.service.snapshot().deployment?.status).toBe("INACTIVE");
     expect(f.service.snapshot().orders[0]?.status).toBe("REJECTED");
   });
+
+  it("개장 직후 체결 시세가 오래됐거나 동시호가면 중지 없이 실행 창 안에서 재조회해 주문한다", async () => {
+    const f = fixture(true);
+    await f.service.tick();
+    await f.service.register({ ...setup, paperCommissionProfileId: "zero-cost", paperSlippageProfileId: "zero-slippage" }, f.service.snapshot().revision, "user");
+    await f.service.activate(f.service.snapshot().revision, "user");
+    const orderbook = vi.fn(async (symbol: string) => ({
+      symbol,
+      timestampMs: f.now() - 1_000,
+      asks: [{ price: 1_000, volume: 100 }],
+      bids: [{ price: 1_000, volume: 100 }], // 동시호가 교차 상태
+    }));
+    const paperBroker = createPaperTradingBroker({
+      database: f.database,
+      marketData: { quotes: f.broker.quotes, orderbook, dailyCandles: f.broker.dailyCandles },
+      now: f.now,
+    });
+    const service = new TradingService({ database: f.database, broker: paperBroker, artifacts: f.artifacts, engine: f.engine, notify: f.notify, now: f.now });
+    cleanup.unshift(() => service.close());
+    await f.service.close();
+
+    vi.mocked(f.engine.evaluate).mockClear();
+    vi.mocked(f.engine.evaluate).mockResolvedValue({ checkpoint: "open-wait", barTsMs: 2, orders: [{ symbol: "003490", side: "BUY", quantity: 10 }] });
+    f.broker.quotes.mockImplementation(async (symbols) => symbols.map(symbol => ({ symbol, price: 1_000, timestampMs: f.now() - 13 * 3_600_000 })));
+
+    await service.tick();
+    expect(service.snapshot().deployment).toMatchObject({
+      status: "ACTIVE",
+      lastError: null,
+      lastDecisionAtMs: 1,
+      activity: expect.stringContaining("최신 시세 대기 중 · 003490"),
+    });
+    expect(f.notify).not.toHaveBeenCalled();
+    expect(service.snapshot().orders).toEqual([]);
+    expect(f.engine.evaluate).toHaveBeenCalledTimes(1);
+
+    // 5초 뒤 첫 체결이 들어오면 전략 재평가 없이 즉시 주문한다.
+    f.advance(5_000);
+    f.broker.quotes.mockImplementation(async (symbols) => symbols.map(symbol => ({ symbol, price: 1_000, timestampMs: f.now() })));
+    await service.tick();
+    const after = await service.refresh();
+    expect(f.engine.evaluate).toHaveBeenCalledTimes(1);
+    expect(after.deployment).toMatchObject({ status: "ACTIVE", lastError: null, lastDecisionAtMs: 2 });
+    expect(after.orders).toMatchObject([{ symbol: "003490", side: "BUY", quantity: 10, filledQuantity: 10, status: "FILLED" }]);
+    expect(after.events.some(e => e.message.includes("최신 시세 확인 완료"))).toBe(true);
+    expect(f.notify).not.toHaveBeenCalled();
+  });
+
+  it("장중 체결이 30초 넘게 비어도 정상 양방향 최신 호가가 있으면 호가 보조로 주문한다", async () => {
+    const f = fixture(true);
+    await f.service.tick();
+    await f.service.register({ ...setup, maxSlippageBps: 50, paperCommissionProfileId: "zero-cost", paperSlippageProfileId: "zero-slippage" }, f.service.snapshot().revision, "user");
+    await f.service.activate(f.service.snapshot().revision, "user");
+    const orderbook = vi.fn(async (symbol: string) => ({
+      symbol,
+      timestampMs: f.now() - 2_000,
+      asks: [{ price: 1_010, volume: 100 }],
+      bids: [{ price: 990, volume: 100 }],
+    }));
+    const paperBroker = createPaperTradingBroker({
+      database: f.database,
+      marketData: { quotes: f.broker.quotes, orderbook, dailyCandles: f.broker.dailyCandles },
+      now: f.now,
+    });
+    const service = new TradingService({ database: f.database, broker: paperBroker, artifacts: f.artifacts, engine: f.engine, notify: f.notify, now: f.now });
+    cleanup.unshift(() => service.close());
+    await f.service.close();
+
+    vi.mocked(f.engine.evaluate).mockResolvedValueOnce({ checkpoint: "ob-fallback", barTsMs: 2, orders: [{ symbol: "003490", side: "BUY", quantity: 10 }] });
+    f.broker.quotes.mockImplementation(async (symbols) => symbols.map(symbol => ({ symbol, price: 1_000, timestampMs: f.now() - 75_000 })));
+
+    await service.tick();
+    const after = await service.refresh();
+    expect(after.deployment).toMatchObject({ status: "ACTIVE", lastError: null, lastDecisionAtMs: 2 });
+    expect(after.orders).toMatchObject([{ symbol: "003490", side: "BUY", quantity: 10, averageFillPrice: 1_000, filledQuantity: 10, status: "FILLED" }]);
+    expect(after.events.some(e => e.message.includes("호가 보조"))).toBe(true);
+    expect(orderbook).toHaveBeenCalledWith("003490");
+    expect(f.notify).not.toHaveBeenCalled();
+  });
+
+  it("시세 대기 중 09:00~09:10 실행 창이 종료되면 소급 주문 없이 중지·알림하고, 대기 중 OFF하면 오류 없이 종료한다", async () => {
+    const f = fixture(true);
+    await f.service.tick();
+    await f.service.register(setup, f.service.snapshot().revision, "user");
+    await f.service.activate(f.service.snapshot().revision, "user");
+    f.broker.quotes.mockImplementation(async (symbols) => symbols.map(symbol => ({ symbol, price: 1_000, timestampMs: f.now() - 60_000 })));
+
+    await f.service.tick();
+    expect(f.service.snapshot().deployment?.status).toBe("ACTIVE");
+    expect(f.notify).not.toHaveBeenCalled();
+
+    // 실행 창 종료 시 중지 및 알림
+    f.setCanTrade(false);
+    await f.service.tick();
+    expect(f.service.snapshot().deployment).toMatchObject({
+      status: "INACTIVE",
+      lastError: expect.stringContaining("09:00~09:10"),
+    });
+    expect(f.service.snapshot().deployment?.lastError).toContain("005930");
+    expect(f.service.snapshot().orders).toEqual([]);
+    expect(f.notify).toHaveBeenCalledTimes(1);
+
+    // 다시 활성화해 대기 진입 후 사용자가 OFF하면 창이 닫혀도 오류·알림이 없다.
+    f.setCanTrade(true);
+    await f.service.activate(f.service.snapshot().revision, "user");
+    await f.service.tick();
+    expect(f.service.snapshot().deployment?.status).toBe("ACTIVE");
+    f.service.deactivate(f.service.snapshot().revision, "user");
+    f.setCanTrade(false);
+    await f.service.tick();
+    expect(f.service.snapshot().deployment).toMatchObject({ status: "INACTIVE", lastError: null });
+    expect(f.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("시세 시각이 서버보다 5초 초과 앞선 경우 대기하지 않고 즉시 중지·알림한다", async () => {
+    const f = fixture(true);
+    await f.service.tick();
+    await f.service.register(setup, f.service.snapshot().revision, "user");
+    await f.service.activate(f.service.snapshot().revision, "user");
+    f.broker.quotes.mockImplementation(async (symbols) => symbols.map(symbol => ({ symbol, price: 1_000, timestampMs: f.now() + 10_000 })));
+
+    await f.service.tick();
+    expect(f.service.snapshot().deployment).toMatchObject({
+      status: "INACTIVE",
+      lastError: expect.stringContaining("서버보다"),
+    });
+    expect(f.service.snapshot().orders).toEqual([]);
+    expect(f.notify).toHaveBeenCalledTimes(1);
+  });
 });

@@ -35,7 +35,20 @@ export interface BrokerOrder {
 export interface BrokerQuote {
   symbol: string;
   price: number;
+  /** 마지막 체결 시각(ms). 체결 미발생 등으로 시각이 없으면 null이다. */
+  timestampMs: number | null;
+}
+
+export interface BrokerOrderbookLevel {
+  price: number;
+  volume: number;
+}
+
+export interface BrokerOrderbook {
+  symbol: string;
   timestampMs: number;
+  asks: BrokerOrderbookLevel[];
+  bids: BrokerOrderbookLevel[];
 }
 
 /** 증권사 취소 응답은 체결 부재의 증거가 아니다. 최종 주문·잔고를 별도로 대조한다. */
@@ -58,6 +71,7 @@ export interface TradingBroker {
   }, beforeSend?: (execution?: { price: number; quotePrice: number }) => void): Promise<{ orderId: string }>;
   cancel(accountId: string, orderId: string): Promise<void>;
   quotes(symbols: string[]): Promise<BrokerQuote[]>;
+  orderbook?(symbol: string): Promise<BrokerOrderbook | null>;
   dailyCandles(symbol: string, fromMs: number, toMs: number): Promise<Candle[]>;
 }
 
