@@ -239,6 +239,13 @@
       "when": 1795850554793,
       "tag": "0033_list_covering_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1796530830450,
+      "tag": "0034_crypto_short_term",
+      "breakpoints": true
     }
   ]
 }

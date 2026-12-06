@@ -1,0 +1,339 @@
+import { z } from "zod";
+import { isoDateSchema } from "./schemas/backtest-request.js";
+
+/** 코인 단기 트레이딩 지원 캔들 주기(분 단위). */
+export const CRYPTO_TIMEFRAMES = ["5m", "15m", "1h"] as const;
+export type CryptoTimeframe = (typeof CRYPTO_TIMEFRAMES)[number];
+
+export const CRYPTO_TIMEFRAME_MINUTES: Readonly<Record<CryptoTimeframe, number>> = {
+  "5m": 5,
+  "15m": 15,
+  "1h": 60,
+};
+
+export const CRYPTO_TIMEFRAME_MS: Readonly<Record<CryptoTimeframe, number>> = {
+  "5m": 5 * 60_000,
+  "15m": 15 * 60_000,
+  "1h": 60 * 60_000,
+};
+
+/** 1단계 최대 백테스트 기간(일). 5분봉 기준 약 51,840봉 이내로 제한한다. */
+export const CRYPTO_MAX_BACKTEST_DAYS = 180;
+
+export const CRYPTO_STRATEGY_IDS = [
+  "crypto-donchian-breakout",
+  "crypto-rolling-vwap",
+  "crypto-bollinger-rsi",
+] as const;
+export type CryptoStrategyId = (typeof CRYPTO_STRATEGY_IDS)[number];
+
+export const cryptoMarketSchema = z
+  .string()
+  .max(24)
+  .regex(/^KRW-[A-Z0-9]+$/, "원화 마켓 형식이 올바르지 않습니다");
+
+export const cryptoTimeframeSchema = z.enum(CRYPTO_TIMEFRAMES);
+
+/** 24/7 단기 전략 공통 거래 제어·리스크 파라미터. */
+const cryptoCommonRiskSchema = z.object({
+  /** 회당 매수 자금 비중(%). */
+  allocationPct: z.number().finite().min(10).max(100).default(80),
+  /** 진입가 대비 손절 기준(%). */
+  stopLossPct: z.number().finite().min(0.2).max(30).default(2),
+  /** 진입가 대비 익절 기준(%). 0이면 고정 익절을 사용하지 않는다. */
+  takeProfitPct: z.number().finite().min(0).max(100).default(5),
+  /** 진입 후 최고가 대비 트레일링 스탑(%). 0이면 사용하지 않는다. */
+  trailingStopPct: z.number().finite().min(0).max(30).default(2),
+  /** 청산 후 동일 종목 재진입 대기 시간(분). */
+  cooldownMinutes: z.number().int().min(0).max(1440).default(30),
+  /** 최대 보유 시간(분). 0이면 시간 제한 없이 전략/리스크 청산만 적용한다. */
+  maxHoldingMinutes: z.number().int().min(0).max(10_080).default(1440),
+  /** UTC 일자 기준 일일 손실 한도(%). 도달 시 당일 신규 진입을 중단한다. 0이면 비활성. */
+  dailyLossLimitPct: z.number().finite().min(0).max(50).default(4),
+});
+
+export const cryptoDonchianParamsSchema = cryptoCommonRiskSchema.extend({
+  breakoutBars: z.number().int().min(5).max(120).default(20),
+  exitChannelBars: z.number().int().min(3).max(60).default(10),
+  breakoutBps: z.number().finite().min(0).max(200).default(10),
+  volumeBars: z.number().int().min(5).max(120).default(20),
+  volumeMultiplier: z.number().finite().min(0.5).max(10).default(1.3),
+  trendEmaBars: z.number().int().min(0).max(240).default(50),
+});
+
+export const cryptoRollingVwapParamsSchema = cryptoCommonRiskSchema.extend({
+  vwapBars: z.number().int().min(12).max(288).default(96),
+  trendEmaBars: z.number().int().min(5).max(200).default(20),
+  volumeBars: z.number().int().min(3).max(120).default(12),
+  volumeMultiplier: z.number().finite().min(0.5).max(10).default(1.2),
+});
+
+export const cryptoBollingerRsiParamsSchema = cryptoCommonRiskSchema.extend({
+  bandPeriod: z.number().int().min(5).max(120).default(20),
+  bandStdDev: z.number().finite().min(1).max(3.5).default(2),
+  rsiPeriod: z.number().int().min(2).max(60).default(14),
+  oversold: z.number().finite().min(5).max(45).default(30),
+  recoveryBars: z.number().int().min(1).max(10).default(3),
+  trendEmaBars: z.number().int().min(0).max(240).default(100),
+  maxBelowEmaPct: z.number().finite().min(0).max(30).default(5),
+});
+
+export const cryptoExecutionSchema = z.object({
+  /** 업비트 KRW 마켓 기본 수수료 5bps (0.05%). */
+  feeBps: z.number().finite().min(0).max(500).default(5),
+  /** 보수적 슬리피지 가정(bps). */
+  slippageBps: z.number().finite().min(0).max(500).default(5),
+  /** 직전 확정 봉 거래대금 대비 최대 주문 참여율(%). */
+  maxParticipationPct: z.number().finite().min(0.5).max(100).default(10),
+});
+
+const baseRequestFields = {
+  /** 1단계는 단일 종목 지정형이며 향후 2단계 하이브리드 확장을 위해 모드를 명시한다. */
+  mode: z.literal("SINGLE").default("SINGLE"),
+  market: cryptoMarketSchema,
+  timeframe: cryptoTimeframeSchema,
+  startDate: isoDateSchema,
+  endDate: isoDateSchema,
+  initialCash: z.number().finite().min(10_000).max(1e15).default(10_000_000),
+  execution: cryptoExecutionSchema.default({
+    feeBps: 5,
+    slippageBps: 5,
+    maxParticipationPct: 10,
+  }),
+};
+
+const rawCryptoBacktestRequestSchema = z.discriminatedUnion("strategyId", [
+  z.object({
+    ...baseRequestFields,
+    strategyId: z.literal("crypto-donchian-breakout"),
+    parameters: cryptoDonchianParamsSchema,
+  }),
+  z.object({
+    ...baseRequestFields,
+    strategyId: z.literal("crypto-rolling-vwap"),
+    parameters: cryptoRollingVwapParamsSchema,
+  }),
+  z.object({
+    ...baseRequestFields,
+    strategyId: z.literal("crypto-bollinger-rsi"),
+    parameters: cryptoBollingerRsiParamsSchema,
+  }),
+]);
+
+export const cryptoBacktestRequestSchema = rawCryptoBacktestRequestSchema.superRefine((input, ctx) => {
+  if (input.startDate > input.endDate) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["endDate"],
+      message: "종료일은 시작일보다 빠를 수 없습니다",
+    });
+  }
+  const days =
+    Math.floor((Date.parse(`${input.endDate}T00:00:00Z`) - Date.parse(`${input.startDate}T00:00:00Z`)) / 86_400_000) +
+    1;
+  if (days > CRYPTO_MAX_BACKTEST_DAYS) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["endDate"],
+      message: `백테스트 기간은 최대 ${CRYPTO_MAX_BACKTEST_DAYS}일입니다`,
+    });
+  }
+  if (
+    input.strategyId === "crypto-donchian-breakout" &&
+    input.parameters.exitChannelBars >= input.parameters.breakoutBars
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["parameters", "exitChannelBars"],
+      message: "청산 채널 기간은 돌파 채널 기간보다 짧아야 합니다",
+    });
+  }
+  if (
+    input.strategyId === "crypto-bollinger-rsi" &&
+    input.parameters.bandStdDev > Math.sqrt(input.parameters.bandPeriod - 1)
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["parameters", "bandStdDev"],
+      message: "현재 볼린저 기간과 표준편차 배수로는 하단 밴드에 도달할 수 없습니다",
+    });
+  }
+});
+
+export type CryptoBacktestRequest = z.infer<typeof cryptoBacktestRequestSchema>;
+export type CryptoDonchianParams = z.infer<typeof cryptoDonchianParamsSchema>;
+export type CryptoRollingVwapParams = z.infer<typeof cryptoRollingVwapParamsSchema>;
+export type CryptoBollingerRsiParams = z.infer<typeof cryptoBollingerRsiParamsSchema>;
+
+/** 업비트 원화 마켓 종목 정보. */
+export interface UpbitKrwMarket {
+  market: string;
+  koreanName: string;
+  englishName: string;
+  warning: boolean;
+}
+
+/** 확정된 업비트 단기 캔들 [startMs, endMs). */
+export const cryptoCandleSchema = z.object({
+  market: cryptoMarketSchema,
+  startMs: z.number().int().nonnegative(),
+  endMs: z.number().int().positive(),
+  open: z.number().finite().positive(),
+  high: z.number().finite().positive(),
+  low: z.number().finite().positive(),
+  close: z.number().finite().positive(),
+  volume: z.number().finite().nonnegative(),
+  turnover: z.number().finite().nonnegative(),
+});
+export type CryptoCandle = z.infer<typeof cryptoCandleSchema>;
+
+export const CRYPTO_SIGNAL_REASONS = [
+  "DONCHIAN_BREAKOUT",
+  "DONCHIAN_EXIT",
+  "VWAP_RECLAIM",
+  "VWAP_EXIT",
+  "BOLLINGER_RSI_ENTRY",
+  "BOLLINGER_EXIT",
+  "STOP_LOSS",
+  "TRAILING_STOP",
+  "TAKE_PROFIT",
+  "MAX_HOLD",
+] as const;
+export type CryptoSignalReason = (typeof CRYPTO_SIGNAL_REASONS)[number];
+
+export const cryptoTradeSchema = z.object({
+  id: z.string().min(1),
+  signalAtMs: z.number().int().positive(),
+  filledAtMs: z.number().int().positive(),
+  market: cryptoMarketSchema,
+  side: z.enum(["BUY", "SELL"]),
+  quantity: z.number().finite().positive(),
+  price: z.number().finite().positive(),
+  fee: z.number().finite().nonnegative(),
+  reason: z.enum(CRYPTO_SIGNAL_REASONS),
+  /** 매도 체결 시 실현 손익(수수료 포함). 매수 체결은 null. */
+  pnl: z.number().finite().nullable(),
+});
+export type CryptoTrade = z.infer<typeof cryptoTradeSchema>;
+
+export const cryptoBacktestResultSchema = z.object({
+  equityCurve: z.array(z.object({ tsMs: z.number().int().positive(), equity: z.number().finite().nonnegative() })).min(1),
+  trades: z.array(cryptoTradeSchema),
+  totalReturn: z.number().finite(),
+  /** 최대 낙폭(0 이상 1 이하 비율, 예: 0.12 = 12% 하락). */
+  maxDrawdown: z.number().finite().min(0).max(1),
+  finalEquity: z.number().finite().nonnegative(),
+  completedTrades: z.number().int().nonnegative(),
+  winningTrades: z.number().int().nonnegative(),
+  winRate: z.number().finite().min(0).max(1),
+  totalFees: z.number().finite().nonnegative(),
+  processedBars: z.number().int().nonnegative(),
+  warnings: z.array(z.string().max(300)),
+});
+export type CryptoBacktestResult = z.infer<typeof cryptoBacktestResultSchema>;
+
+export type CryptoRunStatus = "COLLECTING" | "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
+
+export interface CryptoRunSummary {
+  id: string;
+  request: CryptoBacktestRequest;
+  status: CryptoRunStatus;
+  strategyVersion: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  error: string | null;
+  metrics: {
+    totalReturn: number;
+    maxDrawdown: number;
+    completedTrades: number;
+    winRate: number;
+  } | null;
+}
+
+export interface CryptoRunDetail extends CryptoRunSummary {
+  datasetHash: string | null;
+  result: CryptoBacktestResult | null;
+}
+
+/** 코인 모의투자 다중 계좌 프리셋 요청 스키마. */
+export const cryptoPaperCreateSchema = z
+  .object({
+    sourceRunId: z.uuid(),
+    title: z.string().trim().max(80).optional(),
+    initialCash: z.number().finite().min(10_000).max(1e15).optional(),
+  })
+  .strict();
+
+export const cryptoPaperActiveSchema = z
+  .object({
+    active: z.boolean(),
+    expectedRevision: z.number().int().positive(),
+  })
+  .strict();
+
+export const cryptoPaperTitleSchema = z
+  .object({
+    title: z.string().trim().min(1).max(80),
+    expectedRevision: z.number().int().positive(),
+  })
+  .strict();
+
+export const cryptoPaperVersionSchema = z
+  .object({
+    expectedRevision: z.number().int().positive(),
+    targetVersion: z.string().min(1).max(128),
+  })
+  .strict();
+
+export interface CryptoPaperHolding {
+  market: string;
+  quantity: number;
+  averagePrice: number;
+  cost: number;
+  lastPrice: number;
+  enteredAtMs: number;
+  highestPrice: number;
+}
+
+export type CryptoPaperStatus = "ACTIVE" | "INACTIVE" | "ERROR";
+
+export interface CryptoPaperAccountSummary {
+  id: string;
+  title: string;
+  status: CryptoPaperStatus;
+  active: boolean;
+  market: string;
+  timeframe: CryptoTimeframe;
+  strategyId: CryptoStrategyId;
+  strategyVersion: string;
+  initialCash: number;
+  equity: number;
+  totalReturnPct: number;
+  error: string | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface CryptoPaperEvent {
+  id: number;
+  severity: "INFO" | "WARNING" | "ERROR";
+  message: string;
+  createdAtMs: number;
+}
+
+export interface CryptoPaperAccountDetail extends CryptoPaperAccountSummary {
+  sourceRunId: string | null;
+  latestStrategyVersion: string;
+  versionUpdateBlocker: string | null;
+  revision: number;
+  request: CryptoBacktestRequest;
+  cash: number;
+  realizedPnl: number;
+  unrealizedPnl: number;
+  holding: CryptoPaperHolding | null;
+  trades: CryptoTrade[];
+  events: CryptoPaperEvent[];
+  lastBarMs: number | null;
+  valuedAtMs: number | null;
+  warning: string | null;
+}

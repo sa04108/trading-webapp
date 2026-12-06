@@ -97,6 +97,9 @@ import { BacktestLeaseService } from "../modules/backtest/application/backtest-l
 import { RemoteResultUploadManager } from "../modules/backtest/infrastructure/remote-result-upload-manager.js";
 import { ForkedBacktestResultCompleter } from "../modules/backtest/infrastructure/forked-backtest-result-completer.js";
 import { kstDateOf } from "../../runtime/modules/market-data/domain/kst-date.js";
+import { CryptoCandleStore } from "../modules/crypto/crypto-candle-store.js";
+import { CryptoBacktestService } from "../modules/crypto/crypto-backtest-service.js";
+import { CryptoPaperService } from "../modules/crypto/crypto-paper-service.js";
 
 export interface SystemStatusProviders {
   queueLength: () => number;
@@ -131,6 +134,9 @@ export interface Container {
   readonly strategyRegistry: StrategyRegistry;
   readonly tradingService: TradingPresets;
   readonly intradayService: IntradayService;
+  readonly cryptoCandleStore: CryptoCandleStore;
+  readonly cryptoBacktestService: CryptoBacktestService;
+  readonly cryptoPaperService: CryptoPaperService;
   readonly backtestWizardDraftService: BacktestWizardDraftService;
   readonly backtestWizardService: BacktestWizardService;
   readonly backtestWizardRecoveryService: BacktestWizardRecoveryService;
@@ -591,6 +597,48 @@ export function createContainer(
       jobQueue.countByStatus(["STARTING", "RUNNING", "CANCELLING"]),
   };
 
+  const cryptoCandleStore = new CryptoCandleStore({
+    dataRoot: config.dataRoot,
+    now: () => clock.now(),
+  });
+  const cryptoBacktestService = new CryptoBacktestService({
+    db: database.sqlite,
+    candleStore: cryptoCandleStore,
+    tempRoot: config.tempRoot,
+    logger,
+    now: () => clock.now(),
+    onTerminal: (run) => {
+      safeNotify({
+        type: "backtest",
+        severity: run.status === "FAILED" ? "error" : "info",
+        title:
+          run.status === "COMPLETED"
+            ? "코인 단기 백테스트가 완료되었습니다"
+            : "코인 단기 백테스트가 실패했습니다",
+        body:
+          run.error ??
+          `${CryptoBacktestService.strategyTitle(run)} · 수익률 ${((run.metrics?.totalReturn ?? 0) * 100).toFixed(2)}%`,
+        link: `/backtests/crypto/${encodeURIComponent(run.id)}`,
+      });
+    },
+  });
+  const cryptoPaperService = new CryptoPaperService({
+    db: database.sqlite,
+    candleStore: cryptoCandleStore,
+    logger,
+    now: () => clock.now(),
+    onAudit: (actor, action, detail) => auditLog.record(actor, action, detail),
+    onErrorNotify: (title, body, accountId) => {
+      safeNotify({
+        type: "trading",
+        severity: "error",
+        title,
+        body,
+        link: `/trading/crypto?accountId=${encodeURIComponent(accountId)}`,
+      });
+    },
+  });
+
   let closing: Promise<void> | null = null;
   return {
     config,
@@ -617,6 +665,9 @@ export function createContainer(
     strategyRegistry,
     tradingService,
     intradayService,
+    cryptoCandleStore,
+    cryptoBacktestService,
+    cryptoPaperService,
     backtestWizardDraftService,
     backtestWizardService,
     backtestWizardRecoveryService,
@@ -648,8 +699,10 @@ export function createContainer(
         await symbolMasterScheduler.stop();
         const intradayClosing = intradayService.close();
         const tradingClosing = tradingService.close();
+        const cryptoPaperClosing = cryptoPaperService.close();
+        const cryptoBacktestClosing = cryptoBacktestService.close();
         tossClient?.close();
-        await Promise.all([intradayClosing, tradingClosing]);
+        await Promise.all([intradayClosing, tradingClosing, cryptoPaperClosing, cryptoBacktestClosing]);
         clearInterval(pruneTimer);
         await collection.filingDiscovery.stop();
         await submissionValidator?.stop();

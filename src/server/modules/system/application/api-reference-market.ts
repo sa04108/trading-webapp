@@ -1,3 +1,10 @@
+import {
+  cryptoBacktestRequestSchema,
+  cryptoPaperActiveSchema,
+  cryptoPaperCreateSchema,
+  cryptoPaperTitleSchema,
+  cryptoPaperVersionSchema,
+} from '../../../../shared/crypto-short-term.js';
 import { z } from 'zod';
 import type { ApiReferenceMetadata } from './api-reference.js';
 import type { ApiEndpoint, ApiParameter } from '../../../../shared/schemas/api-reference.js';
@@ -75,4 +82,18 @@ add('POST', '/trading/deactivate', '실전 운용 비활성화', '신규 주문�
 add('POST', '/trading/orders/:orderId/resolve', '불확실 주문 대조', '명시적 확인과 증권사 주문 ID 또는 null로 불확실한 주문을 대조합니다.', { params: presetScope, input: body('expectedRevision, acknowledged=true, brokerOrderId (문자열 또는 null).', tradingRevisionSchema.extend({ acknowledged: z.literal(true), brokerOrderId: z.string().trim().min(1).max(500).nullable() })), errors: [400, 404, 409] });
 add('POST', '/trading/refresh', '실전 운용 상태 새로고침', '증권사 계좌와 주문 상태를 새로 조회합니다.', { params: presetScope, input: body('빈 객체.', z.object({}).strict()), errors: [400, 409] });
 add('PUT', '/trading/account', '운용 계좌 선택', '현재 수정 버전으로 accountId를 선택합니다.', { input: body('expectedRevision과 accountId.', tradingRevisionSchema.extend({ accountId: z.string().min(1).max(200) })), errors: [400, 404, 409] });
+add('GET', '/crypto/strategies', '코인 단기 전략 목록', '지원하는 24/7 업비트 현물 단기 전략 정의와 기본 파라미터를 반환합니다.', { errors: [] });
+add('GET', '/crypto/markets', '업비트 원화 마켓', '현재 상장된 업비트 원화 마켓의 코드, 한글/영문 이름, 투자유의종목 여부를 반환합니다.', { errors: [502] });
+add('GET', '/crypto/backtests', '코인 단기 백테스트 목록', '사용자 소유의 코인 단기 백테스트 실행 목록과 전체 건수를 반환합니다.', { params: [query('limit', 'integer', '페이지 크기 1~100 (기본 30).'), query('offset', 'integer', '오프셋 (기본 0).')], errors: [400] });
+add('POST', '/crypto/backtests', '코인 단기 백테스트 실행', '업비트 확정 분봉을 수집하고 격리 워커에서 코인 단기 백테스트를 실행합니다.', { input: body('전략, 마켓, 타임프레임, 기간, 파라미터 및 체결 설정.', cryptoBacktestRequestSchema), status: 202, errors: [400] });
+add('GET', '/crypto/backtests/:id', '코인 단기 백테스트 상세', '수집·실행 상태, 성과 지표, 자산 곡선, 거래 내역 및 재현 정보를 반환합니다.');
+add('DELETE', '/crypto/backtests/:id', '코인 단기 백테스트 취소', '진행 중인 코인 단기 백테스트를 취소합니다.', { status: 204, errors: [404, 409] });
+add('DELETE', '/crypto/history/:id', '코인 단기 백테스트 삭제', '종료된 코인 단기 백테스트 기록을 삭제합니다.', { status: 204, errors: [404, 409] });
+add('GET', '/crypto/paper/accounts', '코인 모의투자 계좌 목록', '사용자 소유의 코인 단기 모의계좌 프리셋 목록을 활성·꺼짐·문제 순으로 반환합니다.', { errors: [] });
+add('POST', '/crypto/paper/accounts', '코인 모의투자 계좌 생성', '완료된 코인 단기 백테스트 설정으로 새 독립 모의계좌를 OFF 상태로 생성합니다.', { input: body('원본 백테스트 ID, 선택적 이름과 초기 모의자금.', cryptoPaperCreateSchema), status: 201, errors: [400, 404, 409] });
+add('GET', '/crypto/paper/accounts/:id', '코인 모의투자 계좌 상세', '계좌 잔고, 보유 포지션, 손익, 체결 내역, 활동 로그 및 전략 버전 상태를 반환합니다.');
+add('POST', '/crypto/paper/accounts/:id/active', '코인 모의투자 ON/OFF', '확정 캔들 기반 코인 모의 자동매매를 시작하거나 중지합니다.', { input: body('자동매매 상태와 expectedRevision.', cryptoPaperActiveSchema), errors: [400, 404, 409] });
+add('PATCH', '/crypto/paper/accounts/:id/title', '코인 모의투자 이름 변경', '선택한 코인 모의계좌의 표시 이름을 변경합니다.', { input: body('새 이름과 expectedRevision.', cryptoPaperTitleSchema), errors: [400, 404, 409] });
+add('POST', '/crypto/paper/accounts/:id/version', '코인 모의투자 전략 버전 업데이트', 'OFF 상태 계좌에 호환되는 최신 전략 버전을 적용합니다.', { input: body('expectedRevision과 targetVersion.', cryptoPaperVersionSchema), errors: [400, 404, 409] });
+add('DELETE', '/crypto/paper/accounts/:id', '코인 모의투자 계좌 삭제', 'OFF 상태의 코인 모의계좌와 체결·이벤트 이력을 삭제합니다.', { status: 204, errors: [404, 409] });
 export const marketApiMetadata = map;

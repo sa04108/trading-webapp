@@ -27,6 +27,7 @@ import { registerSymbolRoutes } from "../modules/market-data/presentation/symbol
 import { registerSymbolLibraryRoutes } from "../modules/market-data/presentation/symbol-library-routes.js";
 import { registerStrategyRoutes } from "../modules/strategy/presentation/strategy-routes.js";
 import { registerTradingRoutes } from "../modules/trading/presentation/trading-routes.js";
+import { registerCryptoRoutes } from "../modules/crypto/routes.js";
 import { registerIntradayValidationRoutes } from "../modules/intraday/presentation/intraday-validation-routes.js";
 import { registerIntradayRoutes } from "../modules/intraday/presentation/intraday-routes.js";
 import { registerBacktestRoutes } from "../modules/backtest/presentation/backtest-routes.js";
@@ -83,6 +84,8 @@ export async function buildServer(
   app.addHook("preClose", async () => {
     await stopConfigurationSearches?.();
     await stopIntradayValidations?.();
+    await container.cryptoPaperService.close();
+    await container.cryptoBacktestService.close();
     await container.intradayService.close();
     await container.tradingService.close();
     await container.submissionValidator?.stop();
@@ -147,6 +150,7 @@ export async function buildServer(
       registerSymbolLibraryRoutes(api, container.symbolLibraryService, requireAuth);
       registerStrategyRoutes(api, container.strategyRegistry, requireAuth);
       registerTradingRoutes(api, container.tradingService, requireAuth);
+      registerCryptoRoutes(api, container.cryptoBacktestService, container.cryptoPaperService, requireAuth);
       registerIntradayRoutes(api, container.intradayService, requireAuth);
       const intradayValidations = registerIntradayValidationRoutes(api, container.database, container.intradayService, requireAuth);
       stopIntradayValidations = () => intradayValidations.stop();
@@ -322,7 +326,11 @@ export async function buildServer(
   // 첫 요청 전에 로그인 타이밍 균등화용 더미 해시를 준비한다 (콜드스타트 타이밍 노출 차단).
   // buildServer 를 거치는 모든 진입점(main, E2E, 테스트)이 자동으로 포함된다.
   await container.authService.ready();
-  app.addHook("onReady", async () => { container.tradingService.start(); });
+  app.addHook("onReady", async () => {
+    container.tradingService.start();
+    container.cryptoBacktestService.start();
+    container.cryptoPaperService.start();
+  });
 
   const runtimeObserver = startRuntimeObserver(app.log);
   app.addHook("onClose", async () => { runtimeObserver.stop(); });
