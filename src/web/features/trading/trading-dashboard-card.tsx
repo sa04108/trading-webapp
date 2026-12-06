@@ -1,4 +1,7 @@
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
+import type { CryptoPaperAccountSummary } from "@shared/crypto-short-term";
+import { api } from "@/lib/api-client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useTradingPresets } from "./api";
 
@@ -11,9 +14,23 @@ function StatusMarker({ status }: { status: Status }) {
 
 export function TradingDashboardCard() {
   const { data, isLoading, error } = useTradingPresets();
+  const crypto = useQuery({
+    queryKey: ["crypto", "paper", "accounts"],
+    queryFn: ({ signal }) => api<{ accounts: CryptoPaperAccountSummary[] }>("/crypto/paper/accounts", { signal }),
+    refetchInterval: 15_000,
+  });
+  const stockPresets = data?.presets ?? [];
+  const cryptoAccounts = crypto.data?.accounts ?? [];
+  const hasAny = stockPresets.length > 0 || cryptoAccounts.length > 0;
   return <Card><CardHeader><CardTitle className="text-base">모의투자</CardTitle></CardHeader><CardContent className="space-y-3 text-sm">
-    {isLoading ? <p>불러오는 중…</p> : error ? <p role="alert">모의투자 목록을 불러오지 못했습니다.</p> : data?.presets.length ? <ul className="divide-y">{data.presets.map((preset) => <li key={preset.id}><Link className="flex min-h-11 min-w-0 items-center gap-3 rounded hover:underline focus-visible:outline" to={`/trading?presetId=${encodeURIComponent(preset.id)}`}><StatusMarker status={preset.status} /><span className="truncate">{preset.title}</span><span className="sr-only"> · {labels[preset.status]}</span></Link></li>)}</ul> : <p>등록된 모의투자가 없습니다.</p>}
+    {isLoading ? <p>불러오는 중…</p> : error ? <p role="alert">모의투자 목록을 불러오지 못했습니다.</p> : hasAny ? <ul className="divide-y">
+      {stockPresets.map((preset) => <li key={`stock:${preset.id}`}><Link className="flex min-h-11 min-w-0 items-center gap-3 rounded hover:underline focus-visible:outline" to={`/trading?presetId=${encodeURIComponent(preset.id)}`}><StatusMarker status={preset.status} /><span className="truncate">{preset.title}</span><span className="sr-only"> · {labels[preset.status]}</span></Link></li>)}
+      {cryptoAccounts.map((acc) => <li key={`crypto:${acc.id}`}><Link className="flex min-h-11 min-w-0 items-center gap-3 rounded hover:underline focus-visible:outline" to={`/trading/crypto?accountId=${encodeURIComponent(acc.id)}`}><StatusMarker status={acc.status} /><span className="truncate">[코인] {acc.title}</span><span className="sr-only"> · {labels[acc.status]}</span></Link></li>)}
+    </ul> : <p>등록된 모의투자가 없습니다.</p>}
     <div className="flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted-foreground" aria-label="모의투자 상태 표시">{(["ACTIVE", "INACTIVE", "ERROR"] as const).map((status) => <span className="flex items-center gap-1.5" key={status}><StatusMarker status={status} />{labels[status]}</span>)}</div>
-    <Link className="underline underline-offset-4" to="/trading">매매 관리</Link>
+    <div className="flex flex-wrap gap-4">
+      <Link className="underline underline-offset-4" to="/trading">주식 매매 관리</Link>
+      <Link className="underline underline-offset-4" to="/trading/crypto">코인 단기 매매 관리</Link>
+    </div>
   </CardContent></Card>;
 }

@@ -1,0 +1,385 @@
+import { fork, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type Database from "better-sqlite3";
+import {
+  cryptoBacktestRequestSchema,
+  cryptoBacktestResultSchema,
+  CRYPTO_TIMEFRAME_MS,
+  type CryptoBacktestRequest,
+  type CryptoBacktestResult,
+  type CryptoCandle,
+  type CryptoRunDetail,
+  type CryptoRunStatus,
+  type CryptoRunSummary,
+} from "../../../shared/crypto-short-term.js";
+import { getCryptoStrategy } from "../../../shared/crypto-strategies.js";
+import { latestCryptoStrategyVersion } from "../../../runtime/modules/crypto/domain/strategy-versions.js";
+import type { Logger } from "../../shared/logger.js";
+import type { CryptoCandleStore } from "./crypto-candle-store.js";
+
+const DAY_MS = 86_400_000;
+const WORKER_TIMEOUT_MS = 120_000;
+
+interface RunRow {
+  id: string;
+  owner_id: string;
+  strategy_id: string;
+  market: string;
+  timeframe: string;
+  request_json: string;
+  status: CryptoRunStatus;
+  created_at_ms: number;
+  updated_at_ms: number;
+  strategy_version: string;
+  dataset_hash: string | null;
+  result_json: string | null;
+  error: string | null;
+}
+
+const httpError = (statusCode: number, message: string) =>
+  Object.assign(new Error(message), { statusCode });
+
+function toSummary(row: RunRow): CryptoRunSummary {
+  const request = JSON.parse(row.request_json) as CryptoBacktestRequest;
+  let metrics: CryptoRunSummary["metrics"] = null;
+  if (row.result_json) {
+    const parsed = JSON.parse(row.result_json) as CryptoBacktestResult;
+    metrics = {
+      totalReturn: parsed.totalReturn,
+      maxDrawdown: parsed.maxDrawdown,
+      completedTrades: parsed.completedTrades,
+      winRate: parsed.winRate,
+    };
+  }
+  return {
+    id: row.id,
+    request,
+    status: row.status,
+    strategyVersion: row.strategy_version,
+    createdAtMs: row.created_at_ms,
+    updatedAtMs: row.updated_at_ms,
+    error: row.error,
+    metrics,
+  };
+}
+
+export interface CryptoBacktestServiceOptions {
+  db: Database.Database;
+  candleStore: CryptoCandleStore;
+  tempRoot: string;
+  logger?: Logger;
+  now?: () => number;
+  /** 테스트에서 자식 프로세스 대신 인라인 계산을 주입할 때 사용한다. */
+  inlineExecute?: boolean;
+  onTerminal?: (run: CryptoRunSummary) => void;
+}
+
+/**
+ * 코인 단기 백테스트 영속 큐 및 격리 워커 실행 서비스.
+ * 기존 주식 일봉 Agent 프로토콜과 분리하여 서버 전용 격리 자식 프로세스에서 실행한다.
+ */
+export class CryptoBacktestService {
+  private readonly db: Database.Database;
+  private readonly candleStore: CryptoCandleStore;
+  private readonly tempRoot: string;
+  private readonly logger?: Logger;
+  private readonly now: () => number;
+  private readonly inlineExecute: boolean;
+  private readonly onTerminal?: (run: CryptoRunSummary) => void;
+
+  private stopped = false;
+  private loop: Promise<void> | null = null;
+  private activeJob: { id: string; abort: AbortController; child?: ChildProcess } | null = null;
+
+  constructor(options: CryptoBacktestServiceOptions) {
+    this.db = options.db;
+    this.candleStore = options.candleStore;
+    this.tempRoot = options.tempRoot;
+    this.logger = options.logger;
+    this.now = options.now ?? Date.now;
+    this.inlineExecute = options.inlineExecute ?? false;
+    this.onTerminal = options.onTerminal;
+  }
+
+  /** 서버 부팅 시 미완료 백테스트 작업을 대기 상태로 복구하고 실행 루프를 시작한다. */
+  start(): void {
+    this.db
+      .prepare(
+        `UPDATE crypto_runs SET status='COLLECTING', updated_at_ms=?
+         WHERE status IN ('QUEUED', 'RUNNING')`,
+      )
+      .run(this.now());
+    this.pump();
+  }
+
+  submit(ownerId: string, raw: unknown): { id: string } {
+    const request = cryptoBacktestRequestSchema.parse(raw);
+    const todayUtc = new Date(this.now()).toISOString().slice(0, 10);
+    if (request.endDate > todayUtc) {
+      throw httpError(400, "종료일은 오늘(UTC)을 초과할 수 없습니다.");
+    }
+    const strategy = latestCryptoStrategyVersion(request.strategyId);
+    const id = randomUUID();
+    const now = this.now();
+    this.db
+      .prepare(
+        `INSERT INTO crypto_runs(
+          id, owner_id, strategy_id, market, timeframe, request_json,
+          status, created_at_ms, updated_at_ms, strategy_version
+        ) VALUES(?, ?, ?, ?, ?, ?, 'COLLECTING', ?, ?, ?)`,
+      )
+      .run(
+        id,
+        ownerId,
+        request.strategyId,
+        request.market,
+        request.timeframe,
+        JSON.stringify(request),
+        now,
+        now,
+        strategy.version,
+      );
+    this.pump();
+    return { id };
+  }
+
+  list(ownerId: string, limit: number, offset: number): { runs: CryptoRunSummary[]; total: number } {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM crypto_runs WHERE owner_id=?
+         ORDER BY created_at_ms DESC, id DESC LIMIT ? OFFSET ?`,
+      )
+      .all(ownerId, limit, offset) as RunRow[];
+    const { n } = this.db
+      .prepare("SELECT count(*) AS n FROM crypto_runs WHERE owner_id=?")
+      .get(ownerId) as { n: number };
+    return { runs: rows.map(toSummary), total: n };
+  }
+
+  detail(ownerId: string, id: string): CryptoRunDetail | null {
+    const row = this.db
+      .prepare("SELECT * FROM crypto_runs WHERE owner_id=? AND id=?")
+      .get(ownerId, id) as RunRow | undefined;
+    if (!row) return null;
+    return {
+      ...toSummary(row),
+      datasetHash: row.dataset_hash,
+      result: row.result_json ? (JSON.parse(row.result_json) as CryptoBacktestResult) : null,
+    };
+  }
+
+  cancel(ownerId: string, id: string): boolean {
+    const result = this.db
+      .prepare(
+        `UPDATE crypto_runs SET status='CANCELLED', updated_at_ms=?
+         WHERE owner_id=? AND id=? AND status IN ('COLLECTING', 'QUEUED', 'RUNNING')`,
+      )
+      .run(this.now(), ownerId, id);
+    if (result.changes === 0) return false;
+    if (this.activeJob?.id === id) {
+      this.activeJob.abort.abort();
+      this.activeJob.child?.kill("SIGKILL");
+    }
+    return true;
+  }
+
+  remove(ownerId: string, id: string): void {
+    const row = this.db
+      .prepare("SELECT status FROM crypto_runs WHERE owner_id=? AND id=?")
+      .get(ownerId, id) as { status: CryptoRunStatus } | undefined;
+    if (!row) throw httpError(404, "코인 백테스트를 찾을 수 없습니다.");
+    if (["COLLECTING", "QUEUED", "RUNNING"].includes(row.status)) {
+      throw httpError(409, "실행 중인 백테스트는 삭제할 수 없습니다. 먼저 취소하세요.");
+    }
+    this.db.prepare("DELETE FROM crypto_runs WHERE owner_id=? AND id=?").run(ownerId, id);
+  }
+
+  private pump(): void {
+    if (this.stopped || this.loop) return;
+    this.loop = this.drain().finally(() => {
+      this.loop = null;
+      if (
+        !this.stopped &&
+        this.db.prepare("SELECT 1 FROM crypto_runs WHERE status IN ('COLLECTING','QUEUED') LIMIT 1").get()
+      ) {
+        this.pump();
+      }
+    });
+  }
+
+  private async drain(): Promise<void> {
+    while (!this.stopped) {
+      const row = this.db
+        .prepare(
+          `SELECT * FROM crypto_runs WHERE status IN ('COLLECTING', 'QUEUED')
+           ORDER BY created_at_ms ASC, id ASC LIMIT 1`,
+        )
+        .get() as RunRow | undefined;
+      if (!row) return;
+
+      const abort = new AbortController();
+      this.activeJob = { id: row.id, abort };
+
+      try {
+        const request = cryptoBacktestRequestSchema.parse(JSON.parse(row.request_json));
+        const strategy = latestCryptoStrategyVersion(request.strategyId);
+        const unitMs = CRYPTO_TIMEFRAME_MS[request.timeframe];
+        const startMs = Date.parse(`${request.startDate}T00:00:00.000Z`);
+        const endExclusiveMs = Date.parse(`${request.endDate}T00:00:00.000Z`) + DAY_MS;
+        const warmupFromMs = startMs - strategy.warmupBars(request) * unitMs;
+
+        const { candles, sha256 } = await this.candleStore.ensureRange(
+          request.market,
+          request.timeframe,
+          warmupFromMs,
+          endExclusiveMs,
+          abort.signal,
+        );
+        if (abort.signal.aborted || this.stopped) continue;
+
+        const updated = this.db
+          .prepare(
+            `UPDATE crypto_runs SET status='RUNNING', dataset_hash=?, updated_at_ms=?
+             WHERE id=? AND status IN ('COLLECTING', 'QUEUED')`,
+          )
+          .run(sha256, this.now(), row.id);
+        if (updated.changes === 0) continue;
+
+        const result = this.inlineExecute
+          ? strategy.runBacktest(request, candles)
+          : await this.executeInChild(request, candles, abort.signal);
+        if (abort.signal.aborted || this.stopped) continue;
+
+        const validated = cryptoBacktestResultSchema.parse(result);
+        const saved = this.db
+          .prepare(
+            `UPDATE crypto_runs SET status='COMPLETED', result_json=?, error=NULL, updated_at_ms=?
+             WHERE id=? AND status='RUNNING'`,
+          )
+          .run(JSON.stringify(validated), this.now(), row.id);
+        if (saved.changes > 0) {
+          this.notifyTerminal(row.owner_id, row.id);
+        }
+      } catch (error) {
+        if (abort.signal.aborted || this.stopped) continue;
+        const message = (error instanceof Error ? error.message : String(error)).slice(0, 2000);
+        this.logger?.warn({ module: "crypto", runId: row.id, err: error }, "코인 백테스트 실행 실패");
+        const failed = this.db
+          .prepare(
+            `UPDATE crypto_runs SET status='FAILED', error=?, updated_at_ms=?
+             WHERE id=? AND status IN ('COLLECTING', 'QUEUED', 'RUNNING')`,
+          )
+          .run(message, this.now(), row.id);
+        if (failed.changes > 0) {
+          this.notifyTerminal(row.owner_id, row.id);
+        }
+      } finally {
+        this.activeJob = null;
+      }
+    }
+  }
+
+  private notifyTerminal(ownerId: string, id: string): void {
+    if (!this.onTerminal) return;
+    const row = this.db
+      .prepare("SELECT * FROM crypto_runs WHERE owner_id=? AND id=?")
+      .get(ownerId, id) as RunRow | undefined;
+    if (!row) return;
+    try {
+      this.onTerminal(toSummary(row));
+    } catch (error) {
+      this.logger?.warn({ module: "crypto", runId: id, err: error }, "코인 백테스트 종료 알림 실패");
+    }
+  }
+
+  private executeInChild(
+    request: CryptoBacktestRequest,
+    candles: readonly CryptoCandle[],
+    signal: AbortSignal,
+  ): Promise<CryptoBacktestResult> {
+    fs.mkdirSync(this.tempRoot, { recursive: true });
+    const candlesPath = path.join(this.tempRoot, `crypto-candles-${randomUUID()}.json`);
+    fs.writeFileSync(candlesPath, JSON.stringify(candles));
+
+    const ts = import.meta.url.endsWith(".ts");
+    const workerUrl = new URL(`../../../workers/crypto-backtest-child.${ts ? "ts" : "js"}`, import.meta.url);
+
+    return new Promise<CryptoBacktestResult>((resolve, reject) => {
+      const child = fork(fileURLToPath(workerUrl), [], {
+        execArgv: [
+          "--max-old-space-size=384",
+          "--max-semi-space-size=4",
+          ...(ts ? ["--import", "tsx"] : []),
+        ],
+        env: { NODE_ENV: "production" },
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
+      });
+      if (this.activeJob) this.activeJob.child = child;
+
+      let settled = false;
+      let reply: { status: "COMPLETED"; result: CryptoBacktestResult } | { status: "FAILED"; error: string } | null =
+        null;
+
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+        fs.rmSync(candlesPath, { force: true });
+      };
+      const finish = (err?: Error, value?: CryptoBacktestResult) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (err) reject(err);
+        else resolve(value!);
+      };
+
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        finish(new Error("코인 백테스트 계산 제한 시간(120초)을 초과했습니다."));
+      }, WORKER_TIMEOUT_MS);
+
+      const onAbort = () => {
+        child.kill("SIGKILL");
+        finish(new Error("코인 백테스트가 취소되었습니다."));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+
+      child.on("message", (message: unknown) => {
+        if (message && typeof message === "object" && "status" in message) {
+          reply = message as typeof reply;
+        }
+      });
+      child.on("error", (error) => finish(error));
+      child.once("close", () => {
+        if (reply?.status === "COMPLETED") {
+          finish(undefined, reply.result);
+        } else if (reply?.status === "FAILED") {
+          finish(new Error(reply.error));
+        } else {
+          finish(new Error("코인 백테스트 워커가 결과를 반환하기 전에 종료되었습니다."));
+        }
+      });
+      child.send({ request, candlesPath }, (error) => {
+        if (error) {
+          child.kill("SIGKILL");
+          finish(error);
+        }
+      });
+    });
+  }
+
+  async close(): Promise<void> {
+    this.stopped = true;
+    this.activeJob?.abort.abort();
+    this.activeJob?.child?.kill("SIGKILL");
+    await this.loop;
+  }
+
+  /** 알림 문구 생성용 전략 표시명 헬퍼. */
+  static strategyTitle(run: CryptoRunSummary): string {
+    return `${getCryptoStrategy(run.request.strategyId).name} · ${run.request.market} (${run.request.timeframe})`;
+  }
+}

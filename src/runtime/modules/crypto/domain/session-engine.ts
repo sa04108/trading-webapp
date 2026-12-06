@@ -1,0 +1,396 @@
+import {
+  cryptoBacktestRequestSchema,
+  cryptoCandleSchema,
+  CRYPTO_TIMEFRAME_MS,
+  type CryptoBacktestRequest,
+  type CryptoBacktestResult,
+  type CryptoCandle,
+  type CryptoPaperHolding,
+  type CryptoSignalReason,
+  type CryptoTrade,
+} from "../../../../shared/crypto-short-term.js";
+import {
+  createCryptoSignalModel,
+  cryptoWarmupBars,
+  type CryptoSignalCheckpoint,
+} from "./signal-model.js";
+import { floorCryptoQuantity, roundToUpbitTick, UPBIT_MIN_ORDER_KRW } from "./upbit-rules.js";
+
+const utcDateOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+
+export interface CryptoPendingOrder {
+  id: string;
+  side: "BUY" | "SELL";
+  reason: CryptoSignalReason;
+  signalAtMs: number;
+  /** 직전 확정 봉의 거래대금(KRW). 다음 봉 체결 시 참여율 상한 산정에 참고한다. */
+  referenceTurnover: number;
+}
+
+/**
+ * 백테스트와 모의매매가 동일하게 사용하는 종목 단위 실행 상태.
+ * 향후 2단계 하이브리드(다종목 슬롯) 확장 시 종목별 상태로 그대로 감쌀 수 있다.
+ */
+export interface CryptoSessionState {
+  cash: number;
+  holding: CryptoPaperHolding | null;
+  pending: CryptoPendingOrder | null;
+  lastBarMs: number | null;
+  nextTradeSeq: number;
+  lastExitAtMs: number | null;
+  utcDay: string;
+  dayStartEquity: number;
+  dailyLossLocked: boolean;
+  peakEquity: number;
+  maxDrawdown: number;
+  realizedPnl: number;
+  totalFees: number;
+  completedTrades: number;
+  winningTrades: number;
+  processedBars: number;
+  /** 모의매매 재시작 시 지표 복원을 위해 유지하는 최근 확정 봉 슬라이스. */
+  recentCandles: CryptoCandle[];
+  signalCheckpoint?: CryptoSignalCheckpoint;
+}
+
+export function initialCryptoSessionState(
+  request: CryptoBacktestRequest,
+  initialCash = request.initialCash,
+): CryptoSessionState {
+  return {
+    cash: initialCash,
+    holding: null,
+    pending: null,
+    lastBarMs: null,
+    nextTradeSeq: 0,
+    lastExitAtMs: null,
+    utcDay: "",
+    dayStartEquity: initialCash,
+    dailyLossLocked: false,
+    peakEquity: initialCash,
+    maxDrawdown: 0,
+    realizedPnl: 0,
+    totalFees: 0,
+    completedTrades: 0,
+    winningTrades: 0,
+    processedBars: 0,
+    recentCandles: [],
+  };
+}
+
+export interface AdvanceCryptoOptions {
+  /** 이 시각(ms) 이하로 끝난 확정 봉만 처리한다. */
+  throughMs?: number;
+  /** 이 시각(ms) 이후 확정된 봉에서만 매매 신호를 만든다(이전 봉은 워밍업 전용). */
+  signalAfterMs?: number;
+  /** 자산 곡선 포인트를 수집할지 여부(백테스트 true, 모의매매 증분 false). */
+  recordEquityCurve?: boolean;
+}
+
+export interface AdvanceCryptoOutput {
+  state: CryptoSessionState;
+  trades: CryptoTrade[];
+  equityCurve: { tsMs: number; equity: number }[];
+  warnings: string[];
+}
+
+/**
+ * 확정된 캔들 시퀀스를 상태에 순서대로 반영한다.
+ * 백테스트와 모의매매가 정확히 같은 진입·청산·체결·비용·리스크 규칙을 공유한다.
+ */
+export function advanceCryptoSession(
+  rawRequest: CryptoBacktestRequest,
+  inputState: CryptoSessionState,
+  inputCandles: readonly CryptoCandle[],
+  options: AdvanceCryptoOptions = {},
+): AdvanceCryptoOutput {
+  const request = cryptoBacktestRequestSchema.parse(rawRequest);
+  const unitMs = CRYPTO_TIMEFRAME_MS[request.timeframe];
+  const state = structuredClone(inputState);
+  const trades: CryptoTrade[] = [];
+  const equityCurve: { tsMs: number; equity: number }[] = [];
+  const warnings: string[] = [];
+
+  const throughMs = options.throughMs ?? Number.POSITIVE_INFINITY;
+  const signalAfterMs = options.signalAfterMs ?? Number.NEGATIVE_INFINITY;
+  const recordCurve = options.recordEquityCurve ?? false;
+
+  const candles = inputCandles
+    .map((c) => cryptoCandleSchema.parse(c))
+    .filter((c) => c.market === request.market && c.endMs <= throughMs)
+    .sort((a, b) => a.endMs - b.endMs);
+
+  for (let i = 0; i < candles.length; i++) {
+    const bar = candles[i]!;
+    if (bar.endMs - bar.startMs !== unitMs) {
+      throw new Error(`캔들 주기가 요청(${request.timeframe})과 다릅니다: ${bar.market}`);
+    }
+    if (bar.high < Math.max(bar.open, bar.close, bar.low) || bar.low > Math.min(bar.open, bar.close)) {
+      throw new Error(`잘못된 캔들 OHLC 값: ${bar.market} ${bar.startMs}`);
+    }
+    if (i > 0 && bar.endMs === candles[i - 1]!.endMs) {
+      throw new Error(`중복된 캔들이 있습니다: ${bar.market} ${bar.endMs}`);
+    }
+    if (state.lastBarMs !== null && bar.endMs <= state.lastBarMs) {
+      throw new Error(`이미 처리한 이전 시각의 캔들이 있습니다: ${bar.endMs}`);
+    }
+  }
+
+  // 기존 최근 봉으로 롤링 지표 상태를 복원한다.
+  const signalModel = createCryptoSignalModel(request);
+  for (const prior of state.recentCandles) {
+    signalModel.onCandle(prior, false);
+  }
+  if (state.signalCheckpoint) {
+    signalModel.restore(state.signalCheckpoint);
+  }
+
+  const keepLimit = cryptoWarmupBars(request) + 4;
+  const feeRate = request.execution.feeBps / 10_000;
+  const slipRate = request.execution.slippageBps / 10_000;
+  const maxParticipationRate = request.execution.maxParticipationPct / 100;
+  const params = request.parameters;
+
+  for (const bar of candles) {
+    const barDay = utcDateOf(bar.startMs);
+    if (state.utcDay !== barDay) {
+      state.utcDay = barDay;
+      state.dayStartEquity =
+        state.cash + (state.holding ? state.holding.quantity * state.holding.lastPrice : 0);
+      state.dailyLossLocked = false;
+    }
+
+    // 1. 이전 봉에서 예약된 주문을 현재 봉 시가 기준으로 체결한다.
+    if (state.pending) {
+      const order = state.pending;
+      state.pending = null;
+      if (order.side === "BUY" && !state.holding) {
+        const slipped = bar.open * (1 + slipRate);
+        const fillPrice = roundToUpbitTick(slipped, "BUY");
+        const allocBudget = state.cash * (params.allocationPct / 100);
+        const liquidityCap =
+          Math.min(order.referenceTurnover, bar.turnover) * maxParticipationRate;
+        const maxGross = Math.min(allocBudget / (1 + feeRate), liquidityCap);
+        const quantity = floorCryptoQuantity(maxGross / fillPrice);
+        const gross = quantity * fillPrice;
+        const fee = gross * feeRate;
+        if (quantity > 0 && gross >= UPBIT_MIN_ORDER_KRW && gross + fee <= state.cash + 1e-6) {
+          state.cash = Math.max(0, state.cash - gross - fee);
+          state.totalFees += fee;
+          state.holding = {
+            market: request.market,
+            quantity,
+            averagePrice: fillPrice,
+            cost: gross + fee,
+            lastPrice: bar.close,
+            enteredAtMs: bar.startMs,
+            highestPrice: Math.max(fillPrice, bar.close),
+          };
+          trades.push({
+            id: order.id,
+            signalAtMs: order.signalAtMs,
+            filledAtMs: bar.startMs,
+            market: request.market,
+            side: "BUY",
+            quantity,
+            price: fillPrice,
+            fee,
+            reason: order.reason,
+            pnl: null,
+          });
+        } else {
+          warnings.push(
+            `${new Date(bar.startMs).toISOString()} 매수 주문 건너뜀: 최소 주문금액(5,000원) 또는 거래대금 상한 미달`,
+          );
+        }
+      } else if (order.side === "SELL" && state.holding) {
+        const slipped = bar.open * (1 - slipRate);
+        const fillPrice = roundToUpbitTick(slipped, "SELL");
+        const quantity = state.holding.quantity;
+        const gross = quantity * fillPrice;
+        if (gross >= UPBIT_MIN_ORDER_KRW) {
+          const fee = gross * feeRate;
+          const proceeds = gross - fee;
+          const pnl = proceeds - state.holding.cost;
+          state.cash += proceeds;
+          state.totalFees += fee;
+          state.realizedPnl += pnl;
+          state.completedTrades++;
+          if (pnl > 0) state.winningTrades++;
+          state.lastExitAtMs = bar.startMs;
+          state.holding = null;
+          trades.push({
+            id: order.id,
+            signalAtMs: order.signalAtMs,
+            filledAtMs: bar.startMs,
+            market: request.market,
+            side: "SELL",
+            quantity,
+            price: fillPrice,
+            fee,
+            reason: order.reason,
+            pnl,
+          });
+        } else {
+          warnings.push(
+            `${new Date(bar.startMs).toISOString()} 매도 주문 건너뜀: 평가금액이 업비트 최소 주문금액(5,000원) 미만`,
+          );
+        }
+      }
+    }
+
+    // 2. 보유 포지션 종가 평가 및 트레일링 고점 갱신
+    if (state.holding) {
+      state.holding.lastPrice = bar.close;
+      if (bar.close > state.holding.highestPrice) {
+        state.holding.highestPrice = bar.close;
+      }
+    }
+
+    // 3. 확정 봉 기준 시그널 평가
+    const tradingEnabled = bar.endMs > signalAfterMs;
+    const decision = signalModel.onCandle(bar, tradingEnabled);
+
+    const equity = state.cash + (state.holding ? state.holding.quantity * bar.close : 0);
+    if (
+      params.dailyLossLimitPct > 0 &&
+      state.dayStartEquity > 0 &&
+      (equity / state.dayStartEquity - 1) * 100 <= -params.dailyLossLimitPct
+    ) {
+      state.dailyLossLocked = true;
+    }
+
+    // 4. 매매 허용 구간이면 청산 → 진입 순서로 다음 봉 주문 예약
+    if (tradingEnabled) {
+      if (state.holding && !state.pending) {
+        const pnlPct = (bar.close / state.holding.averagePrice - 1) * 100;
+        const drawdownFromHighPct = (bar.close / state.holding.highestPrice - 1) * 100;
+        let exitReason: CryptoSignalReason | null = null;
+        if (pnlPct <= -params.stopLossPct) {
+          exitReason = "STOP_LOSS";
+        } else if (params.trailingStopPct > 0 && drawdownFromHighPct <= -params.trailingStopPct) {
+          exitReason = "TRAILING_STOP";
+        } else if (params.takeProfitPct > 0 && pnlPct >= params.takeProfitPct) {
+          exitReason = "TAKE_PROFIT";
+        } else if (
+          params.maxHoldingMinutes > 0 &&
+          bar.endMs - state.holding.enteredAtMs >= params.maxHoldingMinutes * 60_000
+        ) {
+          exitReason = "MAX_HOLD";
+        } else if (decision.exit) {
+          exitReason = decision.exit;
+        }
+        if (exitReason) {
+          state.pending = {
+            id: `crypto-order-${++state.nextTradeSeq}`,
+            side: "SELL",
+            reason: exitReason,
+            signalAtMs: bar.endMs,
+            referenceTurnover: bar.turnover,
+          };
+        }
+      } else if (
+        !state.holding &&
+        !state.pending &&
+        !state.dailyLossLocked &&
+        decision.entry &&
+        (state.lastExitAtMs === null || bar.endMs >= state.lastExitAtMs + params.cooldownMinutes * 60_000)
+      ) {
+        const budget = state.cash * (params.allocationPct / 100);
+        if (budget / (1 + feeRate) >= UPBIT_MIN_ORDER_KRW) {
+          state.pending = {
+            id: `crypto-order-${++state.nextTradeSeq}`,
+            side: "BUY",
+            reason: decision.entry,
+            signalAtMs: bar.endMs,
+            referenceTurnover: bar.turnover,
+          };
+        }
+      }
+    }
+
+    // 5. 성과 지표 및 최근 봉 슬라이스 갱신
+    state.peakEquity = Math.max(state.peakEquity, equity);
+    if (state.peakEquity > 0) {
+      state.maxDrawdown = Math.max(state.maxDrawdown, (state.peakEquity - equity) / state.peakEquity);
+    }
+    if (recordCurve && tradingEnabled) {
+      equityCurve.push({ tsMs: bar.endMs, equity });
+    }
+    state.processedBars++;
+    state.lastBarMs = bar.endMs;
+    state.recentCandles.push(bar);
+    if (state.recentCandles.length > keepLimit) {
+      state.recentCandles.shift();
+    }
+  }
+
+  state.signalCheckpoint = signalModel.checkpoint();
+  return { state, trades, equityCurve, warnings };
+}
+
+/**
+ * 코인 단기 백테스트 실행 진입점.
+ * 시작일 이전 봉은 워밍업으로만 사용하고, [startDate 00:00Z, endDate+1 00:00Z) 구간의 성과를 산출한다.
+ */
+export function runCryptoShortTermBacktest(
+  rawRequest: CryptoBacktestRequest,
+  candles: readonly CryptoCandle[],
+): CryptoBacktestResult {
+  const request = cryptoBacktestRequestSchema.parse(rawRequest);
+  const startMs = Date.parse(`${request.startDate}T00:00:00.000Z`);
+  const endExclusiveMs = Date.parse(`${request.endDate}T00:00:00.000Z`) + 86_400_000;
+
+  const scoped = candles
+    .filter((bar) => bar.market === request.market && bar.endMs <= endExclusiveMs)
+    .sort((a, b) => a.endMs - b.endMs);
+  const tradePeriodBars = scoped.filter((bar) => bar.endMs > startMs);
+  if (tradePeriodBars.length === 0) {
+    throw new Error("백테스트 기간에 해당하는 확정 캔들 데이터가 없습니다");
+  }
+
+  const initial = initialCryptoSessionState(request);
+  const output = advanceCryptoSession(request, initial, scoped, {
+    throughMs: endExclusiveMs,
+    signalAfterMs: startMs,
+    recordEquityCurve: true,
+  });
+
+  if (output.equityCurve.length === 0) {
+    throw new Error("백테스트 결과를 계산할 캔들이 부족합니다");
+  }
+
+  // 차트 렌더링 부담을 줄이기 위해 자산 곡선이 2,000포인트를 넘으면 등간격 샘플링(첫/끝 보존)한다.
+  const maxPoints = 2_000;
+  let curve = output.equityCurve;
+  if (curve.length > maxPoints) {
+    const step = (curve.length - 1) / (maxPoints - 1);
+    const sampled: { tsMs: number; equity: number }[] = [];
+    for (let i = 0; i < maxPoints - 1; i++) {
+      sampled.push(curve[Math.round(i * step)]!);
+    }
+    sampled.push(curve.at(-1)!);
+    curve = sampled;
+  }
+
+  const finalEquity = output.equityCurve.at(-1)!.equity;
+  const { completedTrades, winningTrades, maxDrawdown, totalFees } = output.state;
+  const warnings = output.warnings.slice(0, 50);
+  if (output.warnings.length > 50) {
+    warnings.push(`추가 경고 ${output.warnings.length - 50}건이 생략되었습니다`);
+  }
+
+  return {
+    equityCurve: curve,
+    trades: output.trades,
+    totalReturn: finalEquity / request.initialCash - 1,
+    maxDrawdown,
+    finalEquity,
+    completedTrades,
+    winningTrades,
+    winRate: completedTrades > 0 ? winningTrades / completedTrades : 0,
+    totalFees,
+    processedBars: tradePeriodBars.length,
+    warnings,
+  };
+}

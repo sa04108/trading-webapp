@@ -1,6 +1,7 @@
 export const jobKinds = [
   "backtest-wizard",
   "backtest", "preparation", "configuration-search", "validation", "backtest-refresh",
+  "crypto-backtest",
   "intraday-backtest", "intraday-validation", "intraday-collection", "symbol-master", "benchmark", "trading-toggle",
 ] as const;
 
