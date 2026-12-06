@@ -16,6 +16,7 @@ import { backtestRequestSchema } from "../../../../shared/schemas/backtest-reque
 import { paperTradingAccountId, PAPER_TRADING_INITIAL_CASH_KRW, paperInitialCashSchema, tradingSetupSchema, type TradingArtifact, type TradingDeployment, type TradingOrder, type TradingQuote, type TradingSetup, type TradingSnapshot, type TradingSource } from "../../../../shared/schemas/trading.js";
 import { kstDateOf } from "../../../../runtime/modules/market-data/domain/kst-date.js";
 import { BrokerHoldingsChangedError, BrokerRequestError, type BrokerHolding, type BrokerOrder, type TradingBroker } from "./broker-port.js";
+import { isFreshQuoteTimestamp, QUOTE_MAX_FUTURE_MS, resolveFreshQuotes, summarizeUnreadyQuotes } from "./quote-freshness.js";
 import { TradingDataRequired, type TradingDataNeed } from "./trading-data.js";
 import type { IntradayTradingSetup } from "../../../../shared/schemas/trading.js";
 import { advanceIntradaySession, cancelIntradayPending } from "../../../../runtime/modules/intraday/domain/session-engine.js";
@@ -77,6 +78,16 @@ export class TradingService {
   private retryMinuteAt = 0;
   private leaseExtensionRevision: number | null = null;
   private versionRetry: { target: string; revision: number; after: number } | null = null;
+  private quoteWait: {
+    deploymentId: string;
+    revision: number;
+    date: string;
+    result: Awaited<ReturnType<TradingDecisionEngine["evaluate"]>>;
+    sourceCheckpoint: string | null;
+    sourceCash: number;
+    sourcePortfolio: string;
+    summary: string;
+  } | null = null;
   private terminalSyncAt = 0;
   private readonly cancelRetry = new Map<string, { after: number; attempts: number }>();
   private readonly toggleHistory: TradingToggleHistory;
@@ -454,8 +465,15 @@ export class TradingService {
   async quote(symbol:string):Promise<TradingQuote> {
     try {
       const quote=(await this.deps.broker.quotes([symbol])).find(q=>q.symbol===symbol);
-      if(!quote||!Number.isFinite(quote.price)||quote.price<=0||!Number.isFinite(quote.timestampMs)||quote.timestampMs>this.now()+5_000)throw new Error("유효한 시세를 받지 못했습니다.");
-      return quote;
+      if(quote&&Number.isFinite(quote.price)&&quote.price>0&&quote.timestampMs!==null&&Number.isFinite(quote.timestampMs)&&quote.timestampMs<=this.now()+QUOTE_MAX_FUTURE_MS){
+        return { symbol: quote.symbol, price: quote.price, timestampMs: quote.timestampMs };
+      }
+      if(this.deps.broker.orderbook){
+        const resolved = await resolveFreshQuotes(this.deps.broker, [symbol], () => this.now());
+        const fallback = resolved.quotes.get(symbol);
+        if (fallback) return { symbol: fallback.symbol, price: fallback.price, timestampMs: fallback.timestampMs };
+      }
+      throw new Error("유효한 시세를 받지 못했습니다.");
     } catch {
       throw new TradingError("현재 시세를 조회할 수 없습니다. 시세 제공 상태를 확인하세요.","QUOTE_UNAVAILABLE",503);
     }
@@ -813,6 +831,7 @@ export class TradingService {
         this.event("분봉 모의투자 OFF · 남은 미체결 수량 취소", actor);
         return;
       }
+      this.quoteWait = null;
       this.db.update(tradingDeployments).set({status:"STOPPING",updatedAtMs:this.now(),activity:"중지 중 · 미체결 취소 및 최종 체결 확인",lastError:null}).where(eq(tradingDeployments.id,row.id)).run();
       for(const order of this.pending(row.id).filter(o=>o.status==="CREATED"))this.saveOrder(order,{status:"CANCELLED",error:null});
       if(this.isPaper&&!this.pending(row.id).length)this.db.update(tradingDeployments).set({status:"INACTIVE",activity:"모의투자 · 자동매매 OFF · 포지션 유지"}).where(eq(tradingDeployments.id,row.id)).run();
@@ -843,6 +862,7 @@ export class TradingService {
     this.deps.database.sqlite.transaction(()=>{
       if (expectedExecutor !== undefined && this.control().executorToken !== expectedExecutor) return;
       const row=this.current();if(!row||row.status==="INACTIVE")return;
+      this.quoteWait = null;
       const stopping=row.status==="STOPPING";
       const duplicate=(row.status==="ERROR"||stopping)&&row.lastError===message;
       if(duplicate)return;
@@ -1235,11 +1255,34 @@ export class TradingService {
       control.revision++;
       deployment = this.deployment(current);
     }
-    if(!this.deps.engine.canTrade(this.now()))return;
-    const evaluated = await this.evaluateForTrade(current, control.revision, deployment, portfolio);
+    if(!this.deps.engine.canTrade(this.now())){
+      if (this.quoteWait && this.quoteWait.deploymentId === row.id && this.quoteWait.revision === control.revision && this.quoteWait.date === date) {
+        const summary = this.quoteWait.summary;
+        this.quoteWait = null;
+        throw new TradingError(`주문 실행 시간(09:00~09:10) 동안 최신 시세를 확인하지 못했습니다: ${summary}`);
+      }
+      this.quoteWait = null;
+      return;
+    }
+    const currentCash = this.strategyCash(current);
+    const portfolioKey = JSON.stringify(portfolio);
+    const reusableWait = this.quoteWait
+      && this.quoteWait.deploymentId === row.id
+      && this.quoteWait.revision === control.revision
+      && this.quoteWait.date === date
+      && this.quoteWait.sourceCheckpoint === current.checkpoint
+      && this.quoteWait.sourceCash === currentCash
+      && this.quoteWait.sourcePortfolio === portfolioKey
+      ? this.quoteWait
+      : null;
+    if (!reusableWait) this.quoteWait = null;
+    const evaluated = reusableWait
+      ? { result: reusableWait.result, collected: false }
+      : await this.evaluateForTrade(current, control.revision, deployment, portfolio);
     if (!evaluated) return;
     const { result, collected } = evaluated;
     if (current.lastDecisionAtMs !== null && result.barTsMs <= current.lastDecisionAtMs) {
+      this.quoteWait = null;
       if (collected) {
         this.deps.database.sqlite.transaction(() => {
           const latestControl = this.control(), latestRow = this.current();
@@ -1257,7 +1300,63 @@ export class TradingService {
     const snapshot=this.snapshot();const manual=new Set(snapshot.positions.filter(p=>p.deploymentId!==row.id).map(p=>p.symbol));
     const intents=result.orders.filter(o=>!manual.has(o.symbol));
     if(intents.length>400)throw new TradingError("한 번의 판단에서 주문 상한을 초과했습니다.");
-    const quotes=intents.length?await this.deps.broker.quotes([...new Set(intents.map(o=>o.symbol))]):[];
+    const resolvedQuotes = intents.length
+      ? await resolveFreshQuotes(this.deps.broker, intents.map(o => o.symbol), () => this.now())
+      : { quotes: new Map(), unready: [] };
+    this.assertSend(row.id, control.revision);
+    if (resolvedQuotes.unready.length) {
+      const fatal = resolvedQuotes.unready.filter(item => !item.retryable);
+      if (fatal.length) {
+        this.quoteWait = null;
+        throw new TradingError(`시세가 올바르지 않습니다: ${summarizeUnreadyQuotes(fatal)}`);
+      }
+      const summary = summarizeUnreadyQuotes(resolvedQuotes.unready);
+      if (!this.deps.engine.canTrade(this.now())) {
+        this.quoteWait = null;
+        throw new TradingError(`주문 실행 시간(09:00~09:10) 동안 최신 시세를 확인하지 못했습니다: ${summary}`);
+      }
+      // 개장 직후 체결 지연이나 동시호가·단일가 구간에서는 중지하지 않고 실행 창 안에서 재조회한다.
+      const firstWait = reusableWait === null;
+      this.quoteWait = {
+        deploymentId: row.id,
+        revision: control.revision,
+        date,
+        result,
+        sourceCheckpoint: current.checkpoint,
+        sourceCash: currentCash,
+        sourcePortfolio: portfolioKey,
+        summary,
+      };
+      this.deps.database.sqlite.transaction(() => {
+        const latestControl = this.control(), latestRow = this.current();
+        if (this.stopping || latestControl.executorToken !== this.token || latestControl.revision !== control.revision || latestRow?.id !== row.id || latestRow.status !== "ACTIVE") return;
+        this.db.update(tradingDeployments).set({
+          activity: `최신 시세 대기 중 · ${summary}`,
+          updatedAtMs: this.now(),
+        }).where(eq(tradingDeployments.id, row.id)).run();
+        if (firstWait) this.event(`최신 시세 대기 중 · ${summary}`, "system", "INFO", row.id);
+      }).immediate();
+      return;
+    }
+    if (intents.length && !this.deps.engine.canTrade(this.now())) {
+      this.quoteWait = null;
+      throw new TradingError("시세 확인 중 주문 실행 시간(09:00~09:10)이 종료되었습니다.");
+    }
+    const orderbookSymbols = [...resolvedQuotes.quotes.values()].filter(q => q.source === "ORDERBOOK").map(q => q.symbol);
+    this.quoteWait = null;
+    if (reusableWait || orderbookSymbols.length) {
+      const obNote = orderbookSymbols.length
+        ? `호가 보조 ${orderbookSymbols.length}종목 (${orderbookSymbols.slice(0, 5).join(", ")}${orderbookSymbols.length > 5 ? " 외" : ""})`
+        : "";
+      const note = reusableWait
+        ? obNote ? `최신 시세 확인 완료 · ${obNote} 포함 주문 진행` : "최신 시세 확인 완료 · 주문 진행"
+        : `체결 시세 지연으로 ${obNote} 적용 · 주문 진행`;
+      this.deps.database.sqlite.transaction(() => {
+        const latestControl = this.control(), latestRow = this.current();
+        if (this.stopping || latestControl.executorToken !== this.token || latestControl.revision !== control.revision || latestRow?.id !== row.id || latestRow.status !== "ACTIVE") return;
+        this.event(note, "system", "INFO", row.id);
+      }).immediate();
+    }
     const strategyRow=this.current()!;
     const heldValue=snapshot.positions.filter(p=>p.deploymentId===row.id).reduce((n,p)=>n+p.marketValue,0);
     let equity=this.strategyCash(strategyRow)+heldValue;
@@ -1268,8 +1367,8 @@ export class TradingService {
     for(const intent of (this.isPaper?intents:[...intents].sort((a,b)=>a.side===b.side?0:a.side==="SELL"?-1:1))){
       if(seen.has(intent.symbol))throw new TradingError("같은 판단에서 한 종목의 중복 주문이 생성되었습니다.");seen.add(intent.symbol);
       if(!Number.isSafeInteger(intent.quantity)||intent.quantity<=0||!/^\d{6}$/.test(intent.symbol))throw new TradingError("전략이 유효하지 않은 주문을 생성했습니다.");
-      const quote=quotes.find(q=>q.symbol===intent.symbol);
-      if(!quote||quote.timestampMs>this.now()+5_000||this.now()-quote.timestampMs>30_000||quote.price<=0)throw new TradingError(`시세가 오래되었거나 없습니다: ${intent.symbol}`);
+      const quote=resolvedQuotes.quotes.get(intent.symbol);
+      if(!quote||!isFreshQuoteTimestamp(quote.timestampMs,this.now())||quote.price<=0)throw new TradingError(`시세가 오래되었거나 없습니다: ${intent.symbol}`);
       // 국내 보통주의 보수적 공통 호가 배수. 매수 상한·매도 하한을 벗어나지 않도록 반올림한다.
       const rawPrice=quote.price*(10_000+(intent.side==="BUY"?1:-1)*deployment.maxSlippageBps)/10_000;
       const tick=rawPrice<2_000?1:rawPrice<5_000?5:rawPrice<20_000?10:rawPrice<50_000?50:rawPrice<200_000?100:rawPrice<500_000?500:1_000;
@@ -1317,12 +1416,16 @@ export class TradingService {
       let requestStarted=false;
       try{
         await this.refresh();
-        const quotes=await this.deps.broker.quotes([order.symbol]);const quote=quotes.find(q=>q.symbol===order.symbol);
+        const resolved = await resolveFreshQuotes(this.deps.broker, [order.symbol], () => this.now());
+        const quote = resolved.quotes.get(order.symbol);
+        const quoteFailure = resolved.unready[0];
         const sellable=order.side==="SELL"?await this.deps.broker.sellableQuantity?.(control.accountId!,order.symbol):undefined;
         const guard=(execution?:{price:number;quotePrice:number})=>{
           this.assertSend(row.id,control.revision);
           const currentSnapshot=this.snapshot();const observed=this.control().syncedAtMs;
-          if(!observed||this.now()-observed>SYNC_MAX_AGE_MS||!currentSnapshot.account||!quote||quote.timestampMs>this.now()+5000||this.now()-quote.timestampMs>30_000)throw new TradingError("주문 직전 잔고·시세가 최신 상태가 아닙니다.");
+          if(!observed||this.now()-observed>SYNC_MAX_AGE_MS||!currentSnapshot.account||!quote||!isFreshQuoteTimestamp(quote.timestampMs,this.now())){
+            throw new TradingError(quoteFailure ? `주문 직전 잔고·시세가 최신 상태가 아닙니다 (${quoteFailure.reason}).` : "주문 직전 잔고·시세가 최신 상태가 아닙니다.");
+          }
           const holding=currentSnapshot.positions.find(p=>p.symbol===order.symbol);
           if(holding&&holding.deploymentId!==row.id)throw new TradingError("수동 관리 종목은 자동 주문하지 않습니다.");
           const pendingBuys=this.pending(row.id).filter(p=>p.id!==order.id&&p.status!=="CREATED").map(p=>JSON.parse(p.payloadJson) as TradingOrder).filter(p=>p.side==="BUY");

@@ -371,7 +371,11 @@ export function createContainer(
     database,
     broker: createPaperTradingBroker({
       accountSlot, database,
-      marketData: { quotes: (symbols) => tradingMarketData.quotes(symbols), dailyCandles: (symbol, from, to) => tradingMarketData.dailyCandles(symbol, from, to) },
+      marketData: {
+        quotes: (symbols) => tradingMarketData.quotes(symbols),
+        orderbook: (symbol) => tradingMarketData.orderbook ? tradingMarketData.orderbook(symbol) : Promise.resolve(null),
+        dailyCandles: (symbol, from, to) => tradingMarketData.dailyCandles(symbol, from, to),
+      },
       now: () => clock.now(),
       getName: (symbol) => symbolService.getLocalNames([symbol]).get(symbol)?.name,
     }),

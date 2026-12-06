@@ -3,6 +3,7 @@ import type { DatabaseHandle } from "../../../../runtime/shared/db/database.js";
 import { getCostProfile, sellTaxAmount } from "../../../../runtime/modules/backtest/domain/cost-profiles.js";
 import { PAPER_TRADING_INITIAL_CASH_KRW, paperTradingAccountId, tradingSetupSchema } from "../../../../shared/schemas/trading.js";
 import { BrokerHoldingsChangedError, BrokerRequestError, type BrokerOrder, type TradingBroker } from "../application/broker-port.js";
+import { isFreshQuoteTimestamp, resolveFreshQuotes } from "../application/quote-freshness.js";
 
 type Request = Parameters<TradingBroker["place"]>[1];
 type Holding = { quantity: number; cost: number };
@@ -11,7 +12,7 @@ type Account = { cash: number; holdings_json: string };
 
 export function createPaperTradingBroker(deps: {
   database: DatabaseHandle;
-  marketData: Pick<TradingBroker, "quotes" | "dailyCandles">;
+  marketData: Pick<TradingBroker, "quotes" | "dailyCandles" | "orderbook">;
   accountSlot?: number;
   now?: () => number;
   getName?: (symbol: string) => string | undefined;
@@ -36,10 +37,12 @@ export function createPaperTradingBroker(deps: {
     }
   };
   const quote = async (symbol: string) => {
-    const quotes = await deps.marketData.quotes([symbol]);
-    const q = quotes.find(item => item.symbol === symbol);
-    const time = now();
-    if (!q || !Number.isFinite(q.price) || q.price <= 0 || !Number.isFinite(q.timestampMs) || q.timestampMs < time - 30_000 || q.timestampMs > time + 5_000) fail("유효한 최신 시세가 없습니다");
+    const resolved = await resolveFreshQuotes(deps.marketData, [symbol], now);
+    const q = resolved.quotes.get(symbol);
+    if (!q) {
+      const detail = resolved.unready[0]?.reason;
+      fail(detail ? `유효한 최신 시세가 없습니다: ${detail}` : "유효한 최신 시세가 없습니다");
+    }
     return q!;
   };
   return {
@@ -54,7 +57,7 @@ export function createPaperTradingBroker(deps: {
       const prices = new Map<string, number>();
       for (let i = 0; i < symbols.length; i += 200) {
         for (const item of await deps.marketData.quotes(symbols.slice(i, i + 200))) {
-          if (Number.isFinite(item.price) && item.price > 0 && Number.isFinite(item.timestampMs)) prices.set(item.symbol, item.price);
+          if (Number.isFinite(item.price) && item.price > 0 && (item.timestampMs === null || Number.isFinite(item.timestampMs))) prices.set(item.symbol, item.price);
         }
       }
       const holdings = JSON.parse(readAccount().holdings_json) as Record<string, Holding>;
@@ -87,7 +90,7 @@ export function createPaperTradingBroker(deps: {
         const prior = readOrder(request.clientOrderId);
         if (prior) { if (!same(prior.request, request)) fail("중복 주문 ID가 다른 주문에 사용되었습니다"); return { orderId: request.clientOrderId }; }
         const timestamp = now();
-        if (q.timestampMs < timestamp - 30_000 || q.timestampMs > timestamp + 5_000) fail("유효한 최신 시세가 없습니다");
+        if (!isFreshQuoteTimestamp(q.timestampMs, timestamp)) fail("유효한 최신 시세가 없습니다");
         const current = readAccount();
         const row = sqlite.prepare("SELECT setup_json FROM trading_deployments WHERE slot = ? AND mode = 'PAPER'").get(slot) as { setup_json: string } | undefined;
         const setup = row ? tradingSetupSchema.parse(JSON.parse(row.setup_json)) : null;
@@ -120,6 +123,7 @@ export function createPaperTradingBroker(deps: {
     }),
     cancel: (id, orderId) => protect(() => { account(id); sqlite.transaction(() => { const stored = readOrder(orderId); if (!stored) fail("주문을 찾을 수 없습니다"); if (stored!.order.status === "OPEN" || stored!.order.status === "PARTIAL") { stored!.order.status = "CANCELLED"; sqlite.prepare("UPDATE paper_trading_orders SET payload_json = ? WHERE id = ? AND account_slot = ?").run(JSON.stringify(stored), orderId, slot); } }).immediate(); }),
     quotes: symbols => protect(() => deps.marketData.quotes(symbols)),
+    ...(deps.marketData.orderbook ? { orderbook: (symbol: string) => protect(() => deps.marketData.orderbook!(symbol)) } : {}),
     dailyCandles: (symbol, from, to) => protect(() => deps.marketData.dailyCandles(symbol, from, to)),
   };
 }
