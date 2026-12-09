@@ -6,6 +6,10 @@ import {
   type BacktestPeriod,
   type BacktestRequest,
 } from "./backtest-request.js";
+import {
+  cryptoBacktestRequestSchema,
+  type CryptoBacktestRequest,
+} from "../crypto-short-term.js";
 import type { IntradayRequest } from "./intraday.js";
 
 export const MAX_VALIDATION_RUNS = 300;
@@ -31,21 +35,57 @@ export const periodValidationConfigSchema = z.discriminatedUnion("mode", [
   z.object({
     mode: z.literal("HOLDOUT"),
     splitDate: isoDateSchema,
+    /** IS 종료일과 OOS 시작일 사이의 경계 공백(일). 24/7 연속 보유 포지션 누수 차단에 사용한다. */
+    embargoDays: z.number().int().min(0).max(30).optional(),
     optimization: optimizationSchema.optional(),
   }),
   // 기존 저장 설정과 대기 중인 후속 요청은 최적화가 켜진 홀드아웃으로 읽는다.
   z.object({
     mode: z.literal("OPTIMIZED_HOLDOUT"),
     splitDate: isoDateSchema,
+    embargoDays: z.number().int().min(0).max(30).optional(),
     optimization: optimizationSchema,
   }),
   z.object({
     mode: z.literal("WALK_FORWARD"),
-    trainMonths: z.number().int().min(1).max(120),
-    testMonths: z.number().int().min(1).max(60),
+    trainMonths: z.number().int().min(1).max(120).optional(),
+    testMonths: z.number().int().min(1).max(60).optional(),
+    /** 코인 단기 등 180일 이내 단기 검증을 위한 일 단위 학습·평가 기간. */
+    trainDays: z.number().int().min(2).max(180).optional(),
+    testDays: z.number().int().min(2).max(90).optional(),
+    embargoDays: z.number().int().min(0).max(30).optional(),
     optimization: optimizationSchema.optional(),
   }),
-]).transform((config) => config.mode === "OPTIMIZED_HOLDOUT"
+]).superRefine((config, ctx) => {
+  if (config.mode !== "WALK_FORWARD") return;
+  const hasMonths = config.trainMonths !== undefined || config.testMonths !== undefined;
+  const hasDays = config.trainDays !== undefined || config.testDays !== undefined;
+  if (hasMonths && hasDays) {
+    ctx.addIssue({
+      code: "custom",
+      message: "월 단위와 일 단위 기간 설정을 동시에 지정할 수 없습니다.",
+    });
+  } else if (hasMonths) {
+    if (config.trainMonths === undefined || config.testMonths === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        message: "학습·평가 개월 수를 모두 입력하세요.",
+      });
+    }
+  } else if (hasDays) {
+    if (config.trainDays === undefined || config.testDays === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        message: "학습·평가 일수를 모두 입력하세요.",
+      });
+    }
+  } else {
+    ctx.addIssue({
+      code: "custom",
+      message: "학습·평가 기간을 입력하세요.",
+    });
+  }
+}).transform((config) => config.mode === "OPTIMIZED_HOLDOUT"
   ? { ...config, mode: "HOLDOUT" as const }
   : config);
 
@@ -103,25 +143,35 @@ export function validationMonthOffset(date: string, months: number): string {
 
 /** 화면 미리보기와 서버 실행이 같은 비중복 기간·후보 조합을 사용한다. */
 export function buildPeriodValidationPlan(
-  source: BacktestRequest | IntradayRequest,
+  source: BacktestRequest | IntradayRequest | CryptoBacktestRequest,
   config: PeriodValidationConfig,
 ): PeriodValidationPlan {
   const intraday = "mode" in source && source.mode === "intraday";
+  const crypto = "mode" in source && source.mode === "SINGLE";
   const optimization = getValidationOptimization(config);
   if (!intraday && optimization?.minTradingDays !== undefined)
     throw new Error("실제 거래일 조건은 분봉 검증에만 사용할 수 있습니다.");
-  if (intraday && optimization) {
+  if ((intraday || crypto) && optimization) {
     if (optimization.objective !== "sharpe")
-      throw new Error("분봉 기간검증은 Sharpe를 기준으로 최적화합니다.");
+      throw new Error(
+        crypto
+          ? "코인 단기 기간검증은 Sharpe를 기준으로 최적화합니다."
+          : "분봉 기간검증은 Sharpe를 기준으로 최적화합니다.",
+      );
     for (const axis of optimization.axes) {
-      if (!Object.hasOwn(source.parameters, axis.key) || typeof source.parameters[axis.key as keyof typeof source.parameters] !== "number")
+      if (
+        !Object.hasOwn(source.parameters, axis.key) ||
+        typeof (source.parameters as Record<string, unknown>)[axis.key] !== "number"
+      )
         throw new Error(`숫자 전략 매개변수만 탐색할 수 있습니다: ${axis.key}`);
     }
   }
-  const { from, to } = source.period;
+  const { from, to } = crypto
+    ? { from: source.startDate, to: source.endDate }
+    : source.period;
   if (from >= to)
     throw new Error("검증 기간은 시작일보다 종료일이 뒤여야 합니다.");
-  let candidates = [{ ...source.parameters }];
+  let candidates: Record<string, unknown>[] = [{ ...source.parameters }];
   if (optimization) {
     const keys = new Set<string>();
     for (const axis of optimization.axes) {
@@ -139,34 +189,55 @@ export function buildPeriodValidationPlan(
       }
     }
   }
+  const embargoDays = config.embargoDays ?? 0;
   const folds: ValidationFold[] = [];
   let unusedPeriod: BacktestPeriod | null = null;
   if (config.mode === "WALK_FORWARD") {
-    for (let ordinal = 0; ordinal <= MAX_VALIDATION_RUNS; ordinal += 1) {
-      const startMonth = ordinal * config.testMonths;
-      const testFrom = validationMonthOffset(
-        from,
-        startMonth + config.trainMonths,
-      );
-      const testTo = dayOffset(
-        validationMonthOffset(
-          from,
-          startMonth + config.trainMonths + config.testMonths,
-        ),
-        -1,
-      );
-      if (testTo > to) {
-        if (testFrom <= to) unusedPeriod = { from: testFrom, to };
-        break;
+    if (config.trainDays !== undefined && config.testDays !== undefined) {
+      for (let ordinal = 0; ordinal <= MAX_VALIDATION_RUNS; ordinal += 1) {
+        const trainFrom = dayOffset(from, ordinal * config.testDays);
+        const trainTo = dayOffset(trainFrom, config.trainDays - 1);
+        const testFrom = dayOffset(trainTo, 1 + embargoDays);
+        const testTo = dayOffset(testFrom, config.testDays - 1);
+        if (testTo > to) {
+          if (testFrom <= to) unusedPeriod = { from: testFrom, to };
+          break;
+        }
+        folds.push({
+          ordinal,
+          train: { from: trainFrom, to: trainTo },
+          test: { from: testFrom, to: testTo },
+        });
       }
-      folds.push({
-        ordinal,
-        train: {
-          from: validationMonthOffset(from, startMonth),
-          to: dayOffset(testFrom, -1),
-        },
-        test: { from: testFrom, to: testTo },
-      });
+    } else {
+      const trainMonths = config.trainMonths!;
+      const testMonths = config.testMonths!;
+      for (let ordinal = 0; ordinal <= MAX_VALIDATION_RUNS; ordinal += 1) {
+        const startMonth = ordinal * testMonths;
+        const testFrom = validationMonthOffset(
+          from,
+          startMonth + trainMonths,
+        );
+        const testTo = dayOffset(
+          validationMonthOffset(
+            from,
+            startMonth + trainMonths + testMonths,
+          ),
+          -1,
+        );
+        if (testTo > to) {
+          if (testFrom <= to) unusedPeriod = { from: testFrom, to };
+          break;
+        }
+        folds.push({
+          ordinal,
+          train: {
+            from: validationMonthOffset(from, startMonth),
+            to: dayOffset(testFrom, -1 - embargoDays),
+          },
+          test: { from: testFrom, to: testTo },
+        });
+      }
     }
     if (folds.length < 2)
       throw new Error(
@@ -177,7 +248,7 @@ export function buildPeriodValidationPlan(
       throw new Error("OOS 시작일은 전체 기간 안에 있어야 합니다.");
     folds.push({
       ordinal: 0,
-      train: { from, to: dayOffset(config.splitDate, -1) },
+      train: { from, to: dayOffset(config.splitDate, -1 - embargoDays) },
       test: { from: config.splitDate, to },
     });
   }
@@ -192,11 +263,18 @@ export function buildPeriodValidationPlan(
       if (period.from >= period.to)
         throw new Error("각 IS/OOS 구간에는 최소 2일이 필요합니다.");
       for (const parameters of [...candidates, source.parameters]) {
-        const parsed = (intraday ? intradayRunRequestSchema : backtestRequestSchema).safeParse({
-          ...source,
-          period,
-          parameters,
-        });
+        const parsed = crypto
+          ? cryptoBacktestRequestSchema.safeParse({
+              ...source,
+              startDate: period.from,
+              endDate: period.to,
+              parameters,
+            })
+          : (intraday ? intradayRunRequestSchema : backtestRequestSchema).safeParse({
+              ...source,
+              period,
+              parameters,
+            });
         if (!parsed.success)
           throw new Error(
             `${fold.ordinal + 1}회차: ${parsed.error.issues[0]!.message}`,

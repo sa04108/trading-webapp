@@ -93,6 +93,14 @@ add('GET', '/crypto/backtests/:id/export', '코인 단기 백테스트 결과 �
 add('DELETE', '/crypto/backtests/:id', '코인 단기 백테스트 취소', '진행 중인 코인 단기 백테스트를 취소합니다.', { status: 204, errors: [404, 409] });
 add('POST', '/crypto/history/delete', '코인 단기 백테스트 일괄 삭제', '선택한 종료 코인 단기 백테스트 기록을 원자적으로 삭제합니다.', { input: body('삭제할 코인 백테스트 ID 배열(1~100개).', z.object({ ids: z.array(z.string().uuid()).min(1).max(100) }).strict()), status: 204, errors: [400, 404, 409] });
 add('DELETE', '/crypto/history/:id', '코인 단기 백테스트 삭제', '종료된 코인 단기 백테스트 기록을 삭제합니다.', { status: 204, errors: [404, 409] });
+add('POST', '/crypto/backtests/:id/validations/preview', '코인 기간 검증 계획', '홀드아웃·워크포워드 설정으로 분할 구간 및 실행량 plan을 반환합니다.', { input: validation });
+add('GET', '/crypto/backtests/:id/validations', '코인 기간 검증 목록', '원본 코인 백테스트의 experiments 배열을 반환합니다.');
+add('POST', '/crypto/backtests/:id/validations', '코인 기간 검증 시작', '코인 기간 검증 experiment를 저장하고 실행합니다.', { input: validation, status: 201, errors: [400, 404, 409, 429] });
+add('GET', '/crypto/validations/:id', '코인 기간 검증 상세', '사용자 소유 코인 기간 검증 experiment, 구간과 시험 결과를 반환합니다.');
+add('POST', '/crypto/validations/:id/cancel', '코인 기간 검증 취소', '코인 기간 검증과 하위 실행의 취소를 요청하고 experiment를 반환합니다.');
+add('DELETE', '/crypto/validations/:id', '코인 기간 검증 삭제', '종료된 코인 기간 검증 실험과 하위 실행을 삭제합니다.', { status: 204, errors: [404, 409] });
+add('GET', '/crypto/backtests/:id/lineage', '코인 결과 계보', 'kind, roleLabel, complete 및 items로 상위 결과 경로를 반환합니다.');
+add('GET', '/crypto/experiments/summary', '코인 실험 집계', '원본별 validation 집계를 summaries로 반환합니다.', { params: [query('jobIds', 'string', '쉼표로 구분한 원본 ID, 최대 100개.', true)], errors: [400] });
 add('GET', '/crypto/paper/accounts', '코인 모의투자 계좌 목록', '사용자 소유의 코인 단기 모의계좌 프리셋 목록을 활성·꺼짐·문제 순으로 반환합니다.', { errors: [] });
 add('POST', '/crypto/paper/accounts', '코인 모의투자 계좌 생성', '완료된 코인 단기 백테스트 설정으로 새 독립 모의계좌를 OFF 상태로 생성합니다.', { input: body('원본 백테스트 ID, 선택적 이름과 초기 모의자금.', cryptoPaperCreateSchema), status: 201, errors: [400, 404, 409] });
 add('GET', '/crypto/paper/accounts/:id', '코인 모의투자 계좌 상세', '계좌 잔고, 보유 포지션, 손익, 체결 내역, 활동 로그 및 전략 버전 상태를 반환합니다.');

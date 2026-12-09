@@ -27,9 +27,11 @@ import { api, isUnavailableApiError, postJson } from "@/lib/api-client";
 import {
   formatDuration,
   formatKrw,
+  formatNumber,
   formatSignedKrw,
   formatSignedPct,
   pnlClass,
+  sharpeClass,
   timeframeLabel,
 } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -48,9 +50,11 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TableCell, TableRow } from "@/components/ui/table";
-import { ResultBreadcrumbs } from "../backtests/backtest-breadcrumbs";
+import { BacktestBreadcrumbs } from "../backtests/backtest-breadcrumbs";
 import { BacktestHeader, NewBacktestButton } from "../backtests/backtest-header";
 import { BacktestProgressCard } from "../backtests/backtest-progress-card";
+import { useBacktestHistoryExtras } from "../backtests/experiment-api";
+import { ExperimentSummary } from "../backtests/experiment-summary";
 import {
   HistoryEditActions,
   HistoryPager,
@@ -207,6 +211,18 @@ export function CryptoBacktestsPage() {
     }),
   });
 
+  const visibleRuns = pages.flatMap((query, index) =>
+    controls.collapsed(groups.data?.groups[index]?.strategyId ?? "")
+      ? []
+      : (query.data?.runs ?? []),
+  );
+  const extras = useBacktestHistoryExtras(
+    visibleRuns.map((run) => run.id),
+    5_000,
+    "crypto",
+  );
+  const extrasById = new Map(extras.data?.summaries.map((item) => [item.jobId, item]) ?? []);
+
   const corrections = (groups.data?.groups ?? []).flatMap((group, index) => {
     const query = pages[index];
     if (
@@ -321,6 +337,7 @@ export function CryptoBacktestsPage() {
                               <CryptoStatusBadge status={run.status} />
                             )
                           }
+                          summary={extrasById.get(run.id)}
                           editing={editing}
                           selected={selected.has(run.id)}
                           deletable={!isActiveRun(run.status)}
@@ -383,11 +400,13 @@ export function CryptoBacktestsPage() {
                           </p>
                           <HistoryResultDetails
                             id={run.id}
+                            mode="crypto"
                             status={
                               run.status === "COMPLETED" ? null : (
                                 <CryptoStatusBadge status={run.status} />
                               )
                             }
+                            summary={extrasById.get(run.id)}
                             editing={editing}
                           />
                           {run.error ? <p className="text-destructive">{run.error}</p> : null}
@@ -398,6 +417,13 @@ export function CryptoBacktestsPage() {
                             return: pctMetrics?.returnPct,
                             mdd: pctMetrics?.mddPct,
                             date: run.createdAtMs,
+                            sharpe: run.metrics?.sharpe,
+                            validation: extrasById.has(run.id)
+                              ? {
+                                  count: extrasById.get(run.id)!.validation.experimentCount,
+                                  stddev: extrasById.get(run.id)!.validation.returns.sampleStdDev,
+                                }
+                              : undefined,
                           }}
                         />
                       </TableRow>
@@ -893,12 +919,7 @@ function CryptoBacktestDetail({ id }: { id: string }) {
 
   return (
     <div className="min-w-0 space-y-4">
-      <ResultBreadcrumbs
-        items={[
-          { label: "백테스트", href: "/backtests/crypto" },
-          { label: `결과 ${id.slice(-6)}`, description: id },
-        ]}
-      />
+      <BacktestBreadcrumbs jobId={id} mode="crypto" />
       {detail.isLoading ? (
         <div role="status" aria-label="백테스트 불러오는 중" className="space-y-3">
           <Skeleton className="h-10 w-1/2" />
@@ -1003,7 +1024,11 @@ function CryptoBacktestDetail({ id }: { id: string }) {
               },
               { label: "손익", value: formatSignedKrw(pnl), className: pnlClass(pnl) },
               { label: "MDD", value: formatSignedPct(mddPct), className: pnlClass(mddPct) },
-              { label: "최종 자산", value: formatKrw(result.finalEquity), className: "" },
+              {
+                label: "Sharpe",
+                value: formatNumber(result.sharpe),
+                className: sharpeClass(result.sharpe),
+              },
               {
                 label: "승률 (매도 체결 기준)",
                 value:
@@ -1051,6 +1076,8 @@ function CryptoBacktestDetail({ id }: { id: string }) {
               </CardContent>
             </Card>
           </section>
+
+          <ExperimentSummary jobId={id} mode="crypto" />
 
           <EquityChart
             points={points}

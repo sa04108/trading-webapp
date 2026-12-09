@@ -1,10 +1,25 @@
-export type ExperimentMode = "daily" | "intraday";
+export type ExperimentMode = "daily" | "intraday" | "crypto";
 
-/** 일봉과 분봉은 같은 실험 화면을 사용하고 실행 API와 결과 경로만 구분한다. */
+/** 일봉·분봉·코인 단기는 같은 실험 화면을 사용하고 실행 API와 결과 경로만 구분한다. */
 export function experimentPaths(mode: ExperimentMode = "daily") {
-  const intraday = mode === "intraday";
-  const base = intraday ? "/backtests/intraday" : "/backtests";
-  const apiBase = intraday ? "/intraday/runs" : "/backtests";
+  const base =
+    mode === "intraday"
+      ? "/backtests/intraday"
+      : mode === "crypto"
+        ? "/backtests/crypto"
+        : "/backtests";
+  const apiBase =
+    mode === "intraday"
+      ? "/intraday/runs"
+      : mode === "crypto"
+        ? "/crypto/backtests"
+        : "/backtests";
+  const apiValidationBase =
+    mode === "intraday"
+      ? "/intraday/validations"
+      : mode === "crypto"
+        ? "/crypto/validations"
+        : "/backtest-validations";
   return {
     result: (id: string) => `${base}/${encodeURIComponent(id)}`,
     search: (id: string) => `${base}/${encodeURIComponent(id)}/search`,
@@ -12,11 +27,36 @@ export function experimentPaths(mode: ExperimentMode = "daily") {
     validation: (id: string) => `${base}/validations/${encodeURIComponent(id)}`,
     apiResult: (id: string) => `${apiBase}/${encodeURIComponent(id)}`,
     apiValidations: (id: string) => `${apiBase}/${encodeURIComponent(id)}/validations`,
-    apiValidation: (id: string) => `${intraday ? "/intraday/validations" : "/backtest-validations"}/${encodeURIComponent(id)}`,
-    summaries: intraday ? "/intraday/experiments/summary" : "/backtests/history-extras",
-    summaryKey: intraday ? "intraday-experiments" : "backtest-experiments",
-    validationsKey: intraday ? "intraday-validations" : "period-validations",
-    validationKey: intraday ? "intraday-validation" : "period-validation",
-    lineageKey: intraday ? "intraday-lineage" : "backtest-lineage",
+    apiValidation: (id: string) => `${apiValidationBase}/${encodeURIComponent(id)}`,
+    summaries:
+      mode === "intraday"
+        ? "/intraday/experiments/summary"
+        : mode === "crypto"
+          ? "/crypto/experiments/summary"
+          : "/backtests/history-extras",
+    summaryKey:
+      mode === "intraday"
+        ? "intraday-experiments"
+        : mode === "crypto"
+          ? "crypto-experiments"
+          : "backtest-experiments",
+    validationsKey:
+      mode === "intraday"
+        ? "intraday-validations"
+        : mode === "crypto"
+          ? "crypto-validations"
+          : "period-validations",
+    validationKey:
+      mode === "intraday"
+        ? "intraday-validation"
+        : mode === "crypto"
+          ? "crypto-validation"
+          : "period-validation",
+    lineageKey:
+      mode === "intraday"
+        ? "intraday-lineage"
+        : mode === "crypto"
+          ? "crypto-lineage"
+          : "backtest-lineage",
   };
 }

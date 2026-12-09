@@ -53,6 +53,7 @@ function toSummary(row: RunRow): CryptoRunSummary {
       maxDrawdown: parsed.maxDrawdown,
       completedTrades: parsed.completedTrades,
       winRate: parsed.winRate,
+      sharpe: parsed.sharpe ?? null,
     };
   }
   return {
@@ -147,18 +148,20 @@ export class CryptoBacktestService {
     return { id };
   }
 
-  /** 전략별 코인 단기 백테스트 그룹과 건수를 반환한다. */
+  /** 전략별 코인 단기 백테스트 그룹과 건수를 반환한다(기간검증 하위 실행 제외). */
   listGroups(ownerId: string): HistoryGroup[] {
     return this.db
       .prepare(
         `SELECT strategy_id AS strategyId, count(*) AS total
-         FROM crypto_runs WHERE owner_id=?
+         FROM crypto_runs
+         WHERE owner_id=?
+           AND NOT EXISTS (SELECT 1 FROM crypto_validation_trials t WHERE t.run_id = crypto_runs.id)
          GROUP BY strategy_id ORDER BY strategy_id ASC`,
       )
       .all(ownerId) as HistoryGroup[];
   }
 
-  /** 전략 필터·정렬 기준·페이지네이션을 적용해 실행 이력을 조회한다. */
+  /** 전략 필터·정렬 기준·페이지네이션을 적용해 실행 이력을 조회한다(기간검증 하위 실행 제외). */
   list(
     ownerId: string,
     query: Pick<HistoryQuery, "strategyId" | "sort" | "dir" | "limit" | "offset">,
@@ -178,7 +181,11 @@ export class CryptoBacktestService {
       }
     })();
 
-    const where = query.strategyId ? "owner_id=? AND strategy_id=?" : "owner_id=?";
+    const excludeTrials =
+      "NOT EXISTS (SELECT 1 FROM crypto_validation_trials t WHERE t.run_id = crypto_runs.id)";
+    const where = query.strategyId
+      ? `owner_id=? AND strategy_id=? AND ${excludeTrials}`
+      : `owner_id=? AND ${excludeTrials}`;
     const params = query.strategyId ? [ownerId, query.strategyId] : [ownerId];
 
     const rows = this.db
@@ -191,6 +198,58 @@ export class CryptoBacktestService {
       .prepare(`SELECT count(*) AS n FROM crypto_runs WHERE ${where}`)
       .get(...params) as { n: number };
     return { runs: rows.map(toSummary), total: n };
+  }
+
+  /** 기간검증 등 내부 오케스트레이션이 지정 ID로 실행 행을 생성한다(호출자 트랜잭션 내부 호환). */
+  createInternalRun(ownerId: string, raw: unknown, id: string): void {
+    const request = cryptoBacktestRequestSchema.parse(raw);
+    const strategy = latestCryptoStrategyVersion(request.strategyId);
+    const now = this.now();
+    this.db
+      .prepare(
+        `INSERT INTO crypto_runs(
+          id, owner_id, strategy_id, market, timeframe, request_json,
+          status, created_at_ms, updated_at_ms, strategy_version
+        ) VALUES(?, ?, ?, ?, ?, ?, 'COLLECTING', ?, ?, ?)`,
+      )
+      .run(
+        id,
+        ownerId,
+        request.strategyId,
+        request.market,
+        request.timeframe,
+        JSON.stringify(request),
+        now,
+        now,
+        strategy.version,
+      );
+  }
+
+  /** 내부 실행 행이 커밋된 뒤 큐 실행 루프를 깨운다. */
+  triggerPump(): void {
+    this.pump();
+  }
+
+  /** 현재 워커 프로세스나 수집 작업이 아직 정리 중인 실행인지 반환한다. */
+  isDraining(id: string): boolean {
+    return this.activeJob?.id === id;
+  }
+
+  /** 원본 요청 전체 구간의 확정 캔들 캐시 해시(SHA-256)를 계산해 검증 데이터 일관성 확인에 쓴다. */
+  async ensureDatasetHash(request: CryptoBacktestRequest, minWarmupBars = 0): Promise<string> {
+    const strategy = latestCryptoStrategyVersion(request.strategyId);
+    const unitMs = CRYPTO_TIMEFRAME_MS[request.timeframe];
+    const startMs = Date.parse(`${request.startDate}T00:00:00.000Z`);
+    const endExclusiveMs = Date.parse(`${request.endDate}T00:00:00.000Z`) + DAY_MS;
+    const warmupBars = Math.max(strategy.warmupBars(request), minWarmupBars);
+    const warmupFromMs = startMs - warmupBars * unitMs;
+    const { sha256 } = await this.candleStore.ensureRange(
+      request.market,
+      request.timeframe,
+      warmupFromMs,
+      endExclusiveMs,
+    );
+    return sha256;
   }
 
   /** 종료된 실행 설정을 그대로 복제해 새 코인 단기 백테스트를 제출한다. */
@@ -234,23 +293,72 @@ export class CryptoBacktestService {
     this.removeMany(ownerId, [id]);
   }
 
-  /** 선택한 여러 종료 백테스트를 단일 트랜잭션에서 원자적으로 삭제한다. */
+  /** 선택한 여러 종료 백테스트와 연결된 종료 기간검증·하위 실행을 단일 트랜잭션에서 원자적으로 삭제한다. */
   removeMany(ownerId: string, ids: readonly string[]): void {
     const unique = [...new Set(ids)];
     if (unique.length === 0) return;
     this.db
       .transaction(() => {
-        const lookup = this.db.prepare("SELECT status FROM crypto_runs WHERE owner_id=? AND id=?");
-        for (const id of unique) {
-          const row = lookup.get(ownerId, id) as { status: CryptoRunStatus } | undefined;
+        const lookupRun = this.db.prepare("SELECT status FROM crypto_runs WHERE owner_id=? AND id=?");
+        const lookupParentTrial = this.db.prepare(
+          "SELECT validation_id AS validationId FROM crypto_validation_trials WHERE run_id=? LIMIT 1",
+        );
+        const lookupValidations = this.db.prepare(
+          "SELECT id, status FROM crypto_validations WHERE owner_id=? AND source_job_id=?",
+        );
+        const lookupTrialRuns = this.db.prepare(
+          "SELECT run_id AS runId FROM crypto_validation_trials WHERE validation_id=? AND run_id IS NOT NULL",
+        );
+
+        const validationIds = new Set<string>();
+        const runIdsToDelete = new Set<string>();
+
+        const collectRun = (runId: string, allowTrial: boolean): void => {
+          if (runIdsToDelete.has(runId)) return;
+          const row = lookupRun.get(ownerId, runId) as { status: CryptoRunStatus } | undefined;
           if (!row) throw httpError(404, "코인 백테스트를 찾을 수 없습니다.");
-          if (["COLLECTING", "QUEUED", "RUNNING"].includes(row.status)) {
+          if (["COLLECTING", "QUEUED", "RUNNING"].includes(row.status) || this.isDraining(runId)) {
             throw httpError(409, "실행 중인 백테스트는 삭제할 수 없습니다. 먼저 취소하세요.");
           }
-        }
-        const del = this.db.prepare("DELETE FROM crypto_runs WHERE owner_id=? AND id=?");
+          if (!allowTrial && lookupParentTrial.get(runId)) {
+            throw httpError(
+              409,
+              "기간검증에 속한 하위 결과는 개별 삭제할 수 없습니다. 검증 실험을 삭제하세요.",
+            );
+          }
+          runIdsToDelete.add(runId);
+          const childValidations = lookupValidations.all(ownerId, runId) as {
+            id: string;
+            status: string;
+          }[];
+          for (const val of childValidations) {
+            if (["ACTIVE", "CANCELLING"].includes(val.status)) {
+              throw httpError(
+                409,
+                "진행 중인 기간검증이 있어 삭제할 수 없습니다. 먼저 검증을 취소하세요.",
+              );
+            }
+            validationIds.add(val.id);
+            const trials = lookupTrialRuns.all(val.id) as { runId: string }[];
+            for (const trial of trials) {
+              collectRun(trial.runId, true);
+            }
+          }
+        };
+
         for (const id of unique) {
-          del.run(ownerId, id);
+          collectRun(id, false);
+        }
+
+        const delValidation = this.db.prepare(
+          "DELETE FROM crypto_validations WHERE owner_id=? AND id=?",
+        );
+        for (const valId of validationIds) {
+          delValidation.run(ownerId, valId);
+        }
+        const delRun = this.db.prepare("DELETE FROM crypto_runs WHERE owner_id=? AND id=?");
+        for (const runId of runIdsToDelete) {
+          delRun.run(ownerId, runId);
         }
       })
       .immediate();
@@ -343,6 +451,10 @@ export class CryptoBacktestService {
 
   private notifyTerminal(ownerId: string, id: string): void {
     if (!this.onTerminal) return;
+    // 기간검증 하위 실행은 개별 알림을 보내지 않고 검증 실험 완료 시 1회 알린다.
+    if (this.db.prepare("SELECT 1 FROM crypto_validation_trials WHERE run_id=? LIMIT 1").get(id)) {
+      return;
+    }
     const row = this.db
       .prepare("SELECT * FROM crypto_runs WHERE owner_id=? AND id=?")
       .get(ownerId, id) as RunRow | undefined;

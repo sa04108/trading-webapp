@@ -44,6 +44,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { backtestRequestSchema } from "../../../shared/schemas/backtest-request.js";
+import {
+  cryptoBacktestRequestSchema,
+  type CryptoBacktestRequest,
+} from "@shared/crypto-short-term";
 import { intradayRequestSchema, type IntradayRequest } from "@shared/schemas/intraday";
 import {
   buildPeriodValidationPlan,
@@ -71,6 +75,7 @@ export const STATUS_LABELS: Record<string, string> = {
   CANCELLING: "취소 중",
   CANCELLED: "취소",
   PENDING: "대기",
+  COLLECTING: "분봉 수집 중",
   QUEUED: "실행 대기",
   STARTING: "시작 중",
   RUNNING: "실행 중",
@@ -231,6 +236,7 @@ export function ValidationResult({
           {formatDateTime(experiment.createdAtMs)} · 실행 {completed}/
           {experiment.plan.totalRuns}회 완료 · 미평가 {notEvaluated}회 · 각 구간 초기자금{" "}
           {formatKrw(experiment.initialCash)}
+          {experiment.config.embargoDays ? ` · 경계 공백 ${experiment.config.embargoDays}일` : ""}
         </p>
         {optimization ? (
           <p className="text-sm text-muted-foreground">
@@ -446,13 +452,26 @@ export function PeriodValidationSection({
   mode: backtestMode = "daily",
 }: {
   jobId: string;
-  request: BacktestRequestBody | IntradayRequest;
+  request: BacktestRequestBody | IntradayRequest | CryptoBacktestRequest;
   mode?: ExperimentMode;
 }) {
   const queryClient = useQueryClient();
   const refreshFlow = useBacktestRefresh(jobId);
   const paths = experimentPaths(backtestMode);
   const intraday = backtestMode === "intraday";
+  const crypto = backtestMode === "crypto";
+  const requestPeriod =
+    "startDate" in request
+      ? { from: request.startDate, to: request.endDate }
+      : request.period;
+  const totalSpanDays = Math.max(
+    1,
+    Math.floor(
+      (Date.parse(`${requestPeriod.to}T00:00:00Z`) -
+        Date.parse(`${requestPeriod.from}T00:00:00Z`)) /
+        86_400_000,
+    ) + 1,
+  );
   const queryKey = [paths.validationsKey, jobId];
   const experiments = useQuery({
     queryKey,
@@ -468,8 +487,8 @@ export function PeriodValidationSection({
   const specs = schema.specs;
   const [mode, setMode] = useState<PeriodValidationConfig["mode"]>("HOLDOUT");
   const [splitDate, setSplitDate] = useState(() => {
-    const start = Date.parse(`${request.period.from}T00:00:00Z`);
-    const end = Date.parse(`${request.period.to}T00:00:00Z`);
+    const start = Date.parse(`${requestPeriod.from}T00:00:00Z`);
+    const end = Date.parse(`${requestPeriod.to}T00:00:00Z`);
     return new Date(
       start + Math.floor(((end - start) / 86_400_000) * 0.7) * 86_400_000,
     )
@@ -478,6 +497,16 @@ export function PeriodValidationSection({
   });
   const [trainMonths, setTrainMonths] = useState(intraday ? "3" : "36");
   const [testMonths, setTestMonths] = useState(intraday ? "1" : "6");
+  const [trainDays, setTrainDays] = useState(() => {
+    const testDefault = Math.max(2, Math.min(14, Math.floor(totalSpanDays / 4)));
+    return String(Math.max(2, Math.min(30, totalSpanDays - 2 * testDefault)));
+  });
+  const [testDays, setTestDays] = useState(() =>
+    String(Math.max(2, Math.min(14, Math.floor(totalSpanDays / 4)))),
+  );
+  const [embargoDays, setEmbargoDays] = useState(() =>
+    crypto && totalSpanDays >= 14 ? "1" : "0",
+  );
   const [optimizationEnabled, setOptimizationEnabled] = useState(false);
   const [axes, setAxes] = useState([{ key: "", values: "" }]);
   const [objective, setObjective] = useState("sharpe");
@@ -498,15 +527,29 @@ export function PeriodValidationSection({
         ...(intraday ? { minTradingDays: Number(minTradingDays) } : {}),
         maxDrawdownPct: Number(maxDrawdown),
       };
+      const embargo = crypto ? Number(embargoDays) : 0;
       const input =
         mode === "HOLDOUT"
-          ? { mode, splitDate, ...(optimizationEnabled ? { optimization } : {}) }
-          : {
+          ? {
               mode,
-              trainMonths: Number(trainMonths),
-              testMonths: Number(testMonths),
+              splitDate,
+              ...(crypto && embargo > 0 ? { embargoDays: embargo } : {}),
               ...(optimizationEnabled ? { optimization } : {}),
-            };
+            }
+          : crypto
+            ? {
+                mode,
+                trainDays: Number(trainDays),
+                testDays: Number(testDays),
+                ...(embargo > 0 ? { embargoDays: embargo } : {}),
+                ...(optimizationEnabled ? { optimization } : {}),
+              }
+            : {
+                mode,
+                trainMonths: Number(trainMonths),
+                testMonths: Number(testMonths),
+                ...(optimizationEnabled ? { optimization } : {}),
+              };
       const parsed = periodValidationConfigSchema.safeParse(input);
       if (!parsed.success)
         throw new Error(
@@ -517,7 +560,11 @@ export function PeriodValidationSection({
       return {
         config: parsed.data,
         plan: buildPeriodValidationPlan(
-          intraday ? intradayRequestSchema.parse(request) : backtestRequestSchema.parse(request),
+          crypto
+            ? cryptoBacktestRequestSchema.parse(request)
+            : intraday
+              ? intradayRequestSchema.parse(request)
+              : backtestRequestSchema.parse(request),
           parsed.data,
         ),
         error: null,
@@ -532,11 +579,15 @@ export function PeriodValidationSection({
   }, [
     request,
     intraday,
+    crypto,
     mode,
     optimizationEnabled,
     splitDate,
     trainMonths,
     testMonths,
+    trainDays,
+    testDays,
+    embargoDays,
     axes,
     objective,
     minTrades,
@@ -545,7 +596,9 @@ export function PeriodValidationSection({
   ]);
   const refresh = async (): Promise<void> => {
     await queryClient.invalidateQueries({ queryKey });
-    await queryClient.invalidateQueries({ queryKey: [intraday ? "intraday-runs" : "backtests"] });
+    await queryClient.invalidateQueries({
+      queryKey: intraday ? ["intraday-runs"] : crypto ? ["crypto", "backtests"] : ["backtests"],
+    });
     await queryClient.invalidateQueries({ queryKey: [paths.summaryKey] });
     await queryClient.invalidateQueries({ queryKey: ["jobs"] });
   };
@@ -557,7 +610,8 @@ export function PeriodValidationSection({
       }),
     onSuccess: refresh,
     onError: (error, config) => {
-      if (!intraday && isRefreshRequired(error)) refreshFlow.offer({ kind: "PERIOD_VALIDATION", config }, error);
+      if (!intraday && !crypto && isRefreshRequired(error))
+        refreshFlow.offer({ kind: "PERIOD_VALIDATION", config }, error);
     },
   });
   return (
@@ -566,7 +620,7 @@ export function PeriodValidationSection({
       className="space-y-4 min-w-0"
       aria-label="기간 검증"
     >
-      {!intraday ? refreshFlow.modal : null}
+      {!intraday && !crypto ? refreshFlow.modal : null}
       <Card>
         <CardHeader>
           <CardTitle>새 기간검증</CardTitle>
@@ -574,15 +628,15 @@ export function PeriodValidationSection({
         <CardContent className="space-y-4">
           <p className="text-sm text-muted-foreground">
             각 IS/OOS를 초기자금 {formatKrw("initialCash" in request ? request.initialCash : request.capital.initialCash)}과
-            무포지션 상태에서 다시 실행합니다. {intraday ? "분봉 지표는 매일 초기화하며 해당 날짜의 확정 봉만 사용합니다." : "지표 준비에는 시작일 이전 데이터를 사용합니다."} 구간 말 미청산 보유분은 평가금액으로 반영합니다.
+            무포지션 상태에서 다시 실행합니다. {intraday ? "분봉 지표는 매일 초기화하며 해당 날짜의 확정 봉만 사용합니다." : crypto ? "24시간 연속 시장의 지표 워밍업에는 각 구간 시작일 이전 캔들을 사용하며, 경계 공백(Embargo)을 두어 포지션 겹침을 줄일 수 있습니다." : "지표 준비에는 시작일 이전 데이터를 사용합니다."} 구간 말 미청산 보유분은 평가금액으로 반영합니다.
             구간 수익률을 연속 운용 수익률로 합산하지 않습니다.
           </p>
-          {intraday ? <p className="text-sm text-muted-foreground">실험을 생성할 때 보관된 시세와 현재 실행 버전을 기준으로 계산합니다. 실험 도중 데이터나 실행 버전이 바뀌면 중단합니다. 난수는 사용하지 않습니다.</p> : null}
+          {intraday || crypto ? <p className="text-sm text-muted-foreground">실험을 생성할 때 보관된 시세와 현재 실행 버전을 기준으로 계산합니다. 실험 도중 데이터나 실행 버전이 바뀌면 중단합니다. 난수는 사용하지 않습니다.</p> : null}
           <p className="text-sm text-muted-foreground">
             이미 확인한 기간을 나누는 실험입니다. OOS 결과를 보고 설정을
             수정하면 미사용 데이터에 대한 검증으로 해석할 수 없습니다.
           </p>
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div className={crypto ? "grid gap-4 sm:grid-cols-2 lg:grid-cols-4" : "grid gap-4 sm:grid-cols-3"}>
             <div className="space-y-2">
               <div className="flex items-center gap-1">
                 <Label htmlFor="validation-mode">검증 방식</Label>
@@ -605,43 +659,83 @@ export function PeriodValidationSection({
               </Select>
             </div>
             {mode === "WALK_FORWARD" ? (
-              <>
-                <div className="space-y-2">
-                  <Label htmlFor="validation-train">학습 기간 (개월)</Label>
-                  <Input
-                    id="validation-train"
-                    type="number"
-                    min={1}
-                    max={120}
-                    value={trainMonths}
-                    onChange={(event) => setTrainMonths(event.target.value)}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="validation-test">평가·이동 기간 (개월)</Label>
-                  <Input
-                    id="validation-test"
-                    type="number"
-                    min={1}
-                    max={60}
-                    value={testMonths}
-                    onChange={(event) => setTestMonths(event.target.value)}
-                  />
-                </div>
-              </>
+              crypto ? (
+                <>
+                  <div className="space-y-2">
+                    <Label htmlFor="validation-train-days">학습 기간 (일)</Label>
+                    <Input
+                      id="validation-train-days"
+                      type="number"
+                      min={2}
+                      max={180}
+                      value={trainDays}
+                      onChange={(event) => setTrainDays(event.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="validation-test-days">평가·이동 기간 (일)</Label>
+                    <Input
+                      id="validation-test-days"
+                      type="number"
+                      min={2}
+                      max={90}
+                      value={testDays}
+                      onChange={(event) => setTestDays(event.target.value)}
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="space-y-2">
+                    <Label htmlFor="validation-train">학습 기간 (개월)</Label>
+                    <Input
+                      id="validation-train"
+                      type="number"
+                      min={1}
+                      max={120}
+                      value={trainMonths}
+                      onChange={(event) => setTrainMonths(event.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="validation-test">평가·이동 기간 (개월)</Label>
+                    <Input
+                      id="validation-test"
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={testMonths}
+                      onChange={(event) => setTestMonths(event.target.value)}
+                    />
+                  </div>
+                </>
+              )
             ) : (
               <div className="space-y-2">
                 <Label htmlFor="validation-split">OOS 시작일</Label>
                 <Input
                   id="validation-split"
                   type="date"
-                  min={request.period.from}
-                  max={request.period.to}
+                  min={requestPeriod.from}
+                  max={requestPeriod.to}
                   value={splitDate}
                   onChange={(event) => setSplitDate(event.target.value)}
                 />
               </div>
             )}
+            {crypto ? (
+              <div className="space-y-2">
+                <Label htmlFor="validation-embargo">경계 공백 (일, Embargo)</Label>
+                <Input
+                  id="validation-embargo"
+                  type="number"
+                  min={0}
+                  max={30}
+                  value={embargoDays}
+                  onChange={(event) => setEmbargoDays(event.target.value)}
+                />
+              </div>
+            ) : null}
           </div>
           <div className="flex items-center gap-2">
             <input id="validation-optimize" type="checkbox" checked={optimizationEnabled} onChange={(event) => setOptimizationEnabled(event.target.checked)} />
@@ -735,7 +829,7 @@ export function PeriodValidationSection({
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="sharpe">Sharpe 최대</SelectItem>
-                      {!intraday ? <SelectItem value="cagrPct">CAGR 최대</SelectItem> : null}
+                      {!intraday && !crypto ? <SelectItem value="cagrPct">CAGR 최대</SelectItem> : null}
                     </SelectContent>
                   </Select>
                 </div>
@@ -765,7 +859,7 @@ export function PeriodValidationSection({
               </div>
               {intraday ? <div className="space-y-2"><Label htmlFor="validation-trading-days">최소 실제 거래일</Label><Input id="validation-trading-days" type="number" min={1} max={365} value={minTradingDays} onChange={(event) => setMinTradingDays(event.target.value)} /></div> : null}
               <p className="text-sm text-muted-foreground">
-                후보 선택은 IS 성과만 사용합니다. {intraday ? "같은 회차의 후보는 동일한 보관 시세로 비교하며, " : "같은 회차의 후보는 동일 난수 시드로 비교하며, "}조건을 만족하는 후보가 없으면 해당 회차의 선택 전략 OOS는 미평가로 남기고 다음 회차를 독립적으로 실행합니다. 고정 전략 OOS는 계속 실행합니다.
+                후보 선택은 IS 성과만 사용합니다. {intraday || crypto ? "같은 회차의 후보는 동일한 보관 시세로 비교하며, " : "같은 회차의 후보는 동일 난수 시드로 비교하며, "}조건을 만족하는 후보가 없으면 해당 회차의 선택 전략 OOS는 미평가로 남기고 다음 회차를 독립적으로 실행합니다. 고정 전략 OOS는 계속 실행합니다.
               </p>
             </>
           ) : null}

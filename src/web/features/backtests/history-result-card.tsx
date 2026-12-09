@@ -11,14 +11,14 @@ export function HistoryResultDetails({ id, status, summary, mode, editing }: {
   id: string;
   status?: ReactNode;
   summary?: BacktestHistoryExtras;
-  mode?: ExperimentMode | "crypto";
+  mode?: ExperimentMode;
   editing: boolean;
 }) {
-  if (!status && (editing || mode === "crypto" || !hasExperimentRecords(summary))) return null;
+  if (!status && (editing || !hasExperimentRecords(summary))) return null;
   return (
     <div className="mt-1 flex items-center gap-1 text-muted-foreground">
       {status}
-      {!editing && mode !== "crypto" ? <ExperimentLinks jobId={id} summary={summary} mode={mode} /> : null}
+      {!editing ? <ExperimentLinks jobId={id} summary={summary} mode={mode} /> : null}
     </div>
   );
 }
@@ -34,7 +34,7 @@ export function HistoryResultCard({
   description: string;
   status: ReactNode;
   summary?: BacktestHistoryExtras;
-  mode?: ExperimentMode | "crypto";
+  mode?: ExperimentMode;
   editing: boolean;
   selected: boolean;
   deletable: boolean;
@@ -50,7 +50,7 @@ export function HistoryResultCard({
         {status || (!editing && hasExperimentRecords(summary)) ? (
           <div className="flex items-start justify-between gap-2">
             {status}
-            {!editing && mode !== "crypto" ? <ExperimentLinks jobId={id} summary={summary} mode={mode} /> : null}
+            {!editing ? <ExperimentLinks jobId={id} summary={summary} mode={mode} /> : null}
           </div>
         ) : null}
         <div className="flex items-baseline justify-between gap-2 whitespace-nowrap">

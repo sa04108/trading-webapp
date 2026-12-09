@@ -49,6 +49,8 @@ export const router = createBrowserRouter([
           { path: "backtests", element: <BacktestsPage /> },
           { path: "backtests/crypto", element: <CryptoBacktestsPage /> },
           { path: "backtests/crypto/new", element: <CryptoNewPage /> },
+          { path: "backtests/crypto/:id/validations", element: <PeriodValidationPage mode="crypto" /> },
+          { path: "backtests/crypto/validations/:validationId", element: <PeriodValidationDetailPage mode="crypto" /> },
           { path: "backtests/crypto/:id", element: <CryptoBacktestDetailPage /> },
           { path: "backtests/intraday", element: <IntradayListPage /> },
           { path: "backtests/intraday/new", element: <IntradayNewPage /> },
