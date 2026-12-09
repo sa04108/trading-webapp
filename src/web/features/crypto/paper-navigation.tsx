@@ -11,7 +11,7 @@ export function PaperNavigation({ mode }: { mode: "stock" | "crypto" }) {
       </Button>
       <Button size="sm" variant={mode === "crypto" ? "default" : "outline"} asChild>
         <Link to="/trading/crypto" aria-current={mode === "crypto" ? "page" : undefined}>
-          코인 단기 모의투자
+          코인 모의투자
         </Link>
       </Button>
     </nav>

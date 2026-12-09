@@ -47,7 +47,7 @@ import { backtestRequestSchema } from "../../../shared/schemas/backtest-request.
 import {
   cryptoBacktestRequestSchema,
   type CryptoBacktestRequest,
-} from "@shared/crypto-short-term";
+} from "@shared/crypto";
 import { intradayRequestSchema, type IntradayRequest } from "@shared/schemas/intraday";
 import {
   buildPeriodValidationPlan,

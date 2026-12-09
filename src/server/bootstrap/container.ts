@@ -86,6 +86,7 @@ import type { FactCoverageStore } from "../../runtime/modules/facts/application/
 import type { FactSyncService } from "../modules/facts/application/fact-sync-service.js";
 import { FinancialFactAvailabilityService } from "../../runtime/modules/facts/application/financial-fact-availability.js";
 import { createFredBenchmarkSource } from "../modules/market-data/infrastructure/fred/fred-benchmark-source.js";
+import { createUpbitBenchmarkSource } from "../modules/market-data/infrastructure/upbit/upbit-benchmark-source.js";
 import type { SymbolMasterService } from "../../runtime/modules/market-data/application/symbol-master-service.js";
 import type { SymbolMasterBackfill } from "../modules/market-data/application/symbol-master-backfill.js";
 import { SymbolMasterScheduler } from "../modules/market-data/application/symbol-master-scheduler.js";
@@ -99,6 +100,7 @@ import { ForkedBacktestResultCompleter } from "../modules/backtest/infrastructur
 import { kstDateOf } from "../../runtime/modules/market-data/domain/kst-date.js";
 import { CryptoCandleStore } from "../modules/crypto/crypto-candle-store.js";
 import { CryptoBacktestService } from "../modules/crypto/crypto-backtest-service.js";
+import { CryptoBlockEvaluationService } from "../modules/crypto/crypto-block-evaluation-service.js";
 import { CryptoPaperService } from "../modules/crypto/crypto-paper-service.js";
 
 export interface SystemStatusProviders {
@@ -136,6 +138,7 @@ export interface Container {
   readonly intradayService: IntradayService;
   readonly cryptoCandleStore: CryptoCandleStore;
   readonly cryptoBacktestService: CryptoBacktestService;
+  readonly cryptoBlockEvaluationService: CryptoBlockEvaluationService;
   readonly cryptoPaperService: CryptoPaperService;
   readonly backtestWizardDraftService: BacktestWizardDraftService;
   readonly backtestWizardService: BacktestWizardService;
@@ -404,11 +407,13 @@ export function createContainer(
       : null,
     logger,
   );
+  const cryptoBenchmarkSource = createUpbitBenchmarkSource(logger);
 
   const benchmarkService = new BenchmarkService({
     db: database.db,
     krxSource,
     fredSource,
+    cryptoSource: cryptoBenchmarkSource,
     clock,
     logger,
   });
@@ -613,14 +618,20 @@ export function createContainer(
         severity: run.status === "FAILED" ? "error" : "info",
         title:
           run.status === "COMPLETED"
-            ? "코인 단기 백테스트가 완료되었습니다"
-            : "코인 단기 백테스트가 실패했습니다",
+            ? "코인 백테스트가 완료되었습니다"
+            : "코인 백테스트가 실패했습니다",
         body:
           run.error ??
           `${CryptoBacktestService.strategyTitle(run)} · 수익률 ${((run.metrics?.totalReturn ?? 0) * 100).toFixed(2)}%`,
         link: `/backtests/crypto/${encodeURIComponent(run.id)}`,
       });
     },
+  });
+  const cryptoBlockEvaluationService = new CryptoBlockEvaluationService({
+    db: database.sqlite,
+    candleStore: cryptoCandleStore,
+    logger,
+    now: () => clock.now(),
   });
   const cryptoPaperService = new CryptoPaperService({
     db: database.sqlite,
@@ -667,6 +678,7 @@ export function createContainer(
     intradayService,
     cryptoCandleStore,
     cryptoBacktestService,
+    cryptoBlockEvaluationService,
     cryptoPaperService,
     backtestWizardDraftService,
     backtestWizardService,
@@ -701,8 +713,15 @@ export function createContainer(
         const tradingClosing = tradingService.close();
         const cryptoPaperClosing = cryptoPaperService.close();
         const cryptoBacktestClosing = cryptoBacktestService.close();
+        const cryptoBlockEvalClosing = cryptoBlockEvaluationService.close();
         tossClient?.close();
-        await Promise.all([intradayClosing, tradingClosing, cryptoPaperClosing, cryptoBacktestClosing]);
+        await Promise.all([
+          intradayClosing,
+          tradingClosing,
+          cryptoPaperClosing,
+          cryptoBacktestClosing,
+          cryptoBlockEvalClosing,
+        ]);
         clearInterval(pruneTimer);
         await collection.filingDiscovery.stop();
         await submissionValidator?.stop();

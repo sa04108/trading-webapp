@@ -32,6 +32,11 @@ import { registerCryptoValidationRoutes } from "../modules/crypto/crypto-validat
 import { registerIntradayValidationRoutes } from "../modules/intraday/presentation/intraday-validation-routes.js";
 import { registerIntradayRoutes } from "../modules/intraday/presentation/intraday-routes.js";
 import { registerBacktestRoutes } from "../modules/backtest/presentation/backtest-routes.js";
+import { BenchmarkComparisonService } from "../modules/backtest/application/benchmark-comparison-service.js";
+import {
+  registerCryptoBenchmarkRoutes,
+  registerIntradayBenchmarkRoutes,
+} from "../modules/backtest/presentation/benchmark-comparison-routes.js";
 import { registerConfigurationSearchRoutes } from "../modules/backtest/presentation/configuration-search-routes.js";
 import { ConfigurationSearchService } from "../modules/backtest/application/configuration-search-service.js";
 import { createIntradaySearchAdapter } from "../modules/backtest/application/intraday-search-adapter.js";
@@ -89,6 +94,7 @@ export async function buildServer(
     await stopCryptoValidations?.();
     await container.cryptoPaperService.close();
     await container.cryptoBacktestService.close();
+    await container.cryptoBlockEvaluationService.close();
     await container.intradayService.close();
     await container.tradingService.close();
     await container.submissionValidator?.stop();
@@ -153,7 +159,13 @@ export async function buildServer(
       registerSymbolLibraryRoutes(api, container.symbolLibraryService, requireAuth);
       registerStrategyRoutes(api, container.strategyRegistry, requireAuth);
       registerTradingRoutes(api, container.tradingService, requireAuth);
-      registerCryptoRoutes(api, container.cryptoBacktestService, container.cryptoPaperService, requireAuth);
+      registerCryptoRoutes(
+        api,
+        container.cryptoBacktestService,
+        container.cryptoPaperService,
+        requireAuth,
+        container.cryptoBlockEvaluationService,
+      );
       const cryptoValidations = registerCryptoValidationRoutes(
         api,
         container.database,
@@ -184,7 +196,14 @@ export async function buildServer(
         },
       );
       stopCryptoValidations = () => cryptoValidations.stop();
+      const benchmarkComparisons = new BenchmarkComparisonService(
+        container.database.db,
+        container.benchmarkService,
+        container.resultsService,
+      );
+      registerCryptoBenchmarkRoutes(api, benchmarkComparisons, container.cryptoBacktestService, requireAuth);
       registerIntradayRoutes(api, container.intradayService, requireAuth);
+      registerIntradayBenchmarkRoutes(api, benchmarkComparisons, container.intradayService, requireAuth);
       const intradayValidations = registerIntradayValidationRoutes(api, container.database, container.intradayService, requireAuth);
       stopIntradayValidations = () => intradayValidations.stop();
       registerBacktestWizardDraftRoutes(
@@ -362,6 +381,7 @@ export async function buildServer(
   app.addHook("onReady", async () => {
     container.tradingService.start();
     container.cryptoBacktestService.start();
+    container.cryptoBlockEvaluationService.start();
     container.cryptoPaperService.start();
   });
 

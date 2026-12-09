@@ -334,6 +334,142 @@ test("수집과 준비 실패를 각 화면에서 확인한다", async ({ page }
   await expect(page.getByRole("button", { name: "실행 취소" })).toHaveCount(0);
 });
 
+// 기존 최근 시세 검사는 관심·최근 탭만 다루므로 보관 종목 탭의 0봉 제외·정렬·종목명 보강·키보드 전환 회귀를 놓친다.
+test("데이터 있는 종목 탭은 보관된 종목만 갱신순으로 보여주고 선택·관심 등록을 이어간다", async ({ page }) => {
+  await login(page);
+  const directory: Record<string, { symbol: string; name: string; market: string }> = {
+    "000660": { symbol: "000660", name: "SK하이닉스", market: "KOSPI" },
+    "005930": { symbol: "005930", name: "삼성전자", market: "KOSPI" },
+  };
+  let favorites: { symbol: string; name: string; market: string }[] = [];
+  let recent: { symbol: string; name: string; market: string }[] = [];
+  let infoCalls = 0;
+  let storedSymbols = [
+    {
+      symbol: "005930",
+      bars: 380,
+      firstEndMs: Date.parse("2026-01-02T09:01:00+09:00"),
+      lastEndMs: Date.parse("2026-01-02T15:20:00+09:00"),
+      revision: "rev-samsung",
+      updatedAtMs: 1_000,
+    },
+    {
+      symbol: "000660",
+      bars: 1200,
+      firstEndMs: Date.parse("2026-01-02T09:01:00+09:00"),
+      lastEndMs: Date.parse("2026-01-05T15:20:00+09:00"),
+      revision: "rev-hynix",
+      updatedAtMs: 2_000,
+    },
+    {
+      symbol: "035420",
+      bars: 0,
+      firstEndMs: null,
+      lastEndMs: null,
+      revision: "rev-empty",
+      updatedAtMs: 3_000,
+    },
+  ];
+  await page.route("**/api/v1/intraday/data", (route) =>
+    route.fulfill({
+      json: {
+        configured: true,
+        retentionDays: 365,
+        quoteScope: "TOSS_UNSPECIFIED",
+        symbols: storedSymbols,
+        collections: [],
+      },
+    }),
+  );
+  await page.route("**/api/v1/symbols/info?**", (route) => {
+    infoCalls += 1;
+    const requested = new URL(route.request().url()).searchParams.get("symbols");
+    expect(requested).toBe("000660,005930");
+    return route.fulfill({
+      json: {
+        stocks: [
+          { symbol: "000660", name: "SK하이닉스", englishName: null, market: "KOSPI", status: "ACTIVE" },
+          { symbol: "005930", name: "삼성전자", englishName: null, market: "KOSPI", status: "ACTIVE" },
+        ],
+      },
+    });
+  });
+  await page.route("**/api/v1/symbols/library**", (route) => {
+    if (route.request().method() === "PATCH") {
+      const code = new URL(route.request().url()).pathname.split("/").at(-1)!;
+      const body = route.request().postDataJSON() as { favorite?: boolean; viewed?: true };
+      const entry = directory[code] ?? { symbol: code, name: code, market: "" };
+      if (body.favorite === true) favorites = [entry, ...favorites.filter((item) => item.symbol !== code)];
+      if (body.favorite === false) favorites = favorites.filter((item) => item.symbol !== code);
+      if (body.viewed) recent = [entry, ...recent.filter((item) => item.symbol !== code)];
+    }
+    return route.fulfill({ json: { favorites, recent } });
+  });
+  await page.route("**/api/v1/intraday/chart?**", (route) => {
+    const code = new URL(route.request().url()).searchParams.get("symbol")!;
+    return route.fulfill({
+      json: { symbol: code, timeframe: "5m", bars: [], revision: "rev", gaps: [], totalBars: 0, truncated: false },
+    });
+  });
+
+  await page.goto("/datasets/intraday");
+  const favoritesTab = page.getByRole("tab", { name: "관심 종목" });
+  const recentTab = page.getByRole("tab", { name: "최근 조회 종목" });
+  const storedTab = page.getByRole("tab", { name: "데이터 있는 종목" });
+  await expect(favoritesTab).toHaveAttribute("aria-selected", "true");
+  const [favBox, recentBox, storedBox] = await Promise.all([
+    favoritesTab.boundingBox(),
+    recentTab.boundingBox(),
+    storedTab.boundingBox(),
+  ]);
+  expect(favBox && recentBox && storedBox).not.toBeNull();
+  expect(Math.abs(favBox!.y - recentBox!.y)).toBeLessThanOrEqual(2);
+  expect(Math.abs(favBox!.y - storedBox!.y)).toBeLessThanOrEqual(2);
+  expect(infoCalls).toBe(0);
+
+  await favoritesTab.focus();
+  await page.keyboard.press("End");
+  await expect(storedTab).toHaveAttribute("aria-selected", "true");
+  await expect(storedTab).toBeFocused();
+
+  const panel = page.getByRole("tabpanel", { name: "데이터 있는 종목" });
+  const itemButtons = panel.getByRole("button", { name: /\d{6}/ });
+  await expect(itemButtons).toHaveCount(2);
+  await expect(itemButtons.nth(0)).toContainText("SK하이닉스");
+  await expect(itemButtons.nth(0)).toContainText("000660 · KOSPI");
+  await expect(itemButtons.nth(0)).toContainText("2026-01-02 ~ 2026-01-05 · 1,200개");
+  await expect(itemButtons.nth(1)).toContainText("삼성전자");
+  await expect(itemButtons.nth(1)).toContainText("005930 · KOSPI");
+  await expect(itemButtons.nth(1)).toContainText("2026-01-02 · 380개");
+  await expect(panel).not.toContainText("035420");
+  expect(infoCalls).toBe(1);
+
+  await itemButtons.nth(0).click();
+  await expect(page).toHaveURL(/\/datasets\/intraday\?symbol=000660$/);
+  await expect(page.getByRole("heading", { name: "SK하이닉스", exact: true })).toBeVisible();
+  await expect(page.getByText(/보관 범위:.*1,200개/)).toBeVisible();
+
+  await panel.getByRole("button", { name: "SK하이닉스 관심 종목 추가" }).click();
+  await expect(panel.getByRole("button", { name: "SK하이닉스 관심 종목 해제" })).toBeVisible();
+  expect(infoCalls).toBe(1);
+
+  await storedTab.focus();
+  await page.keyboard.press("Home");
+  await expect(favoritesTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel", { name: "관심 종목" })).toContainText("SK하이닉스");
+
+  await page.keyboard.press("ArrowRight");
+  await expect(recentTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel", { name: "최근 조회 종목" })).toContainText("SK하이닉스");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+  storedSymbols = [{ symbol: "035420", bars: 0, firstEndMs: null, lastEndMs: null, revision: "rev-empty", updatedAtMs: 3_000 }];
+  await page.reload();
+  await page.getByRole("tab", { name: "데이터 있는 종목" }).click();
+  await expect(page.getByRole("tabpanel", { name: "데이터 있는 종목" })).toContainText("데이터가 있는 종목이 없습니다.");
+});
+
+
 test("일봉과 분봉 경로를 오가며 결과와 체결 시각을 확인한다", async ({
   page,
 }) => {

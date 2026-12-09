@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { InfoHint } from "@/components/info-hint";
 import { timeframeLabel } from "@/lib/format";
-import type { CryptoRunDetail } from "@shared/crypto-short-term";
+import type { CryptoRunDetail } from "@shared/crypto";
 import { CRYPTO_RISK_FIELDS, getCryptoStrategy } from "@shared/crypto-strategies";
 import { ReproductionInfoCard, ReproductionInfoRows } from "../backtests/reproduction-info-card";
 

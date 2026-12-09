@@ -14,7 +14,7 @@ import {
   type CryptoRunDetail,
   type CryptoRunStatus,
   type CryptoRunSummary,
-} from "../../../shared/crypto-short-term.js";
+} from "../../../shared/crypto.js";
 import { getCryptoStrategy } from "../../../shared/crypto-strategies.js";
 import type { HistoryGroup, HistoryQuery } from "../../../shared/schemas/backtest-history.js";
 import { latestCryptoStrategyVersion } from "../../../runtime/modules/crypto/domain/strategy-versions.js";
@@ -80,7 +80,7 @@ export interface CryptoBacktestServiceOptions {
 }
 
 /**
- * 코인 단기 백테스트 영속 큐 및 격리 워커 실행 서비스.
+ * 코인 백테스트 영속 큐 및 격리 워커 실행 서비스.
  * 기존 주식 일봉 Agent 프로토콜과 분리하여 서버 전용 격리 자식 프로세스에서 실행한다.
  */
 export class CryptoBacktestService {
@@ -148,7 +148,7 @@ export class CryptoBacktestService {
     return { id };
   }
 
-  /** 전략별 코인 단기 백테스트 그룹과 건수를 반환한다(기간검증 하위 실행 제외). */
+  /** 전략별 코인 백테스트 그룹과 건수를 반환한다(기간검증 하위 실행 제외). */
   listGroups(ownerId: string): HistoryGroup[] {
     return this.db
       .prepare(
@@ -249,10 +249,15 @@ export class CryptoBacktestService {
       warmupFromMs,
       endExclusiveMs,
     );
+    if (request.parameters.btcRegimeEmaDays > 0) {
+      const regimeFromMs = startMs - (request.parameters.btcRegimeEmaDays + 10) * DAY_MS;
+      const daily = await this.candleStore.ensureDailyRange("KRW-BTC", regimeFromMs, endExclusiveMs);
+      return `${sha256}:${daily.sha256}`;
+    }
     return sha256;
   }
 
-  /** 종료된 실행 설정을 그대로 복제해 새 코인 단기 백테스트를 제출한다. */
+  /** 종료된 실행 설정을 그대로 복제해 새 코인 백테스트를 제출한다. */
   clone(ownerId: string, id: string): { id: string } {
     const existing = this.detail(ownerId, id);
     if (!existing) throw httpError(404, "코인 백테스트를 찾을 수 없습니다.");
@@ -407,17 +412,32 @@ export class CryptoBacktestService {
         );
         if (abort.signal.aborted || this.stopped) continue;
 
+        let btcDailyCandles: CryptoCandle[] | undefined;
+        let combinedHash = sha256;
+        if (request.parameters.btcRegimeEmaDays > 0) {
+          const regimeFromMs = startMs - (request.parameters.btcRegimeEmaDays + 10) * DAY_MS;
+          const daily = await this.candleStore.ensureDailyRange(
+            "KRW-BTC",
+            regimeFromMs,
+            endExclusiveMs,
+            abort.signal,
+          );
+          if (abort.signal.aborted || this.stopped) continue;
+          btcDailyCandles = daily.candles;
+          combinedHash = `${sha256}:${daily.sha256}`;
+        }
+
         const updated = this.db
           .prepare(
             `UPDATE crypto_runs SET status='RUNNING', dataset_hash=?, updated_at_ms=?
              WHERE id=? AND status IN ('COLLECTING', 'QUEUED')`,
           )
-          .run(sha256, this.now(), row.id);
+          .run(combinedHash, this.now(), row.id);
         if (updated.changes === 0) continue;
 
         const result = this.inlineExecute
-          ? strategy.runBacktest(request, candles)
-          : await this.executeInChild(request, candles, abort.signal);
+          ? strategy.runBacktest(request, candles, { btcDailyCandles })
+          : await this.executeInChild(request, candles, abort.signal, btcDailyCandles);
         if (abort.signal.aborted || this.stopped) continue;
 
         const validated = cryptoBacktestResultSchema.parse(result);
@@ -470,10 +490,16 @@ export class CryptoBacktestService {
     request: CryptoBacktestRequest,
     candles: readonly CryptoCandle[],
     signal: AbortSignal,
+    btcDailyCandles?: readonly CryptoCandle[],
   ): Promise<CryptoBacktestResult> {
     fs.mkdirSync(this.tempRoot, { recursive: true });
     const candlesPath = path.join(this.tempRoot, `crypto-candles-${randomUUID()}.json`);
     fs.writeFileSync(candlesPath, JSON.stringify(candles));
+    let btcDailyCandlesPath: string | undefined;
+    if (btcDailyCandles) {
+      btcDailyCandlesPath = path.join(this.tempRoot, `crypto-btc-daily-${randomUUID()}.json`);
+      fs.writeFileSync(btcDailyCandlesPath, JSON.stringify(btcDailyCandles));
+    }
 
     const ts = import.meta.url.endsWith(".ts");
     const workerUrl = new URL(`../../../workers/crypto-backtest-child.${ts ? "ts" : "js"}`, import.meta.url);
@@ -498,6 +524,7 @@ export class CryptoBacktestService {
         clearTimeout(timer);
         signal.removeEventListener("abort", onAbort);
         fs.rmSync(candlesPath, { force: true });
+        if (btcDailyCandlesPath) fs.rmSync(btcDailyCandlesPath, { force: true });
       };
       const finish = (err?: Error, value?: CryptoBacktestResult) => {
         if (settled) return;
@@ -533,7 +560,7 @@ export class CryptoBacktestService {
           finish(new Error("코인 백테스트 워커가 결과를 반환하기 전에 종료되었습니다."));
         }
       });
-      child.send({ request, candlesPath }, (error) => {
+      child.send({ request, candlesPath, btcDailyCandlesPath }, (error) => {
         if (error) {
           child.kill("SIGKILL");
           finish(error);

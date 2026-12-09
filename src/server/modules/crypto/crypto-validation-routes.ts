@@ -7,7 +7,7 @@ import { CryptoValidationService } from "./crypto-validation-service.js";
 
 type AuthPreHandler = (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
 
-/** 코인 단기 기간검증·계보·실험 집계 라우트를 등록하고 주기 펌프를 연결한다. */
+/** 코인 기간검증·계보·실험 집계 라우트를 등록하고 주기 펌프를 연결한다. */
 export function registerCryptoValidationRoutes(
   app: FastifyInstance,
   database: DatabaseHandle,
@@ -19,7 +19,7 @@ export function registerCryptoValidationRoutes(
   const auth = { preHandler: requireAuth };
 
   const pump = () => {
-    void service.pump().catch((err) => app.log.error({ err }, "코인 단기 검증 진행 실패"));
+    void service.pump().catch((err) => app.log.error({ err }, "코인 검증 진행 실패"));
   };
   const timer = setInterval(pump, 1_000);
   timer.unref();

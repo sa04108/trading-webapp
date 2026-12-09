@@ -6,7 +6,7 @@ import type {
   CryptoBacktestRequest,
   CryptoBacktestResult,
   CryptoSignalReason,
-} from "@shared/crypto-short-term";
+} from "@shared/crypto";
 import { cryptoReasonLabel } from "@shared/crypto-strategies";
 import { summarizeCryptoTrades, type CryptoRoundTripTrade } from "@shared/crypto-trades";
 import { TradesTable } from "../backtests/trades-table";

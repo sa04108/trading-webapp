@@ -11,6 +11,7 @@ import { IntradayReproductionInfo } from "./intraday-reproduction-info";
 import { ExperimentSummary } from "../backtests/experiment-summary";
 import { useBacktestHistoryExtras } from "../backtests/experiment-api";
 import { EquityChart } from "../backtests/result-charts";
+import { ResultBenchmarkComparison } from "../backtests/result-benchmark-comparison";
 import { IntradayTradesSection } from "./intraday-trades-section";
 import { summarizeIntradayTrades } from "@shared/intraday-trades";
 import { downsampleLttb } from "@shared/downsample";
@@ -64,7 +65,6 @@ import { isUnavailableApiError, api, postJson } from "@/lib/api-client";
 import {
   intradayDate,
   intradayFirstBacktestDate,
-  intradayRetentionDate,
   type IntradayRequest,
   type IntradayRun,
   type IntradayRunSummary,
@@ -198,7 +198,7 @@ function RangeFields({
   setTo,
   setTimeframe,
   max,
-  min = intradayRetentionDate(),
+  min,
   permittedTimeframes = ["1m", "5m", "15m"],
 }: {
   from: string;
@@ -613,7 +613,6 @@ function IntradayNewEditor({ initialRequest, cloneError }: { initialRequest: Int
         onChange={(symbol) => setRequest((r) => ({ ...r, symbol }))}
       />
       <RangeFields
-        min={intradayFirstBacktestDate()}
         from={request.period.from}
         to={request.period.to}
         timeframe={request.timeframe}
@@ -764,12 +763,9 @@ function IntradayNewEditor({ initialRequest, cloneError }: { initialRequest: Int
             );
             return;
           }
-          if (
-            request.period.from < intradayFirstBacktestDate() ||
-            request.period.to > yesterday()
-          ) {
+          if (request.period.to > yesterday()) {
             setValidation(
-              "백테스트 기간은 보관된 전체 날짜부터 어제까지입니다.",
+              "백테스트 종료일은 KST 기준 어제까지 지정하세요.",
             );
             return;
           }
@@ -906,6 +902,7 @@ function IntradayResult({ id }: { id: string }) {
       <ExperimentSummary jobId={id} mode="intraday" />
       <ResultChart key={id} request={result.request} revision={result.dataRevision} signals={result.signals} fills={result.fills} />
       <EquityChart points={points} formatTimestamp={formatIntradayTime} formatTick={(ts) => formatIntradayTime(ts).slice(result.request.period.from === result.request.period.to ? 11 : 5, result.request.period.from === result.request.period.to ? 16 : 10)} summary={`초기 ${formatKrw(result.request.initialCash)} → 최종 ${formatKrw(result.equity.at(-1)?.equity ?? result.request.initialCash + m.pnl)} (${formatSignedPct(m.returnPct)})${result.equity.length > points.length ? ` · ${result.equity.length.toLocaleString("ko-KR")}포인트를 ${points.length}포인트로 축약 표시` : ""}`} />
+      <ResultBenchmarkComparison key={id} jobId={id} mode="intraday" period={result.request.period} strategy={points} initialCash={result.request.initialCash} />
       <IntradayTradesSection result={result} name={name} />
       <IntradayReproductionInfo result={result} />
       <Card aria-label="시세 및 체결 참고"><CardHeader><CardTitle className="text-base">시세 및 체결 참고</CardTitle></CardHeader><CardContent className="space-y-3 text-sm text-muted-foreground">

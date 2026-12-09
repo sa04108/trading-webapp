@@ -379,7 +379,7 @@ export class JobCenterService {
         const name = CRYPTO_STRATEGIES.find((s) => s.id === data.strategyId)?.name ?? data.strategyId;
         job = {
           ...job,
-          title: `${name} · 코인 단기 백테스트`,
+          title: `${name} · 코인 백테스트`,
           description: `${data.market} (${data.timeframe}) · ${period(startDate, endDate)}`,
           phase: data.status === "COLLECTING" ? "업비트 분봉 수집" : jobPhase(data.status),
           error: data.error,

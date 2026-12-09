@@ -8,7 +8,7 @@ import {
   type CryptoPaperHolding,
   type CryptoSignalReason,
   type CryptoTrade,
-} from "../../../../shared/crypto-short-term.js";
+} from "../../../../shared/crypto.js";
 import {
   createCryptoSignalModel,
   cryptoWarmupBars,
@@ -78,6 +78,8 @@ export function initialCryptoSessionState(
   };
 }
 
+const DAY_MS = 86_400_000;
+
 export interface AdvanceCryptoOptions {
   /** 이 시각(ms) 이하로 끝난 확정 봉만 처리한다. */
   throughMs?: number;
@@ -85,6 +87,8 @@ export interface AdvanceCryptoOptions {
   signalAfterMs?: number;
   /** 자산 곡선 포인트를 수집할지 여부(백테스트 true, 모의매매 증분 false). */
   recordEquityCurve?: boolean;
+  /** BTC 일봉 레짐 게이트(btcRegimeEmaDays > 0) 평가에 사용할 KRW-BTC 확정 일봉 목록. */
+  btcDailyCandles?: readonly CryptoCandle[];
 }
 
 export interface AdvanceCryptoOutput {
@@ -92,6 +96,41 @@ export interface AdvanceCryptoOutput {
   trades: CryptoTrade[];
   equityCurve: { tsMs: number; equity: number }[];
   warnings: string[];
+}
+
+/**
+ * 직전 확정 UTC 일봉까지의 KRW-BTC 종가와 N일 EMA를 비교해 롱 진입 허용 여부를 반환한다.
+ * 현재 봉이 속한 UTC 일자의 미확정 일봉은 절대 참조하지 않아 미래 정보 유출을 차단한다.
+ */
+function buildBtcDailyRegimeEvaluator(
+  btcDailyCandles: readonly CryptoCandle[] | undefined,
+  emaDays: number,
+): (barStartMs: number) => boolean {
+  if (emaDays <= 0) return () => true;
+  if (!btcDailyCandles || btcDailyCandles.length === 0) return () => false;
+
+  const sorted = [...btcDailyCandles].sort((a, b) => a.endMs - b.endMs);
+  const checkpoints: { finalizedAtMs: number; bullish: boolean }[] = [];
+  const k = 2 / (emaDays + 1);
+  let ema = 0;
+  let count = 0;
+  for (const dayBar of sorted) {
+    count++;
+    ema = count === 1 ? dayBar.close : ema + k * (dayBar.close - ema);
+    if (count >= emaDays) {
+      checkpoints.push({ finalizedAtMs: dayBar.endMs, bullish: dayBar.close > ema });
+    }
+  }
+  if (checkpoints.length === 0) return () => false;
+
+  let cursor = -1;
+  return (barStartMs: number): boolean => {
+    const dayStartMs = Math.floor(barStartMs / DAY_MS) * DAY_MS;
+    while (cursor + 1 < checkpoints.length && checkpoints[cursor + 1]!.finalizedAtMs <= dayStartMs) {
+      cursor++;
+    }
+    return cursor >= 0 ? checkpoints[cursor]!.bullish : false;
+  };
 }
 
 /**
@@ -150,6 +189,10 @@ export function advanceCryptoSession(
   const slipRate = request.execution.slippageBps / 10_000;
   const maxParticipationRate = request.execution.maxParticipationPct / 100;
   const params = request.parameters;
+  const isRegimeBullish = buildBtcDailyRegimeEvaluator(
+    options.btcDailyCandles,
+    params.btcRegimeEmaDays,
+  );
 
   for (const bar of candles) {
     const barDay = utcDateOf(bar.startMs);
@@ -294,6 +337,7 @@ export function advanceCryptoSession(
         !state.pending &&
         !state.dailyLossLocked &&
         decision.entry &&
+        isRegimeBullish(bar.startMs) &&
         (state.lastExitAtMs === null || bar.endMs >= state.lastExitAtMs + params.cooldownMinutes * 60_000)
       ) {
         const budget = state.cash * (params.allocationPct / 100);
@@ -329,17 +373,41 @@ export function advanceCryptoSession(
   return { state, trades, equityCurve, warnings };
 }
 
+export interface RunCryptoBacktestOptions {
+  /** BTC 일봉 레짐 게이트(btcRegimeEmaDays > 0) 평가에 사용할 KRW-BTC 확정 일봉 목록. */
+  btcDailyCandles?: readonly CryptoCandle[];
+  /** 비용 전(Gross) · 기본(Net) · 슬리피지 2배 비교 산출 여부. 기본 true. */
+  includeCostSensitivity?: boolean;
+}
+
+function toCostScenario(
+  execution: CryptoBacktestRequest["execution"],
+  result: CryptoBacktestResult,
+) {
+  return {
+    feeBps: execution.feeBps,
+    slippageBps: execution.slippageBps,
+    totalReturn: result.totalReturn,
+    maxDrawdown: result.maxDrawdown,
+    sharpe: result.sharpe ?? null,
+    completedTrades: result.completedTrades,
+    winRate: result.winRate,
+    totalFees: result.totalFees,
+  };
+}
+
 /**
- * 코인 단기 백테스트 실행 진입점.
+ * 코인 백테스트 실행 진입점.
  * 시작일 이전 봉은 워밍업으로만 사용하고, [startDate 00:00Z, endDate+1 00:00Z) 구간의 성과를 산출한다.
  */
-export function runCryptoShortTermBacktest(
+export function runCryptoBacktest(
   rawRequest: CryptoBacktestRequest,
   candles: readonly CryptoCandle[],
+  options: RunCryptoBacktestOptions = {},
 ): CryptoBacktestResult {
   const request = cryptoBacktestRequestSchema.parse(rawRequest);
   const startMs = Date.parse(`${request.startDate}T00:00:00.000Z`);
-  const endExclusiveMs = Date.parse(`${request.endDate}T00:00:00.000Z`) + 86_400_000;
+  const endExclusiveMs = Date.parse(`${request.endDate}T00:00:00.000Z`) + DAY_MS;
 
   const scoped = candles
     .filter((bar) => bar.market === request.market && bar.endMs <= endExclusiveMs)
@@ -354,6 +422,7 @@ export function runCryptoShortTermBacktest(
     throughMs: endExclusiveMs,
     signalAfterMs: startMs,
     recordEquityCurve: true,
+    btcDailyCandles: options.btcDailyCandles,
   });
 
   if (output.equityCurve.length === 0) {
@@ -406,7 +475,7 @@ export function runCryptoShortTermBacktest(
     warnings.push(`추가 경고 ${output.warnings.length - 50}건이 생략되었습니다`);
   }
 
-  return {
+  const baseResult: CryptoBacktestResult = {
     equityCurve: curve,
     trades: output.trades,
     totalReturn: finalEquity / request.initialCash - 1,
@@ -421,5 +490,40 @@ export function runCryptoShortTermBacktest(
     sharpe,
     activeDays,
     evaluatedDays,
+  };
+
+  if (options.includeCostSensitivity === false) {
+    return baseResult;
+  }
+
+  const grossExecution = { ...request.execution, feeBps: 0, slippageBps: 0 };
+  const doubleSlippageBps = Math.min(
+    500,
+    request.execution.slippageBps > 0 ? request.execution.slippageBps * 2 : 10,
+  );
+  const doubleSlippageExecution = { ...request.execution, slippageBps: doubleSlippageBps };
+
+  const grossResult =
+    request.execution.feeBps === 0 && request.execution.slippageBps === 0
+      ? baseResult
+      : runCryptoBacktest({ ...request, execution: grossExecution }, scoped, {
+          btcDailyCandles: options.btcDailyCandles,
+          includeCostSensitivity: false,
+        });
+  const doubleSlippageResult =
+    doubleSlippageBps === request.execution.slippageBps
+      ? baseResult
+      : runCryptoBacktest({ ...request, execution: doubleSlippageExecution }, scoped, {
+          btcDailyCandles: options.btcDailyCandles,
+          includeCostSensitivity: false,
+        });
+
+  return {
+    ...baseResult,
+    costSensitivity: {
+      gross: toCostScenario(grossExecution, grossResult),
+      net: toCostScenario(request.execution, baseResult),
+      doubleSlippage: toCostScenario(doubleSlippageExecution, doubleSlippageResult),
+    },
   };
 }

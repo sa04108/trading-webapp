@@ -8,7 +8,7 @@ import {
   CRYPTO_TIMEFRAME_MS,
   type CryptoBacktestRequest,
   type CryptoCandle,
-} from "../../src/shared/crypto-short-term.js";
+} from "../../src/shared/crypto.js";
 import type {
   BacktestHistoryExtras,
   BacktestLineage,
@@ -76,6 +76,7 @@ const baseRequest: CryptoBacktestRequest = {
     cooldownMinutes: 0,
     maxHoldingMinutes: 0,
     dailyLossLimitPct: 0,
+    btcRegimeEmaDays: 0,
   },
   execution: {
     feeBps: 5,
@@ -84,7 +85,7 @@ const baseRequest: CryptoBacktestRequest = {
   },
 };
 
-describe("코인 단기 홀드아웃·워크포워드 기간검증 통합 흐름", () => {
+describe("코인 홀드아웃·워크포워드 기간검증 통합 흐름", () => {
   it("캐시된 캔들을 재사용해 홀드아웃·워크포워드 최적화, 계보·요약 집계, 삭제 제약을 검증한다", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crypto-validations-"));
     const dbPath = path.join(dir, "app.sqlite");
@@ -141,7 +142,7 @@ describe("코인 단기 홀드아웃·워크포워드 기간검증 통합 흐름
     try {
       backtests.start();
 
-      // 1. 원본 코인 단기 백테스트 실행
+      // 1. 원본 코인 백테스트 실행
       const submitRes = await app.inject({
         method: "POST",
         url: "/crypto/backtests",

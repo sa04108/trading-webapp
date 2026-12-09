@@ -60,7 +60,7 @@ export function BacktestHeader({
           <SelectContent>
             <SelectItem value="daily">일봉</SelectItem>
             <SelectItem value="intraday">분봉</SelectItem>
-            <SelectItem value="crypto">코인 단기</SelectItem>
+            <SelectItem value="crypto">코인</SelectItem>
           </SelectContent>
         </Select>
       </div>

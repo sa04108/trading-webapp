@@ -453,4 +453,54 @@ describe('벤치마크 저장과 결과 비교', () => {
       database.close();
     }
   });
+
+  it('BTC·ETH 벤치마크는 주말도 거래일로 검사하며 업비트 공개 소스로 기간 수집 후 커버된다', async () => {
+    const database = openDatabase(':memory:');
+    try {
+      const fetchCryptoRange = vi.fn(async (id: 'BTC' | 'ETH', from: string, to: string) => {
+        expect(id).toBe('BTC');
+        expect([from, to]).toEqual(['2026-01-02', '2026-01-05']);
+        return [
+          { date: '2026-01-02', close: 100_000_000 },
+          { date: '2026-01-03', close: 102_000_000 }, // 토요일
+          { date: '2026-01-04', close: 105_000_000 }, // 일요일
+          { date: '2026-01-05', close: 110_000_000 },
+        ];
+      });
+      const service = new BenchmarkService({
+        db: database.db,
+        krxSource: {
+          fetchIssueBaseInfo: async () => [],
+          fetchDailyTrades: async () => [],
+          todayMaxEndpointCallCount: () => 0,
+        },
+        fredSource: { fetchBenchmarkRange: async () => [] },
+        cryptoSource: { fetchBenchmarkRange: fetchCryptoRange },
+        clock: { now: () => 789 },
+        logger,
+      });
+
+      // 평일(금·월)만 있고 토·일요일이 비어 있으면 코인 벤치마크는 미커버여야 한다.
+      database.db.insert(benchmarkDailyValues).values([
+        { benchmarkId: 'BTC', date: '2026-01-02', close: 100_000_000, syncedAtMs: 1 },
+        { benchmarkId: 'BTC', date: '2026-01-05', close: 110_000_000, syncedAtMs: 1 },
+      ]).run();
+      expect(service.status('BTC', '2026-01-02', '2026-01-05').covered).toBe(false);
+
+      service.startBackfill('BTC', '2026-01-02', '2026-01-05');
+      await vi.waitFor(() => expect(service.backfillStatus().state).toBe('IDLE'));
+      expect(fetchCryptoRange).toHaveBeenCalledOnce();
+      expect(service.status('BTC', '2026-01-02', '2026-01-05')).toEqual({
+        covered: true,
+        points: [
+          { date: '2026-01-02', close: 100_000_000 },
+          { date: '2026-01-03', close: 102_000_000 },
+          { date: '2026-01-04', close: 105_000_000 },
+          { date: '2026-01-05', close: 110_000_000 },
+        ],
+      });
+    } finally {
+      database.close();
+    }
+  });
 });

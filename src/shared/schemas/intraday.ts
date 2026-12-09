@@ -189,7 +189,7 @@ export interface IntradayCollection {
 }
 export interface IntradayDataOverview {
   configured: boolean;
-  retentionDays: number;
+  retentionDays: number | null;
   quoteScope: "TOSS_UNSPECIFIED";
   symbols: IntradaySymbolData[];
   collections: IntradayCollection[];

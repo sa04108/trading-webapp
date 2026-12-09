@@ -10,16 +10,28 @@ import { BENCHMARK_IDS, BENCHMARK_NAMES, type BenchmarkComparisons, type Benchma
 import { BenchmarkComparisonChart } from "./result-charts";
 import type { SeriesPoint } from "./types";
 
-export function ResultBenchmarkComparison({ jobId, period, strategy, initialCash }: {
+export function ResultBenchmarkComparison({ jobId, mode = "daily", period, strategy, initialCash }: {
   jobId: string;
+  mode?: "daily" | "intraday" | "crypto";
   period: { from: string; to: string };
   strategy: SeriesPoint[];
   initialCash: number;
 }) {
   const client = useQueryClient();
   const [pendingSelection, setPendingSelection] = useState<BenchmarkId[] | null>(null);
-  const key = ["backtests", jobId, "benchmarks"] as const;
-  const path = `/backtests/${encodeURIComponent(jobId)}/benchmarks`;
+  const encodedId = encodeURIComponent(jobId);
+  const key =
+    mode === "intraday"
+      ? (["intraday-run", jobId, "benchmarks"] as const)
+      : mode === "crypto"
+        ? (["crypto", "backtest", jobId, "benchmarks"] as const)
+        : (["backtests", jobId, "benchmarks"] as const);
+  const path =
+    mode === "intraday"
+      ? `/intraday/runs/${encodedId}/benchmarks`
+      : mode === "crypto"
+        ? `/crypto/backtests/${encodedId}/benchmarks`
+        : `/backtests/${encodedId}/benchmarks`;
   const query = useQuery({
     queryKey: key,
     queryFn: () => api<BenchmarkComparisons>(path),

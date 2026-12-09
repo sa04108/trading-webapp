@@ -9,7 +9,7 @@ import {
 import {
   cryptoBacktestRequestSchema,
   type CryptoBacktestRequest,
-} from "../crypto-short-term.js";
+} from "../crypto.js";
 import type { IntradayRequest } from "./intraday.js";
 
 export const MAX_VALIDATION_RUNS = 300;
@@ -50,7 +50,7 @@ export const periodValidationConfigSchema = z.discriminatedUnion("mode", [
     mode: z.literal("WALK_FORWARD"),
     trainMonths: z.number().int().min(1).max(120).optional(),
     testMonths: z.number().int().min(1).max(60).optional(),
-    /** 코인 단기 등 180일 이내 단기 검증을 위한 일 단위 학습·평가 기간. */
+    /** 코인 등 180일 이내 검증을 위한 일 단위 학습·평가 기간. */
     trainDays: z.number().int().min(2).max(180).optional(),
     testDays: z.number().int().min(2).max(90).optional(),
     embargoDays: z.number().int().min(0).max(30).optional(),
@@ -155,7 +155,7 @@ export function buildPeriodValidationPlan(
     if (optimization.objective !== "sharpe")
       throw new Error(
         crypto
-          ? "코인 단기 기간검증은 Sharpe를 기준으로 최적화합니다."
+          ? "코인 기간검증은 Sharpe를 기준으로 최적화합니다."
           : "분봉 기간검증은 Sharpe를 기준으로 최적화합니다.",
       );
     for (const axis of optimization.axes) {

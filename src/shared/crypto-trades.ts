@@ -3,7 +3,7 @@ import type {
   CryptoBacktestResult,
   CryptoSignalReason,
   CryptoTrade,
-} from "./crypto-short-term.js";
+} from "./crypto.js";
 
 /** 백테스트 거래 표(TradesTable)에서 사용하는 코인 청산 거래 요약 행. */
 export interface CryptoRoundTripTrade {

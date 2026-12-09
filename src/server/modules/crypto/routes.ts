@@ -2,20 +2,22 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
   cryptoBacktestRequestSchema,
+  cryptoBlockEvaluationRequestSchema,
   cryptoPaperActiveSchema,
   cryptoPaperCreateSchema,
   cryptoPaperTitleSchema,
   cryptoPaperVersionSchema,
-} from "../../../shared/crypto-short-term.js";
+} from "../../../shared/crypto.js";
 import { CRYPTO_STRATEGIES } from "../../../shared/crypto-strategies.js";
 import { historyQuerySchema } from "../../../shared/schemas/backtest-history.js";
 import type { CryptoBacktestService } from "./crypto-backtest-service.js";
+import type { CryptoBlockEvaluationService } from "./crypto-block-evaluation-service.js";
 import type { CryptoPaperService } from "./crypto-paper-service.js";
 import { listUpbitKrwMarkets } from "./upbit-client.js";
 
 const cryptoHistoryQuerySchema = historyQuerySchema
   .extend({ limit: z.coerce.number().int().min(1).max(100).default(30) })
-  .refine((q) => q.sort !== "cagrPct", "코인 단기 백테스트의 CAGR은 정의되지 않았습니다.");
+  .refine((q) => q.sort !== "cagrPct", "코인 백테스트의 CAGR은 정의되지 않았습니다.");
 
 const cryptoBatchDeleteSchema = z
   .object({
@@ -30,6 +32,7 @@ export function registerCryptoRoutes(
   backtests: CryptoBacktestService,
   paper: CryptoPaperService,
   requireAuth: AuthPreHandler,
+  blockEvaluations?: CryptoBlockEvaluationService,
 ): void {
   const auth = { preHandler: requireAuth };
 
@@ -111,7 +114,7 @@ export function registerCryptoRoutes(
     return reply.code(204).send();
   });
 
-  // 다중 계좌 코인 단기 모의투자 엔드포인트
+  // 다중 계좌 코인 모의투자 엔드포인트
   app.get("/crypto/paper/accounts", auth, async (request) => ({
     accounts: paper.list(request.authUser!.id),
   }));
@@ -191,4 +194,42 @@ export function registerCryptoRoutes(
     paper.remove(request.authUser!.id, request.params.id, request.authUser!.username);
     return reply.code(204).send();
   });
+
+  if (blockEvaluations) {
+    app.get("/crypto/block-evaluations", auth, async (request) => ({
+      evaluations: blockEvaluations.list(request.authUser!.id),
+    }));
+
+    app.post("/crypto/block-evaluations", auth, async (request, reply) => {
+      const parsed = cryptoBlockEvaluationRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply
+          .code(400)
+          .send({ error: parsed.error.issues[0]?.message ?? "다중 블록 평가 요청이 올바르지 않습니다." });
+      }
+      const created = blockEvaluations.submit(request.authUser!.id, parsed.data);
+      return reply.code(202).send(created);
+    });
+
+    app.get<{ Params: { id: string } }>("/crypto/block-evaluations/:id", auth, async (request, reply) => {
+      const evaluation = blockEvaluations.get(request.authUser!.id, request.params.id);
+      if (!evaluation) return reply.code(404).send({ error: "코인 다중 블록 평가를 찾을 수 없습니다." });
+      return evaluation;
+    });
+
+    app.post<{ Params: { id: string } }>(
+      "/crypto/block-evaluations/:id/cancel",
+      auth,
+      async (request) => blockEvaluations.cancel(request.authUser!.id, request.params.id),
+    );
+
+    app.delete<{ Params: { id: string } }>(
+      "/crypto/block-evaluations/:id",
+      auth,
+      async (request, reply) => {
+        blockEvaluations.delete(request.authUser!.id, request.params.id);
+        return reply.code(204).send();
+      },
+    );
+  }
 }

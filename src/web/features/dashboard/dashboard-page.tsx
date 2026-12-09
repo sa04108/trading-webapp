@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, Plus } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { Link } from "react-router";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -49,12 +48,6 @@ export function DashboardPage() {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-semibold">대시보드</h2>
-        <Button asChild className="h-11">
-          <Link to="/backtests/new">
-            <Plus data-icon="inline-start" />
-            빠른 백테스트
-          </Link>
-        </Button>
       </div>
 
       <TradingDashboardCard />

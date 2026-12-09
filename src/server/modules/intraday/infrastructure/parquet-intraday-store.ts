@@ -5,7 +5,6 @@ import { parquetReadObjects } from "hyparquet";
 import { parquetWriteBuffer } from "hyparquet-writer";
 import { BoundedIntradayCache } from "../application/intraday-cache.js";
 import {
-  INTRADAY_RETENTION_DAYS,
   intradayBarSchema,
   intradaySymbolSchema,
   type IntradayBar,
@@ -280,18 +279,15 @@ export class ParquetIntradayStore {
       intradaySymbolSchema.parse(symbol);
       if (!Number.isSafeInteger(nowMs))
         throw new Error("보관 기준 시각이 올바르지 않습니다");
-      const cutoff = nowMs - INTRADAY_RETENTION_DAYS * 86_400_000;
       const m = await this.manifest(symbol);
       if (!m) await this.checkSymbolCapacity(symbol);
       const existing = m ? await this.load(symbol, m) : [];
       const bars = new Map(
-        existing
-          .filter((bar) => bar.endMs >= cutoff)
-          .map((bar) => [bar.endMs, bar]),
+        existing.map((bar) => [bar.endMs, bar]),
       );
       for (const raw of incoming) {
         const bar = intradayBarSchema.parse(raw);
-        if (bar.endMs >= cutoff && bar.endMs <= nowMs) bars.set(bar.endMs, bar);
+        if (bar.endMs <= nowMs) bars.set(bar.endMs, bar);
       }
       return this.summary(
         await this.publish(
@@ -307,9 +303,8 @@ export class ParquetIntradayStore {
     return this.gate(async () => {
       intradaySymbolSchema.parse(symbol);
       if (!Number.isSafeInteger(nowMs)) throw new Error("보관 기준 시각이 올바르지 않습니다");
-      const cutoff = nowMs - INTRADAY_RETENTION_DAYS * 86_400_000;
       const candidates = incoming.map(bar => intradayBarSchema.parse(bar))
-        .filter(bar => bar.endMs >= cutoff && bar.endMs <= nowMs - 60_000);
+        .filter(bar => bar.endMs <= nowMs - 60_000);
       const old = await this.manifest(symbol);
       if (!old && candidates.length) await this.checkSymbolCapacity(symbol);
       const files = new Map((old?.files ?? []).map(entry => [entry.month, entry]));
@@ -326,14 +321,6 @@ export class ParquetIntradayStore {
       };
       let count = old?.bars ?? 0;
       const changed = new Set<string>();
-      if (old?.firstEndMs !== null && old?.firstEndMs !== undefined && old.firstEndMs < cutoff) {
-        for (const entry of old.files) {
-          if (entry.month > monthOf(cutoff)) break;
-          const rows = await loadMonth(entry.month);
-          const kept = rows.filter(bar => bar.endMs >= cutoff);
-          if (kept.length !== rows.length) { count -= rows.length - kept.length; monthRows.set(entry.month, kept); changed.add(entry.month); }
-        }
-      }
       for (const bar of candidates) {
         const month = monthOf(bar.endMs);
         const rows = await loadMonth(month);
@@ -371,19 +358,10 @@ export class ParquetIntradayStore {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
         throw error;
       }
-      const cutoff = nowMs - INTRADAY_RETENTION_DAYS * 86_400_000;
+      // 과거 분봉 원본은 보관 일수로 삭제하지 않고 미참조 Parquet·임시 파일만 정리한다.
       for (const symbol of entries.filter((entry) => /^\d{6}$/.test(entry))) {
-        const old = await this.manifest(symbol);
-        if (!old) continue;
-        let current = old;
-        if (old.firstEndMs !== null && old.firstEndMs < cutoff) {
-          const bars = await this.load(symbol, old);
-          current = await this.publish(
-            symbol,
-            bars.filter((bar) => bar.endMs >= cutoff),
-            nowMs,
-          );
-        }
+        const current = await this.manifest(symbol);
+        if (!current) continue;
         const keep = new Set(current.files.map((entry) => entry.file));
         for (const file of await fs.readdir(this.dir(symbol)))
           if (

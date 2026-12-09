@@ -13,7 +13,7 @@ import {
   type CryptoStrategyId,
   type CryptoTimeframe,
   type CryptoTrade,
-} from "../../../shared/crypto-short-term.js";
+} from "../../../shared/crypto.js";
 import { getCryptoStrategy } from "../../../shared/crypto-strategies.js";
 import {
   initialCryptoSessionState,
@@ -98,7 +98,7 @@ function accountStatus(row: Pick<AccountRow, "active" | "error">): CryptoPaperSt
 }
 
 /**
- * 코인 단기 모의투자 다중 계좌 프리셋 서비스.
+ * 코인 모의투자 다중 계좌 프리셋 서비스.
  * 백테스트와 동일한 확정 캔들 세션 엔진(advanceCryptoSession)을 공유하며,
  * 같은 (market, timeframe)을 구독하는 여러 계좌가 캔들 수집을 1회로 공유한다.
  */
@@ -257,7 +257,7 @@ export class CryptoPaperService {
     return row ? this.toDetail(row) : null;
   }
 
-  /** 완료된 코인 단기 백테스트 설정으로 새 독립 모의계좌(OFF)를 생성한다. */
+  /** 완료된 코인 백테스트 설정으로 새 독립 모의계좌(OFF)를 생성한다. */
   createFromRun(
     ownerId: string,
     input: { sourceRunId: string; title?: string; initialCash?: number },
@@ -526,11 +526,12 @@ export class CryptoPaperService {
 
       // 그룹 내 모든 계좌가 요구하는 가장 이른 시작 시각을 계산한다.
       let earliestFromMs = Number.POSITIVE_INFINITY;
+      let maxBtcRegimeDays = 0;
       let anyNeedsFetch = false;
       for (const row of group.rows) {
         if (row.last_bar_ms !== null && row.last_bar_ms >= latestFinalEndMs) continue;
         anyNeedsFetch = true;
-        const request = JSON.parse(row.request_json) as CryptoBacktestRequest;
+        const request = cryptoBacktestRequestSchema.parse(JSON.parse(row.request_json));
         const strategy = this.findVersion(row.strategy_version);
         const warmup = strategy ? strategy.warmupBars(request) : 120;
         const neededFrom =
@@ -538,12 +539,14 @@ export class CryptoPaperService {
             ? row.last_bar_ms
             : (row.active_from_ms ?? now) - warmup * unitMs;
         earliestFromMs = Math.min(earliestFromMs, neededFrom);
+        maxBtcRegimeDays = Math.max(maxBtcRegimeDays, request.parameters.btcRegimeEmaDays);
       }
       if (!anyNeedsFetch || !Number.isFinite(earliestFromMs) || latestFinalEndMs < earliestFromMs + unitMs) {
         continue;
       }
 
       let sharedCandles: CryptoCandle[];
+      let btcDailyCandles: CryptoCandle[] | undefined;
       try {
         const loaded = await this.candleStore.ensureRange(
           group.market,
@@ -553,6 +556,16 @@ export class CryptoPaperService {
           this.abort.signal,
         );
         sharedCandles = loaded.candles;
+        if (maxBtcRegimeDays > 0) {
+          const dayMs = 86_400_000;
+          const daily = await this.candleStore.ensureDailyRange(
+            "KRW-BTC",
+            earliestFromMs - (maxBtcRegimeDays + 10) * dayMs,
+            latestFinalEndMs,
+            this.abort.signal,
+          );
+          btcDailyCandles = daily.candles;
+        }
       } catch (error) {
         if (this.abort.signal.aborted) return;
         const message = (error instanceof Error ? error.message : String(error)).slice(0, 1000);
@@ -568,7 +581,7 @@ export class CryptoPaperService {
 
       for (const row of group.rows) {
         if (this.abort.signal.aborted) return;
-        this.processAccount(row, sharedCandles, latestFinalEndMs);
+        this.processAccount(row, sharedCandles, latestFinalEndMs, btcDailyCandles);
       }
     }
 
@@ -582,6 +595,7 @@ export class CryptoPaperService {
     row: AccountRow,
     sharedCandles: readonly CryptoCandle[],
     throughMs: number,
+    btcDailyCandles?: readonly CryptoCandle[],
   ): void {
     try {
       const request = cryptoBacktestRequestSchema.parse(JSON.parse(row.request_json));
@@ -604,6 +618,7 @@ export class CryptoPaperService {
         throughMs,
         signalAfterMs: row.active_from_ms ?? this.now(),
         recordEquityCurve: false,
+        btcDailyCandles: request.parameters.btcRegimeEmaDays > 0 ? btcDailyCandles : undefined,
       });
 
       const observed = this.now();

@@ -4,7 +4,7 @@ import {
   type CryptoCandle,
   type CryptoTimeframe,
   type UpbitKrwMarket,
-} from "../../../shared/crypto-short-term.js";
+} from "../../../shared/crypto.js";
 
 const BASE_URL = "https://api.upbit.com/v1";
 const REQUEST_INTERVAL_MS = 130;
@@ -220,6 +220,109 @@ export async function fetchUpbitMinuteCandles(
         low > Math.min(open, close)
       ) {
         throw new Error("업비트 분봉 가격이 올바르지 않습니다");
+      }
+      if (startMs >= fromMs && endMs <= effectiveToMs) {
+        bars.set(startMs, {
+          market,
+          startMs,
+          endMs,
+          open,
+          high,
+          low,
+          close,
+          volume,
+          turnover,
+        });
+      }
+    }
+    cursor = previousStart;
+    if (data.length < 200) break;
+  }
+
+  return [...bars.values()].sort((a, b) => a.startMs - b.startMs);
+}
+
+const DAY_MS = 86_400_000;
+
+/**
+ * 업비트 일봉 API(/v1/candles/days)로 [fromMs, toMs] 구간의 확정 UTC 일봉을 조회한다.
+ * 진행 중인 당일 일봉은 제외한다.
+ */
+export async function fetchUpbitDailyCandles(
+  market: string,
+  fromMs: number,
+  toMs: number,
+  options: { signal?: AbortSignal; nowMs?: number } = {},
+): Promise<CryptoCandle[]> {
+  if (!MARKET_REGEX.test(market)) throw new Error("원화 마켓 코드가 올바르지 않습니다");
+  if (!Number.isSafeInteger(fromMs) || !Number.isSafeInteger(toMs) || fromMs > toMs) {
+    throw new Error("업비트 일봉 조회 범위가 올바르지 않습니다");
+  }
+  const nowMs = options.nowMs ?? Date.now();
+  const latestFinalEndMs = Math.floor((nowMs - UPBIT_CANDLE_FINALITY_DELAY_MS) / DAY_MS) * DAY_MS;
+  const effectiveToMs = Math.min(toMs, latestFinalEndMs);
+  if (effectiveToMs < fromMs + DAY_MS) return [];
+
+  const bars = new Map<number, CryptoCandle>();
+  let cursor = effectiveToMs;
+  const maxPages = Math.ceil((effectiveToMs - fromMs) / (DAY_MS * 200)) + 10;
+
+  for (let page = 0; page < maxPages && cursor > fromMs; page++) {
+    abortError(options.signal);
+    const query = new URLSearchParams({
+      market,
+      to: formatUpbitUtcParam(cursor),
+      count: "200",
+    });
+    const data = await getJson(`/candles/days?${query}`, options.signal);
+    if (!Array.isArray(data) || data.length > 200) {
+      throw new Error("업비트 일봉 응답이 올바르지 않습니다");
+    }
+    if (data.length === 0) break;
+
+    let previousStart = cursor;
+    for (const row of data) {
+      if (!isRecord(row) || row.market !== market || typeof row.candle_date_time_utc !== "string") {
+        throw new Error("업비트 일봉 응답이 올바르지 않습니다");
+      }
+      const stamp = row.candle_date_time_utc;
+      if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(stamp)) {
+        throw new Error("업비트 일봉 시각 형식이 올바르지 않습니다");
+      }
+      const rawStartMs = Date.parse(`${stamp}Z`);
+      const startMs = Math.floor(rawStartMs / DAY_MS) * DAY_MS;
+      if (!Number.isSafeInteger(startMs) || startMs >= previousStart) {
+        throw new Error("업비트 일봉 순서가 올바르지 않습니다");
+      }
+      previousStart = startMs;
+      const endMs = startMs + DAY_MS;
+      const values = [
+        row.opening_price,
+        row.high_price,
+        row.low_price,
+        row.trade_price,
+        row.candle_acc_trade_volume,
+        row.candle_acc_trade_price,
+      ];
+      if (values.some((v) => typeof v !== "number" || !Number.isFinite(v) || v < 0)) {
+        throw new Error("업비트 일봉 OHLCV 값이 올바르지 않습니다");
+      }
+      const [open, high, low, close, volume, turnover] = values as [
+        number,
+        number,
+        number,
+        number,
+        number,
+        number,
+      ];
+      if (
+        open <= 0 ||
+        low <= 0 ||
+        close <= 0 ||
+        high < Math.max(open, low, close) ||
+        low > Math.min(open, close)
+      ) {
+        throw new Error("업비트 일봉 가격이 올바르지 않습니다");
       }
       if (startMs >= fromMs && endMs <= effectiveToMs) {
         bars.set(startMs, {

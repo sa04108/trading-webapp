@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
-import type { CryptoPaperAccountSummary } from "@shared/crypto-short-term";
+import type { CryptoPaperAccountSummary } from "@shared/crypto";
 import { api } from "@/lib/api-client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useTradingPresets } from "./api";
@@ -30,7 +30,7 @@ export function TradingDashboardCard() {
     <div className="flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted-foreground" aria-label="모의투자 상태 표시">{(["ACTIVE", "INACTIVE", "ERROR"] as const).map((status) => <span className="flex items-center gap-1.5" key={status}><StatusMarker status={status} />{labels[status]}</span>)}</div>
     <div className="flex flex-wrap gap-4">
       <Link className="underline underline-offset-4" to="/trading">주식 매매 관리</Link>
-      <Link className="underline underline-offset-4" to="/trading/crypto">코인 단기 매매 관리</Link>
+      <Link className="underline underline-offset-4" to="/trading/crypto">코인 매매 관리</Link>
     </div>
   </CardContent></Card>;
 }
