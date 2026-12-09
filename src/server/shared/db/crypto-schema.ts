@@ -94,3 +94,51 @@ export const cryptoPaperEvents = sqliteTable(
   },
   (t) => [index("crypto_paper_events_account_idx").on(t.accountId, t.createdAtMs, t.id)],
 );
+
+/** 코인 단기 백테스트 홀드아웃·워크포워드 기간검증 실험. */
+export const cryptoValidations = sqliteTable(
+  "crypto_validations",
+  {
+    id: text("id").primaryKey(),
+    ownerId: text("owner_id").notNull(),
+    sourceJobId: text("source_job_id")
+      .notNull()
+      .references(() => cryptoRuns.id, { onDelete: "restrict" }),
+    requestJson: text("request_json").notNull(),
+    configJson: text("config_json").notNull(),
+    planJson: text("plan_json").notNull(),
+    executionVersion: text("execution_version").notNull(),
+    validationVersion: text("validation_version").notNull(),
+    strategyVersion: text("strategy_version").notNull(),
+    datasetHash: text("dataset_hash").notNull(),
+    status: text("status").notNull(),
+    error: text("error"),
+    createdAtMs: integer("created_at_ms").notNull(),
+    completedAtMs: integer("completed_at_ms"),
+  },
+  (t) => [
+    index("crypto_validation_source").on(t.ownerId, t.sourceJobId),
+    index("idx_crypto_validations_center").on(t.ownerId, t.status, t.completedAtMs, t.createdAtMs, t.id),
+  ],
+);
+
+/** 코인 단기 기간검증의 회차별 IS/OOS/기준전략 하위 실행. */
+export const cryptoValidationTrials = sqliteTable(
+  "crypto_validation_trials",
+  {
+    id: text("id").primaryKey(),
+    validationId: text("validation_id")
+      .notNull()
+      .references(() => cryptoValidations.id, { onDelete: "cascade" }),
+    fold: integer("fold").notNull(),
+    role: text("role").notNull(),
+    candidate: integer("candidate"),
+    requestJson: text("request_json"),
+    metricsJson: text("metrics_json"),
+    runId: text("run_id")
+      .unique()
+      .references(() => cryptoRuns.id, { onDelete: "restrict" }),
+    skipReason: text("skip_reason"),
+  },
+  (t) => [index("crypto_trial_parent").on(t.validationId, t.fold)],
+);

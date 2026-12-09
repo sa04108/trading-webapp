@@ -28,6 +28,7 @@ import { registerSymbolLibraryRoutes } from "../modules/market-data/presentation
 import { registerStrategyRoutes } from "../modules/strategy/presentation/strategy-routes.js";
 import { registerTradingRoutes } from "../modules/trading/presentation/trading-routes.js";
 import { registerCryptoRoutes } from "../modules/crypto/routes.js";
+import { registerCryptoValidationRoutes } from "../modules/crypto/crypto-validation-routes.js";
 import { registerIntradayValidationRoutes } from "../modules/intraday/presentation/intraday-validation-routes.js";
 import { registerIntradayRoutes } from "../modules/intraday/presentation/intraday-routes.js";
 import { registerBacktestRoutes } from "../modules/backtest/presentation/backtest-routes.js";
@@ -80,10 +81,12 @@ export async function buildServer(
   const apiReference = installApiReference(app);
 
   let stopIntradayValidations: (() => Promise<void>) | undefined;
+  let stopCryptoValidations: (() => Promise<void>) | undefined;
   let stopConfigurationSearches: (() => Promise<void>) | undefined;
   app.addHook("preClose", async () => {
     await stopConfigurationSearches?.();
     await stopIntradayValidations?.();
+    await stopCryptoValidations?.();
     await container.cryptoPaperService.close();
     await container.cryptoBacktestService.close();
     await container.intradayService.close();
@@ -151,6 +154,36 @@ export async function buildServer(
       registerStrategyRoutes(api, container.strategyRegistry, requireAuth);
       registerTradingRoutes(api, container.tradingService, requireAuth);
       registerCryptoRoutes(api, container.cryptoBacktestService, container.cryptoPaperService, requireAuth);
+      const cryptoValidations = registerCryptoValidationRoutes(
+        api,
+        container.database,
+        container.cryptoBacktestService,
+        requireAuth,
+        (experiment) => {
+          try {
+            const evaluated = experiment.trials.filter((t) => t.role === "OOS" && t.status === "COMPLETED").length;
+            const notEvaluated = experiment.trials.filter((t) => t.role === "OOS" && t.skipReason !== null).length;
+            const optimized = !!getValidationOptimization(experiment.config);
+            container.notificationService.create({
+              type: "backtest",
+              severity: experiment.status === "FAILED" ? "error" : "info",
+              title:
+                experiment.status === "COMPLETED"
+                  ? "코인 기간 검증이 완료되었습니다"
+                  : experiment.status === "FAILED"
+                    ? "코인 기간 검증이 실패했습니다"
+                    : "코인 기간 검증이 취소되었습니다",
+              body:
+                experiment.error ??
+                `${optimized ? "선택 전략" : "원본 설정"} OOS ${evaluated}/${experiment.plan.folds.length}회 평가${optimized ? ` · 후보 없음으로 ${notEvaluated}회 미평가` : ""}`,
+              link: `/backtests/crypto/validations/${encodeURIComponent(experiment.id)}`,
+            });
+          } catch (error) {
+            api.log.warn({ err: error }, "코인 기간 검증 종료 알림 생성 실패");
+          }
+        },
+      );
+      stopCryptoValidations = () => cryptoValidations.stop();
       registerIntradayRoutes(api, container.intradayService, requireAuth);
       const intradayValidations = registerIntradayValidationRoutes(api, container.database, container.intradayService, requireAuth);
       stopIntradayValidations = () => intradayValidations.stop();
@@ -257,7 +290,7 @@ export async function buildServer(
         container.notificationService,
         requireAuth,
       );
-      registerJobCenterRoutes(api, container, validations, requireAuth, refreshJobs, intradayValidations, configurationSearches);
+      registerJobCenterRoutes(api, container, validations, requireAuth, refreshJobs, intradayValidations, configurationSearches, cryptoValidations);
       registerSymbolMasterRoutes(
         api,
         {

@@ -30,10 +30,11 @@ function SortableHead({ sortKey, sort, onSort, align, secondary }: {
   </TableHead>;
 }
 
-export function TradesTable({ trades, openRows, sort, onSort, nameOf, reasonLabel, formatTimestamp = formatDateTime, formatLastTimestamp = formatDate, periodEndMs }: {
+export function TradesTable({ trades, openRows, sort, onSort, nameOf, reasonLabel, formatTimestamp = formatDateTime, formatLastTimestamp = formatDate, formatQuantity = String, formatPrice = formatKrw, periodEndMs }: {
   trades: readonly TradeRow[]; openRows: readonly OpenRow[]; sort: TradeSort; onSort: (key: TradeSortKey) => void;
   nameOf: (symbol: string) => string | null; reasonLabel: (reason: string | null) => string;
-  formatTimestamp?: (ts: number) => string; formatLastTimestamp?: (ts: number) => string; periodEndMs?: number;
+  formatTimestamp?: (ts: number) => string; formatLastTimestamp?: (ts: number) => string;
+  formatQuantity?: (quantity: number) => string; formatPrice?: (price: number) => string; periodEndMs?: number;
 }) {
   return <div className="overflow-x-auto"><Table><TableHeader><TableRow>
     <TableHead>종목</TableHead>
@@ -50,9 +51,9 @@ export function TradesTable({ trades, openRows, sort, onSort, nameOf, reasonLabe
       const stale = periodEndMs === undefined ? 0 : staleDays(row.lastPriceTsMs, periodEndMs);
       return <TableRow key={`open-${row.symbol}`} className="bg-muted/40">
         <TableCell className="font-medium"><SymbolLabel symbol={row.symbol} name={nameOf(row.symbol)} /></TableCell>
-        <TableCell className="text-right tabular-nums">{row.quantity}</TableCell>
-        <TableCell className="whitespace-nowrap text-xs">{formatTimestamp(row.entryTsMs)}<br /><span className="text-muted-foreground">{formatKrw(row.entryPrice)}</span></TableCell>
-        <TableCell className="whitespace-nowrap text-xs"><Badge variant="outline">미청산</Badge><br /><span className="text-muted-foreground">{formatKrw(row.lastPrice)}</span></TableCell>
+        <TableCell className="text-right tabular-nums">{formatQuantity(row.quantity)}</TableCell>
+        <TableCell className="whitespace-nowrap text-xs">{formatTimestamp(row.entryTsMs)}<br /><span className="text-muted-foreground">{formatPrice(row.entryPrice)}</span></TableCell>
+        <TableCell className="whitespace-nowrap text-xs"><Badge variant="outline">미청산</Badge><br /><span className="text-muted-foreground">{formatPrice(row.lastPrice)}</span></TableCell>
         <TableCell className={cn("text-right tabular-nums", pnlClass(row.unrealizedPnl))}>{formatSignedKrw(row.unrealizedPnl)}</TableCell>
         <TableCell className="text-right tabular-nums">{row.entryCosts === undefined ? "-" : formatKrw(row.entryCosts)}</TableCell>
         <TableCell className={cn("text-right tabular-nums", pnlClass(row.returnPct))}>{formatSignedPct(row.returnPct)}</TableCell>
@@ -63,9 +64,9 @@ export function TradesTable({ trades, openRows, sort, onSort, nameOf, reasonLabe
     })}
     {trades.map((trade) => <TableRow key={trade.id}>
       <TableCell className="font-medium"><SymbolLabel symbol={trade.symbol} name={nameOf(trade.symbol)} /></TableCell>
-      <TableCell className="text-right tabular-nums">{trade.quantity}</TableCell>
-      <TableCell className="whitespace-nowrap text-xs">{formatTimestamp(trade.entryTsMs)}<br /><span className="text-muted-foreground">{formatKrw(trade.entryPrice)}</span></TableCell>
-      <TableCell className="whitespace-nowrap text-xs">{formatTimestamp(trade.exitTsMs)}<br /><span className="text-muted-foreground">{formatKrw(trade.exitPrice)}</span></TableCell>
+      <TableCell className="text-right tabular-nums">{formatQuantity(trade.quantity)}</TableCell>
+      <TableCell className="whitespace-nowrap text-xs">{formatTimestamp(trade.entryTsMs)}<br /><span className="text-muted-foreground">{formatPrice(trade.entryPrice)}</span></TableCell>
+      <TableCell className="whitespace-nowrap text-xs">{formatTimestamp(trade.exitTsMs)}<br /><span className="text-muted-foreground">{formatPrice(trade.exitPrice)}</span></TableCell>
       <TableCell className={cn("text-right tabular-nums", pnlClass(trade.netPnl))}>{formatSignedKrw(trade.netPnl)}</TableCell>
       <TableCell className="text-right tabular-nums">{formatKrw(trade.costs)}</TableCell>
       <TableCell className={cn("text-right tabular-nums", pnlClass(trade.returnPct))}>{formatSignedPct(trade.returnPct)}</TableCell>

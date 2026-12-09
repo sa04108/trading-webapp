@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { IntradayValidationService } from "../../intraday/application/intraday-validation-service.js";
+import type { CryptoValidationService } from "../../crypto/crypto-validation-service.js";
 import type { Container } from "../../../bootstrap/container.js";
 import type { PeriodValidationService } from "../../backtest/application/period-validation-service.js";
 import type { BacktestRefreshService } from "../../backtest/application/backtest-refresh-service.js";
@@ -34,6 +35,7 @@ export function registerJobCenterRoutes(
   refreshJobs: BacktestRefreshService,
   intradayValidations?: IntradayValidationService,
   searches?: ConfigurationSearchService,
+  cryptoValidations?: CryptoValidationService,
 ): void {
   const history = new BackgroundJobHistory(container.database, container.clock, container.logger,
     [container.symbolMasterBackfill, container.benchmarkService], (job) => {
@@ -48,7 +50,7 @@ export function registerJobCenterRoutes(
       }
     });
   app.addHook("onClose", async () => { await history.close(); });
-  const service = new JobCenterService(container, validations, refreshJobs, intradayValidations, searches);
+  const service = new JobCenterService(container, validations, refreshJobs, intradayValidations, searches, cryptoValidations);
   const handle = (request: FastifyRequest, reply: FastifyReply, action: () => unknown): unknown => {
     // 사용자별 이력과 작업 소유권이 섞인 응답은 공유 캐시에 저장하지 않는다.
     reply.header("cache-control", "no-store");

@@ -37,7 +37,8 @@ export function ResultBreadcrumbs({ items }: { items: BacktestBreadcrumbEntry[] 
 
 export function BacktestBreadcrumbs({ jobId, trail = [], mode = "daily" }: { jobId: string; trail?: BacktestBreadcrumbEntry[]; mode?: ExperimentMode }) {
   const query = useBacktestLineage(jobId, mode);
-  const items = query.data?.items ?? [{ label: "백테스트", href: "/backtests" },
+  const rootHref = mode === "crypto" ? "/backtests/crypto" : mode === "intraday" ? "/backtests/intraday" : "/backtests";
+  const items = query.data?.items ?? [{ label: "백테스트", href: rootHref },
     { label: query.isError ? "경로 확인 불가" : "경로 불러오는 중", href: experimentPaths(mode).result(jobId) }];
   return <div className="space-y-1">
     <ResultBreadcrumbs items={[...items, ...trail]} />

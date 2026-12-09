@@ -360,6 +360,32 @@ export function runCryptoShortTermBacktest(
     throw new Error("백테스트 결과를 계산할 캔들이 부족합니다");
   }
 
+  // 다운샘플링 전 전체 자산 곡선에서 UTC 일별 수익률과 연율화 Sharpe(365일 기준)를 산출한다.
+  const dailyEquity = new Map<string, number>();
+  for (const point of output.equityCurve) {
+    // point.tsMs는 [startMs, endMs)의 종료 시각이므로 1ms를 빼 해당 봉이 속한 UTC 일자에 귀속한다.
+    dailyEquity.set(utcDateOf(point.tsMs - 1), point.equity);
+  }
+  const dailyReturns: number[] = [];
+  let prevEquity = request.initialCash;
+  for (const closeEquity of dailyEquity.values()) {
+    dailyReturns.push(prevEquity > 0 ? closeEquity / prevEquity - 1 : 0);
+    prevEquity = closeEquity;
+  }
+  let sharpe: number | null = null;
+  if (dailyReturns.length >= 2) {
+    const mean = dailyReturns.reduce((sum, value) => sum + value, 0) / dailyReturns.length;
+    const variance =
+      dailyReturns.reduce((sum, value) => sum + (value - mean) ** 2, 0) /
+      (dailyReturns.length - 1);
+    if (variance > 0) {
+      const candidate = (mean / Math.sqrt(variance)) * Math.sqrt(365);
+      if (Number.isFinite(candidate)) sharpe = candidate;
+    }
+  }
+  const activeDays = new Set(output.trades.map((trade) => utcDateOf(trade.filledAtMs))).size;
+  const evaluatedDays = dailyEquity.size;
+
   // 차트 렌더링 부담을 줄이기 위해 자산 곡선이 2,000포인트를 넘으면 등간격 샘플링(첫/끝 보존)한다.
   const maxPoints = 2_000;
   let curve = output.equityCurve;
@@ -392,5 +418,8 @@ export function runCryptoShortTermBacktest(
     totalFees,
     processedBars: tradePeriodBars.length,
     warnings,
+    sharpe,
+    activeDays,
+    evaluatedDays,
   };
 }

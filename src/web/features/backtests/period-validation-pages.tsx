@@ -19,9 +19,9 @@ export function PeriodValidationPage({ mode = "daily" }: { mode?: ExperimentMode
   if (query.isError && (!source || isUnavailableApiError(query.error))) return <Alert variant="destructive"><AlertDescription>{query.error?.message}</AlertDescription></Alert>;
   if (!source) return <Skeleton className="h-64 w-full" />;
   return <div className="space-y-4 min-w-0">
-    {query.isError ? <Alert variant="destructive"><AlertDescription>원본을 새로 불러오지 못했습니다. <Button variant="outline" onClick={() => void client.invalidateQueries({ queryKey: [mode === "intraday" ? "intraday-run" : "backtests", id] })}>다시 시도</Button></AlertDescription></Alert> : null}
+    {query.isError ? <Alert variant="destructive"><AlertDescription>원본을 새로 불러오지 못했습니다. <Button variant="outline" onClick={() => void client.invalidateQueries({ queryKey: mode === "intraday" ? ["intraday-run", id] : mode === "crypto" ? ["crypto", "backtest", id] : ["backtests", id] })}>다시 시도</Button></AlertDescription></Alert> : null}
     <BacktestBreadcrumbs jobId={id} mode={mode} trail={[{ label: "기간 검증" }]} />
-    <div><h2 className="text-lg font-semibold">기간 검증</h2><p className="text-sm text-muted-foreground">{source.name} · {source.request.period.from} ~ {source.request.period.to}</p></div>
+    <div><h2 className="text-lg font-semibold">기간 검증</h2><p className="text-sm text-muted-foreground">{source.name} · {source.period.from} ~ {source.period.to}</p></div>
     <PeriodValidationSection key={`${mode}:${id}`} jobId={id} request={source.request} mode={mode} />
     <Button asChild variant="outline"><Link to={experimentPaths(mode).result(id)}>원본 결과</Link></Button>
   </div>;
@@ -54,7 +54,7 @@ function PeriodValidationDetail({ experiment, mode }: { experiment: PeriodValida
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: [paths.validationKey, experiment.id], refetchType: deleted ? "none" : "active" }),
       queryClient.invalidateQueries({ queryKey: [paths.validationsKey, experiment.sourceJobId] }),
-      queryClient.invalidateQueries({ queryKey: [mode === "intraday" ? "intraday-runs" : "backtests"] }),
+      queryClient.invalidateQueries({ queryKey: mode === "intraday" ? ["intraday-runs"] : mode === "crypto" ? ["crypto", "backtests"] : ["backtests"] }),
       queryClient.invalidateQueries({ queryKey: [paths.summaryKey] }),
       queryClient.invalidateQueries({ queryKey: ["jobs"] }),
     ]);

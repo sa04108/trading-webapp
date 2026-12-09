@@ -229,6 +229,12 @@ export const cryptoBacktestResultSchema = z.object({
   totalFees: z.number().finite().nonnegative(),
   processedBars: z.number().int().nonnegative(),
   warnings: z.array(z.string().max(300)),
+  /** UTC 일별 마크투마켓 수익률 기반 연율화 Sharpe(365일 기준, 무위험 0%). 기존 저장 결과 호환을 위해 선택 필드다. */
+  sharpe: z.number().finite().nullable().optional(),
+  /** 실제 체결이 발생한 UTC 일수. */
+  activeDays: z.number().int().nonnegative().optional(),
+  /** 확정 캔들이 관측된 UTC 일수. */
+  evaluatedDays: z.number().int().nonnegative().optional(),
 });
 export type CryptoBacktestResult = z.infer<typeof cryptoBacktestResultSchema>;
 
@@ -247,6 +253,7 @@ export interface CryptoRunSummary {
     maxDrawdown: number;
     completedTrades: number;
     winRate: number;
+    sharpe?: number | null;
   } | null;
 }
 

@@ -8,14 +8,20 @@ import {
   cryptoPaperVersionSchema,
 } from "../../../shared/crypto-short-term.js";
 import { CRYPTO_STRATEGIES } from "../../../shared/crypto-strategies.js";
+import { historyQuerySchema } from "../../../shared/schemas/backtest-history.js";
 import type { CryptoBacktestService } from "./crypto-backtest-service.js";
 import type { CryptoPaperService } from "./crypto-paper-service.js";
 import { listUpbitKrwMarkets } from "./upbit-client.js";
 
-const pageSchema = z.object({
-  limit: z.coerce.number().int().min(1).max(100).default(30),
-  offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
-});
+const cryptoHistoryQuerySchema = historyQuerySchema
+  .extend({ limit: z.coerce.number().int().min(1).max(100).default(30) })
+  .refine((q) => q.sort !== "cagrPct", "코인 단기 백테스트의 CAGR은 정의되지 않았습니다.");
+
+const cryptoBatchDeleteSchema = z
+  .object({
+    ids: z.array(z.string().uuid()).min(1).max(100),
+  })
+  .strict();
 
 type AuthPreHandler = (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
 
@@ -41,10 +47,16 @@ export function registerCryptoRoutes(
     }
   });
 
+  app.get("/crypto/backtests/groups", auth, async (request) => ({
+    groups: backtests.listGroups(request.authUser!.id),
+  }));
+
   app.get("/crypto/backtests", auth, async (request, reply) => {
-    const query = pageSchema.safeParse(request.query);
-    if (!query.success) return reply.code(400).send({ error: "목록 범위가 올바르지 않습니다." });
-    return backtests.list(request.authUser!.id, query.data.limit, query.data.offset);
+    const query = cryptoHistoryQuerySchema.safeParse(request.query ?? {});
+    if (!query.success) {
+      return reply.code(400).send({ error: query.error.issues[0]?.message ?? "목록 조회 조건이 올바르지 않습니다." });
+    }
+    return backtests.list(request.authUser!.id, query.data);
   });
 
   app.post("/crypto/backtests", auth, async (request, reply) => {
@@ -61,6 +73,20 @@ export function registerCryptoRoutes(
     return detail;
   });
 
+  app.post<{ Params: { id: string } }>("/crypto/backtests/:id/clone", auth, async (request, reply) => {
+    return reply.code(202).send(backtests.clone(request.authUser!.id, request.params.id));
+  });
+
+  app.get<{ Params: { id: string } }>("/crypto/backtests/:id/export", auth, async (request, reply) => {
+    const detail = backtests.detail(request.authUser!.id, request.params.id);
+    if (!detail) return reply.code(404).send({ error: "코인 백테스트를 찾을 수 없습니다." });
+    if (detail.status !== "COMPLETED" || !detail.result) {
+      return reply.code(409).send({ error: "완료된 결과만 내보낼 수 있습니다." });
+    }
+    reply.header("content-disposition", `attachment; filename="crypto-${detail.id}.json"`);
+    return detail;
+  });
+
   app.delete<{ Params: { id: string } }>("/crypto/backtests/:id", auth, async (request, reply) => {
     const owner = request.authUser!.id;
     const id = request.params.id;
@@ -69,6 +95,15 @@ export function registerCryptoRoutes(
       return reply.code(404).send({ error: "코인 백테스트를 찾을 수 없습니다." });
     }
     return reply.code(409).send({ error: "이미 종료된 백테스트입니다." });
+  });
+
+  app.post("/crypto/history/delete", auth, async (request, reply) => {
+    const parsed = cryptoBatchDeleteSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: "삭제할 백테스트 목록을 확인하세요." });
+    }
+    backtests.removeMany(request.authUser!.id, parsed.data.ids);
+    return reply.code(204).send();
   });
 
   app.delete<{ Params: { id: string } }>("/crypto/history/:id", auth, async (request, reply) => {

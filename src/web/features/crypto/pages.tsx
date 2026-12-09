@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { LoaderCircle } from "lucide-react";
+import { toast } from "sonner";
 import {
   cryptoBacktestRequestSchema,
   CRYPTO_MAX_BACKTEST_DAYS,
@@ -16,18 +18,29 @@ import {
   CRYPTO_MAJOR_MARKETS,
   CRYPTO_RISK_FIELDS,
   CRYPTO_STRATEGIES,
-  cryptoReasonLabel,
   getCryptoStrategy,
 } from "@shared/crypto-strategies";
-import { api, postJson } from "@/lib/api-client";
-import { Pagination } from "@/components/pagination";
-import { BacktestHeader } from "@/features/backtests/backtest-header";
-import { EquityChart } from "@/features/backtests/result-charts";
+import { summarizeCryptoTrades } from "@shared/crypto-trades";
+import { downsampleLttb } from "@shared/downsample";
+import type { HistoryGroup } from "@shared/schemas/backtest-history";
+import { api, isUnavailableApiError, postJson } from "@/lib/api-client";
+import {
+  formatDuration,
+  formatKrw,
+  formatNumber,
+  formatSignedKrw,
+  formatSignedPct,
+  pnlClass,
+  sharpeClass,
+  timeframeLabel,
+} from "@/lib/format";
+import { cn } from "@/lib/utils";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
@@ -35,6 +48,31 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { TableCell, TableRow } from "@/components/ui/table";
+import { BacktestBreadcrumbs } from "../backtests/backtest-breadcrumbs";
+import { BacktestHeader, NewBacktestButton } from "../backtests/backtest-header";
+import { BacktestProgressCard } from "../backtests/backtest-progress-card";
+import { useBacktestHistoryExtras } from "../backtests/experiment-api";
+import { ExperimentSummary } from "../backtests/experiment-summary";
+import {
+  HistoryEditActions,
+  HistoryPager,
+  HistoryStrategyGroup,
+  HistoryToolbar,
+  historyPeriod,
+  useHistoryControls,
+} from "../backtests/history-controls";
+import { useHistoryEditing } from "../backtests/history-editing";
+import { HistoryResultCard, HistoryResultDetails } from "../backtests/history-result-card";
+import { HistoryLayout, HistoryMetricCells, HistoryTable } from "../backtests/history-table";
+import { useHistoryTablePreferences } from "../backtests/history-table-preferences";
+import { ResultActions } from "../backtests/result-actions";
+import { EquityChart } from "../backtests/result-charts";
+import { useHistoryQueries } from "../backtests/use-history-queries";
+import { CryptoDeleteDialog } from "./crypto-delete-dialog";
+import { CryptoReproductionInfo } from "./crypto-reproduction-info";
+import { CryptoTradesSection } from "./crypto-trades-section";
 
 const DAY_MS = 86_400_000;
 const todayUtc = () => new Date().toISOString().slice(0, 10);
@@ -44,21 +82,66 @@ const isActiveRun = (status: string) => ["COLLECTING", "QUEUED", "RUNNING"].incl
 
 const statusLabel: Record<string, string> = {
   COLLECTING: "분봉 수집 중",
-  QUEUED: "대기 중",
-  RUNNING: "계산 중",
-  COMPLETED: "완료",
+  QUEUED: "대기",
+  RUNNING: "실행 중",
+  COMPLETED: "",
   FAILED: "실패",
   CANCELLED: "취소됨",
 };
 
-const money = (value: number) =>
-  `${value.toLocaleString("ko-KR", { maximumFractionDigits: 4 })}원`;
-const pct = (ratio: number) => `${ratio >= 0 ? "+" : ""}${(ratio * 100).toFixed(2)}%`;
-const dateTime = (ms: number) => new Date(ms).toLocaleString("ko-KR");
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : "요청에 실패했습니다.";
 
-function createInitialForm(strategyId: CryptoStrategyId = "crypto-donchian-breakout"): CryptoBacktestRequest {
+function formatKstTime(ms: number): string {
+  return new Date(ms + 9 * 3_600_000)
+    .toISOString()
+    .slice(0, 16)
+    .replaceAll("-", ".")
+    .replace("T", " ");
+}
+
+function CryptoStatusBadge({ status }: { status: string }) {
+  if (status === "COMPLETED") return null;
+  return (
+    <Badge variant={status === "FAILED" ? "destructive" : isActiveRun(status) ? "secondary" : "outline"}>
+      {statusLabel[status] ?? status}
+    </Badge>
+  );
+}
+
+function ErrorAlert({ error }: { error: unknown }) {
+  return error ? (
+    <Alert variant="destructive" role="alert">
+      <AlertDescription>{errorText(error)}</AlertDescription>
+    </Alert>
+  ) : null;
+}
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <label className="grid gap-1 text-sm">
+      {label}
+      {children}
+    </label>
+  );
+}
+
+function useCryptoMarketMap() {
+  const query = useQuery({
+    queryKey: ["crypto", "markets"],
+    queryFn: ({ signal }) => api<{ markets: UpbitKrwMarket[] }>("/crypto/markets", { signal }),
+    staleTime: 5 * 60_000,
+  });
+  const byMarket = useMemo(
+    () => new Map((query.data?.markets ?? []).map((item) => [item.market, item])),
+    [query.data?.markets],
+  );
+  return { query, byMarket };
+}
+
+function createInitialForm(
+  strategyId: CryptoStrategyId = "crypto-donchian-breakout",
+): CryptoBacktestRequest {
   const def = getCryptoStrategy(strategyId);
   return cryptoBacktestRequestSchema.parse({
     mode: "SINGLE",
@@ -77,680 +160,997 @@ function createInitialForm(strategyId: CryptoStrategyId = "crypto-donchian-break
   });
 }
 
+function toMetricsPct(metrics: CryptoRunSummary["metrics"]) {
+  if (!metrics) return undefined;
+  return {
+    returnPct: metrics.totalReturn * 100,
+    cagrPct: null,
+    mddPct: metrics.maxDrawdown > 0 ? -metrics.maxDrawdown * 100 : 0,
+    trades: metrics.completedTrades,
+  };
+}
+
+/** 코인 단기 백테스트 이력 목록 화면 — 주식 일봉/분봉 백테스트 목록과 동일한 구조를 따른다. */
 export function CryptoBacktestsPage() {
-  const navigate = useNavigate();
-  const [form, setForm] = useState<CryptoBacktestRequest>(() => createInitialForm());
-  const [marketSearch, setMarketSearch] = useState("");
-  const [offset, setOffset] = useState(0);
+  const controls = useHistoryControls(true);
+  const tablePreferences = useHistoryTablePreferences();
+  const columns = tablePreferences.visibleColumns.map((column) => column.id);
+  const historyEditing = useHistoryEditing();
+  const [deletion, setDeletion] = useState<{ strategyId: string; ids: string[] } | null>(null);
+  const { byMarket } = useCryptoMarketMap();
 
-  const strategy = getCryptoStrategy(form.strategyId);
-
-  const marketsQuery = useQuery({
-    queryKey: ["crypto", "markets"],
-    queryFn: ({ signal }) => api<{ markets: UpbitKrwMarket[] }>("/crypto/markets", { signal }),
-    staleTime: 5 * 60_000,
+  const groups = useQuery({
+    queryKey: ["crypto", "backtests", "groups"],
+    queryFn: ({ signal }) => api<{ groups: HistoryGroup[] }>("/crypto/backtests/groups", { signal }),
+    refetchInterval: 5_000,
   });
 
-  const runsQuery = useQuery({
-    queryKey: ["crypto", "backtests", offset],
-    queryFn: ({ signal }) =>
-      api<{ runs: CryptoRunSummary[]; total: number }>(`/crypto/backtests?limit=30&offset=${offset}`, {
-        signal,
-      }),
-    refetchInterval: (query) =>
-      query.state.data?.runs.some((run) => isActiveRun(run.status)) ? 3_000 : false,
+  const limit = controls.view === "cards" ? 6 : 10;
+  const pages = useHistoryQueries({
+    queries: (groups.data?.groups ?? []).map((group) => {
+      const params = new URLSearchParams({
+        strategyId: group.strategyId,
+        sort: controls.sort,
+        dir: controls.dir,
+        limit: String(limit),
+        offset: String((controls.page(group.strategyId) - 1) * limit),
+      });
+      const scope = new URLSearchParams(params);
+      scope.delete("offset");
+      return {
+        placeholderKey: group.strategyId,
+        placeholderScope: scope.toString(),
+        queryKey: ["crypto", "backtests", "history", params.toString()],
+        queryFn: ({ signal }) =>
+          api<{ runs: CryptoRunSummary[]; total: number }>(`/crypto/backtests?${params}`, {
+            signal,
+          }),
+        enabled: !controls.collapsed(group.strategyId),
+        refetchInterval: 5_000,
+      };
+    }),
   });
 
-  const submit = useMutation({
-    mutationFn: (body: CryptoBacktestRequest) => postJson<{ id: string }>("/crypto/backtests", body),
-    onSuccess: ({ id }) => void navigate(`/backtests/crypto/${encodeURIComponent(id)}`),
+  const visibleRuns = pages.flatMap((query, index) =>
+    controls.collapsed(groups.data?.groups[index]?.strategyId ?? "")
+      ? []
+      : (query.data?.runs ?? []),
+  );
+  const extras = useBacktestHistoryExtras(
+    visibleRuns.map((run) => run.id),
+    5_000,
+    "crypto",
+  );
+  const extrasById = new Map(extras.data?.summaries.map((item) => [item.jobId, item]) ?? []);
+
+  const corrections = (groups.data?.groups ?? []).flatMap((group, index) => {
+    const query = pages[index];
+    if (
+      !query?.data ||
+      query.isPlaceholderData ||
+      query.isFetching ||
+      controls.collapsed(group.strategyId)
+    ) {
+      return [];
+    }
+    const last = Math.max(1, Math.ceil(query.data.total / limit));
+    return controls.page(group.strategyId) > last ? [{ id: group.strategyId, page: last }] : [];
   });
-
-  const parsed = cryptoBacktestRequestSchema.safeParse(form);
-  const selectedMarketInfo = marketsQuery.data?.markets.find((m) => m.market === form.market);
-
-  const switchStrategy = (nextId: CryptoStrategyId) => {
-    const def = getCryptoStrategy(nextId);
-    setForm(
-      cryptoBacktestRequestSchema.parse({
-        ...form,
-        strategyId: nextId,
-        timeframe: def.timeframes.includes(form.timeframe) ? form.timeframe : def.defaultTimeframe,
-        parameters: { ...def.defaults },
-      }),
-    );
-  };
-
-  const setParam = (key: string, value: number) => {
-    setForm((prev) => ({
-      ...prev,
-      parameters: { ...prev.parameters, [key]: value },
-    }) as CryptoBacktestRequest);
-  };
+  const correctionKey = JSON.stringify(corrections);
+  const { correctPages } = controls;
+  useEffect(() => {
+    const pending = JSON.parse(correctionKey) as Array<{ id: string; page: number }>;
+    if (!pending.length) return;
+    correctPages(pending);
+  }, [correctionKey, correctPages]);
 
   return (
-    <div className="space-y-6">
-      <BacktestHeader mode="crypto" />
+    <div className="space-y-4">
+      <BacktestHeader mode="crypto" actions={<NewBacktestButton mode="crypto" />} />
+      <HistoryToolbar controls={controls} intraday onChange={() => historyEditing.clear()} />
+      <ErrorAlert error={groups.error} />
+      {groups.isLoading ? (
+        <p className="text-sm text-muted-foreground">이력을 불러오는 중입니다.</p>
+      ) : null}
+      {groups.data?.groups.length === 0 ? (
+        <p>백테스트가 없습니다. 새 백테스트를 실행해 보세요.</p>
+      ) : null}
+      {deletion ? (
+        <CryptoDeleteDialog
+          ids={deletion.ids}
+          onClose={() => setDeletion(null)}
+          onDeleted={() => {
+            historyEditing.setEditing(deletion.strategyId, false);
+            setDeletion(null);
+          }}
+        />
+      ) : null}
+      <HistoryLayout columns={columns} view={controls.view}>
+        {(groups.data?.groups ?? []).map((group, index) => {
+          const query = pages[index];
+          const { editing, selected } = historyEditing.state(group.strategyId);
+          const runs =
+            controls.collapsed(group.strategyId) || query?.isPlaceholderData
+              ? []
+              : (query?.data?.runs ?? []);
+          const deletableIds = runs
+            .filter((run) => !isActiveRun(run.status))
+            .map((run) => run.id);
+          const selectedIds = deletableIds.filter((id) => selected.has(id));
+          const strategy = CRYPTO_STRATEGIES.find((item) => item.id === group.strategyId);
+          const name = strategy?.name ?? group.strategyId;
 
-      <Card>
-        <CardHeader>
-          <CardTitle>코인 단기 백테스트</CardTitle>
-          <CardDescription>
-            업비트 KRW 현물 24시간 확정 분봉(5분·15분·1시간)으로 단기 전략을 검증하고, 완료된 설정으로
-            독립 모의투자 계좌를 만들 수 있습니다.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-5">
+          return (
+            <HistoryStrategyGroup
+              key={group.strategyId}
+              name={name}
+              description={strategy?.description}
+              total={group.total}
+              collapsed={controls.collapsed(group.strategyId)}
+              actions={
+                <HistoryEditActions
+                  editing={editing}
+                  onEditingChange={(value) => {
+                    if (value && controls.collapsed(group.strategyId)) {
+                      controls.toggle(group.strategyId);
+                    }
+                    historyEditing.setEditing(group.strategyId, value);
+                  }}
+                  total={deletableIds.length}
+                  selected={selectedIds.length}
+                  pending={deletion !== null}
+                  selectionDisabled={query?.isPlaceholderData}
+                  onToggleAll={() => historyEditing.toggleAll(group.strategyId, deletableIds)}
+                  onRemoveSelected={() =>
+                    setDeletion({ strategyId: group.strategyId, ids: selectedIds })
+                  }
+                />
+              }
+              onToggle={() => {
+                controls.toggle(group.strategyId);
+                historyEditing.setEditing(group.strategyId, false);
+              }}
+            >
+              <ErrorAlert error={query?.error} />
+              {controls.view === "cards" ? (
+                <div
+                  data-pagination-content
+                  aria-busy={query?.isPlaceholderData}
+                  className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr))]"
+                >
+                  {query?.data?.runs.map((run) => {
+                    const marketInfo = byMarket.get(run.request.market);
+                    const marketLabel = marketInfo
+                      ? `${marketInfo.koreanName} (${run.request.market})`
+                      : run.request.market;
+                    return (
+                      <div key={run.id} className="min-w-0 max-w-[360px]">
+                        <HistoryResultCard
+                          id={run.id}
+                          mode="crypto"
+                          href={`/backtests/crypto/${encodeURIComponent(run.id)}`}
+                          period={historyPeriod(run.request.startDate, run.request.endDate)}
+                          date={run.createdAtMs}
+                          description={`${marketLabel} · ${timeframeLabel(run.request.timeframe)}`}
+                          status={
+                            run.status === "COMPLETED" ? null : (
+                              <CryptoStatusBadge status={run.status} />
+                            )
+                          }
+                          summary={extrasById.get(run.id)}
+                          editing={editing}
+                          selected={selected.has(run.id)}
+                          deletable={!isActiveRun(run.status)}
+                          selectionDisabled={deletion !== null || query?.isPlaceholderData}
+                          onToggle={() => historyEditing.toggleOne(group.strategyId, run.id)}
+                          error={run.error}
+                          metrics={
+                            run.status === "COMPLETED" ? toMetricsPct(run.metrics) : undefined
+                          }
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <HistoryTable columns={columns} busy={query?.isPlaceholderData}>
+                  {query?.data?.runs.map((run) => {
+                    const marketInfo = byMarket.get(run.request.market);
+                    const pctMetrics =
+                      run.status === "COMPLETED" ? toMetricsPct(run.metrics) : undefined;
+                    return (
+                      <TableRow key={run.id}>
+                        <TableCell className="sticky left-0 z-10 bg-background py-3 align-top whitespace-normal">
+                          <div className="flex items-center gap-1 whitespace-nowrap">
+                            {editing ? (
+                              <>
+                                <Checkbox
+                                  checked={selected.has(run.id)}
+                                  disabled={
+                                    isActiveRun(run.status) ||
+                                    deletion !== null ||
+                                    query?.isPlaceholderData
+                                  }
+                                  onCheckedChange={() =>
+                                    historyEditing.toggleOne(group.strategyId, run.id)
+                                  }
+                                  aria-label={`${formatKstTime(run.createdAtMs)} 백테스트 선택`}
+                                />
+                                <span className="whitespace-nowrap">
+                                  {historyPeriod(run.request.startDate, run.request.endDate)}
+                                </span>
+                              </>
+                            ) : (
+                              <Link
+                                className="whitespace-nowrap underline"
+                                to={`/backtests/crypto/${encodeURIComponent(run.id)}`}
+                              >
+                                {historyPeriod(run.request.startDate, run.request.endDate)}
+                              </Link>
+                            )}
+                          </div>
+                          <p
+                            className="mt-1 w-max whitespace-nowrap text-muted-foreground"
+                            title={run.request.market}
+                          >
+                            {marketInfo
+                              ? `${marketInfo.koreanName} (${run.request.market})`
+                              : run.request.market}{" "}
+                            · {timeframeLabel(run.request.timeframe)}
+                          </p>
+                          <HistoryResultDetails
+                            id={run.id}
+                            mode="crypto"
+                            status={
+                              run.status === "COMPLETED" ? null : (
+                                <CryptoStatusBadge status={run.status} />
+                              )
+                            }
+                            summary={extrasById.get(run.id)}
+                            editing={editing}
+                          />
+                          {run.error ? <p className="text-destructive">{run.error}</p> : null}
+                        </TableCell>
+                        <HistoryMetricCells
+                          columns={columns}
+                          values={{
+                            return: pctMetrics?.returnPct,
+                            mdd: pctMetrics?.mddPct,
+                            date: run.createdAtMs,
+                            sharpe: run.metrics?.sharpe,
+                            validation: extrasById.has(run.id)
+                              ? {
+                                  count: extrasById.get(run.id)!.validation.experimentCount,
+                                  stddev: extrasById.get(run.id)!.validation.returns.sampleStdDev,
+                                }
+                              : undefined,
+                          }}
+                        />
+                      </TableRow>
+                    );
+                  })}
+                </HistoryTable>
+              )}
+              {query?.data ? (
+                <HistoryPager
+                  strategyName={name}
+                  page={controls.page(group.strategyId)}
+                  total={query.data.total}
+                  limit={limit}
+                  pending={query.isPlaceholderData}
+                  onPage={(page) => {
+                    controls.setPage(group.strategyId, page);
+                    historyEditing.clear(group.strategyId);
+                  }}
+                />
+              ) : null}
+            </HistoryStrategyGroup>
+          );
+        })}
+      </HistoryLayout>
+      <details className="space-y-3">
+        <summary className="cursor-pointer font-semibold">코인 단기 전략 소개</summary>
+        <section aria-label="코인 단기 전략" className="space-y-3">
+          <div>
+            <h3 className="font-semibold">코인 단기 전략</h3>
+            <p className="text-sm text-muted-foreground">
+              24시간 업비트 KRW 현물 시장의 서로 다른 국면을 검증할 수 있는 기본 전략입니다.
+            </p>
+          </div>
           <div className="grid gap-3 md:grid-cols-3">
-            {CRYPTO_STRATEGIES.map((item) => {
-              const selected = item.id === form.strategyId;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => switchStrategy(item.id)}
-                  className={`rounded-lg border p-3 text-left transition-colors ${
-                    selected
-                      ? "border-primary bg-accent/60"
-                      : "border-border hover:bg-muted/50"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-sm">{item.name}</span>
-                    <Badge variant={selected ? "default" : "secondary"}>{item.regime}</Badge>
-                  </div>
-                  <p className="mt-1.5 text-xs text-muted-foreground">{item.description}</p>
-                </button>
-              );
-            })}
+            {CRYPTO_STRATEGIES.map((strategy) => (
+              <Card key={strategy.id}>
+                <CardContent className="flex h-full flex-col items-start gap-2 py-4">
+                  <p className="text-xs text-muted-foreground">{strategy.regime}</p>
+                  <h4 className="font-semibold">{strategy.name}</h4>
+                  <p className="text-sm">{strategy.description}</p>
+                  <p className="text-sm text-muted-foreground">{strategy.caution}</p>
+                  <Button asChild size="sm" variant="outline" className="mt-auto">
+                    <Link
+                      to={`/backtests/crypto/new?strategy=${encodeURIComponent(strategy.id)}`}
+                      aria-label={`${strategy.name} 백테스트`}
+                    >
+                      이 전략으로 설정
+                    </Link>
+                  </Button>
+                </CardContent>
+              </Card>
+            ))}
           </div>
-
-          <div className="rounded-lg bg-muted/40 p-3 text-xs space-y-1 text-muted-foreground">
-            <p>
-              <strong className="text-foreground">진입:</strong> {strategy.entry}
-            </p>
-            <p>
-              <strong className="text-foreground">청산:</strong> {strategy.exit}
-            </p>
-            <p>
-              <strong className="text-foreground">유의:</strong> {strategy.caution}
-            </p>
-          </div>
-
-          <div className="space-y-2">
-            <Label>종목 선택 (업비트 KRW 마켓)</Label>
-            <div className="flex flex-wrap items-center gap-2">
-              {CRYPTO_MAJOR_MARKETS.map((market) => (
-                <Button
-                  key={market}
-                  type="button"
-                  size="sm"
-                  variant={form.market === market ? "default" : "outline"}
-                  onClick={() => setForm((prev) => ({ ...prev, market }))}
-                >
-                  {market}
-                </Button>
-              ))}
-              <Input
-                className="w-40"
-                aria-label="마켓 직접 입력"
-                value={form.market}
-                onChange={(e) =>
-                  setForm((prev) => ({ ...prev, market: e.target.value.trim().toUpperCase() }))
-                }
-                placeholder="KRW-BTC"
-              />
-              {selectedMarketInfo && (
-                <span className="text-sm text-muted-foreground">
-                  {selectedMarketInfo.koreanName}
-                  {selectedMarketInfo.warning && (
-                    <Badge variant="destructive" className="ml-2">
-                      투자유의
-                    </Badge>
-                  )}
-                </span>
-              )}
-            </div>
-            <details className="pt-1">
-              <summary className="cursor-pointer text-xs text-muted-foreground">
-                업비트 전체 원화 마켓에서 검색
-              </summary>
-              <Input
-                className="mt-2"
-                aria-label="업비트 마켓 검색"
-                placeholder="한글명 또는 마켓 코드 검색 (예: 비트코인, SOL)"
-                value={marketSearch}
-                onChange={(e) => setMarketSearch(e.target.value)}
-              />
-              {marketsQuery.isError && (
-                <p role="alert" className="mt-2 text-xs text-destructive">
-                  마켓 조회 실패: {errorText(marketsQuery.error)}
-                </p>
-              )}
-              {marketsQuery.data && (
-                <div className="mt-2 grid max-h-48 grid-cols-2 gap-1.5 overflow-auto sm:grid-cols-3 lg:grid-cols-4">
-                  {marketsQuery.data.markets
-                    .filter((m) =>
-                      `${m.market} ${m.koreanName} ${m.englishName}`
-                        .toLowerCase()
-                        .includes(marketSearch.trim().toLowerCase()),
-                    )
-                    .map((m) => (
-                      <button
-                        key={m.market}
-                        type="button"
-                        onClick={() => setForm((prev) => ({ ...prev, market: m.market }))}
-                        className={`flex items-center justify-between rounded border px-2 py-1 text-xs text-left ${
-                          form.market === m.market
-                            ? "border-primary bg-accent"
-                            : "border-border hover:bg-muted"
-                        }`}
-                      >
-                        <span className="truncate">
-                          {m.koreanName} ({m.market})
-                        </span>
-                        {m.warning && (
-                          <Badge variant="destructive" className="ml-1 shrink-0 text-[10px]">
-                            유의
-                          </Badge>
-                        )}
-                      </button>
-                    ))}
-                </div>
-              )}
-            </details>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Field label="캔들 주기">
-              <Select
-                value={form.timeframe}
-                onValueChange={(value) =>
-                  setForm((prev) => ({ ...prev, timeframe: value as CryptoTimeframe }))
-                }
-              >
-                <SelectTrigger aria-label="캔들 주기">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {CRYPTO_TIMEFRAMES.map((tf) => (
-                    <SelectItem key={tf} value={tf}>
-                      {tf}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-            <Field label="시작일 (UTC)">
-              <Input
-                type="date"
-                value={form.startDate}
-                max={todayUtc()}
-                onChange={(e) => setForm((prev) => ({ ...prev, startDate: e.target.value }))}
-              />
-            </Field>
-            <Field label="종료일 (UTC)">
-              <Input
-                type="date"
-                value={form.endDate}
-                max={todayUtc()}
-                onChange={(e) => setForm((prev) => ({ ...prev, endDate: e.target.value }))}
-              />
-            </Field>
-            <NumberField
-              label="초기 자금 (원)"
-              value={form.initialCash}
-              min={10_000}
-              step={100_000}
-              onChange={(value) => setForm((prev) => ({ ...prev, initialCash: value }))}
-            />
-          </div>
-
-          <div className="space-y-2">
-            <h3 className="text-sm font-medium">전략 파라미터</h3>
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {strategy.fields.map((field) => (
-                <NumberField
-                  key={field.key}
-                  label={field.label}
-                  value={(form.parameters as Record<string, number>)[field.key] ?? 0}
-                  min={field.min}
-                  max={field.max}
-                  step={field.step}
-                  onChange={(value) => setParam(field.key, value)}
-                />
-              ))}
-            </div>
-          </div>
-
-          <details>
-            <summary className="cursor-pointer text-sm font-medium">리스크 및 체결 설정</summary>
-            <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {CRYPTO_RISK_FIELDS.map((field) => (
-                <NumberField
-                  key={field.key}
-                  label={field.label}
-                  value={(form.parameters as Record<string, number>)[field.key] ?? 0}
-                  min={field.min}
-                  max={field.max}
-                  step={field.step}
-                  onChange={(value) => setParam(field.key, value)}
-                />
-              ))}
-              <NumberField
-                label="수수료 (bps)"
-                value={form.execution.feeBps}
-                min={0}
-                max={500}
-                step={0.5}
-                onChange={(value) =>
-                  setForm((prev) => ({ ...prev, execution: { ...prev.execution, feeBps: value } }))
-                }
-              />
-              <NumberField
-                label="슬리피지 (bps)"
-                value={form.execution.slippageBps}
-                min={0}
-                max={500}
-                step={0.5}
-                onChange={(value) =>
-                  setForm((prev) => ({
-                    ...prev,
-                    execution: { ...prev.execution, slippageBps: value },
-                  }))
-                }
-              />
-              <NumberField
-                label="최대 거래대금 참여율 (%)"
-                value={form.execution.maxParticipationPct}
-                min={0.5}
-                max={100}
-                step={1}
-                onChange={(value) =>
-                  setForm((prev) => ({
-                    ...prev,
-                    execution: { ...prev.execution, maxParticipationPct: value },
-                  }))
-                }
-              />
-            </div>
-          </details>
-
-          <p className="text-xs text-muted-foreground">
-            최대 기간은 {CRYPTO_MAX_BACKTEST_DAYS}일이며 업비트 최소 주문금액 5,000원·호가 단위·수량 소수
-            8자리를 적용합니다.
-          </p>
-
-          {!parsed.success && (
-            <p role="alert" className="text-sm text-destructive">
-              {parsed.error.issues[0]?.message}
-            </p>
-          )}
-          {submit.isError && (
-            <p role="alert" className="text-sm text-destructive">
-              실행 요청 실패: {errorText(submit.error)}
-            </p>
-          )}
-
-          <Button
-            disabled={!parsed.success || submit.isPending}
-            onClick={() => {
-              if (parsed.success) submit.mutate(parsed.data);
-            }}
-          >
-            {submit.isPending ? "요청 중..." : "백테스트 실행"}
-          </Button>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>실행 기록</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {runsQuery.isError && (
-            <p role="alert" className="text-destructive">
-              실행 기록 조회 실패: {errorText(runsQuery.error)}
-            </p>
-          )}
-          {runsQuery.isPending && <p className="text-sm text-muted-foreground">조회 중...</p>}
-          {runsQuery.data?.runs.length === 0 && (
-            <p className="text-sm text-muted-foreground">실행 기록이 없습니다.</p>
-          )}
-          {runsQuery.data?.runs.map((run) => {
-            const stratName = getCryptoStrategy(run.request.strategyId).name;
-            return (
-              <Link
-                key={run.id}
-                to={`/backtests/crypto/${encodeURIComponent(run.id)}`}
-                className="block rounded-md border p-3 hover:bg-muted/60"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-medium text-sm">
-                    {stratName} · {run.request.market} ({run.request.timeframe})
-                  </span>
-                  <div className="flex items-center gap-2 text-xs">
-                    {run.metrics && (
-                      <span
-                        className={
-                          run.metrics.totalReturn > 0
-                            ? "font-medium text-gain"
-                            : run.metrics.totalReturn < 0
-                              ? "font-medium text-loss"
-                              : "text-muted-foreground"
-                        }
-                      >
-                        {pct(run.metrics.totalReturn)} · MDD {(-run.metrics.maxDrawdown * 100 || 0).toFixed(2)}%
-                      </span>
-                    )}
-                    <Badge variant={run.status === "FAILED" ? "destructive" : "secondary"}>
-                      {statusLabel[run.status] ?? run.status}
-                    </Badge>
-                  </div>
-                </div>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {run.request.startDate} ~ {run.request.endDate} · {dateTime(run.createdAtMs)}
-                </p>
-                {run.error && <p className="mt-1 text-xs text-destructive">{run.error}</p>}
-              </Link>
-            );
-          })}
-          {runsQuery.data && runsQuery.data.total > 30 && (
-            <Pagination
-              ariaLabel="코인 단기 실행 기록 페이지"
-              currentPage={Math.floor(offset / 30)}
-              pageCount={Math.ceil(runsQuery.data.total / 30)}
-              pending={runsQuery.isFetching}
-              onPageChange={(page) => setOffset(page * 30)}
-            />
-          )}
-        </CardContent>
-      </Card>
+        </section>
+      </details>
     </div>
   );
 }
 
-export function CryptoBacktestDetailPage() {
-  const { id = "" } = useParams();
+/** 코인 단기 새 백테스트 설정 화면 — 분봉 새 백테스트 화면과 동일한 입력 흐름을 따른다. */
+export function CryptoNewPage() {
+  const [search] = useSearchParams();
+  const cloneId = search.get("clone");
+  const clone = useQuery({
+    queryKey: ["crypto", "backtest", cloneId],
+    queryFn: ({ signal }) =>
+      api<CryptoRunDetail>(`/crypto/backtests/${encodeURIComponent(cloneId ?? "")}`, { signal }),
+    enabled: Boolean(cloneId),
+  });
+
+  if (cloneId && (!clone.data || isUnavailableApiError(clone.error))) {
+    return (
+      <div className="space-y-4">
+        <BacktestHeader mode="crypto" title="새 백테스트" />
+        {clone.error ? (
+          <ErrorAlert error={clone.error} />
+        ) : (
+          <p className="text-sm text-muted-foreground">복제 설정을 불러오는 중입니다.</p>
+        )}
+      </div>
+    );
+  }
+
+  const initialRequest = (() => {
+    const selected = CRYPTO_STRATEGIES.find((item) => item.id === search.get("strategy"));
+    const base = createInitialForm(selected?.id);
+    return {
+      ...base,
+      market: search.get("market")?.trim().toUpperCase() || base.market,
+      startDate: search.get("from") || base.startDate,
+      endDate: search.get("to") || base.endDate,
+    };
+  })();
+
+  return (
+    <CryptoNewEditor
+      key={cloneId ?? `new:${search.toString()}`}
+      initialRequest={clone.data?.request ?? initialRequest}
+      cloneError={clone.error}
+    />
+  );
+}
+
+function CryptoNewEditor({
+  initialRequest,
+  cloneError,
+}: {
+  initialRequest: CryptoBacktestRequest;
+  cloneError: unknown;
+}) {
   const navigate = useNavigate();
   const client = useQueryClient();
+  const [request, setRequest] = useState<CryptoBacktestRequest>(initialRequest);
+  const [marketSearch, setMarketSearch] = useState("");
+  const [validation, setValidation] = useState("");
+  const { query: marketsQuery, byMarket } = useCryptoMarketMap();
+
+  const strategy = getCryptoStrategy(request.strategyId);
+  const selectedMarketInfo = byMarket.get(request.market);
+
+  const submit = useMutation({
+    mutationFn: (body: CryptoBacktestRequest) =>
+      postJson<{ id: string }>("/crypto/backtests", body),
+    onSuccess: ({ id }) => {
+      void client.invalidateQueries({ queryKey: ["crypto", "backtests"] });
+      void client.invalidateQueries({ queryKey: ["jobs"] });
+      void navigate(`/backtests/crypto/${encodeURIComponent(id)}`);
+    },
+  });
+
+  const numberField = (
+    label: string,
+    value: number,
+    update: (n: number) => void,
+    step = "1",
+    bounds?: { min: number; max?: number },
+  ) => (
+    <Field label={label}>
+      <Input
+        type="number"
+        step={step}
+        min={bounds?.min}
+        max={bounds?.max}
+        value={Number.isNaN(value) ? "" : value}
+        onChange={(e) => update(e.target.value === "" ? NaN : Number(e.target.value))}
+      />
+    </Field>
+  );
+
+  const setParam = (key: string, value: number) => {
+    setRequest(
+      (prev) =>
+        ({
+          ...prev,
+          parameters: { ...prev.parameters, [key]: value },
+        }) as CryptoBacktestRequest,
+    );
+  };
+
+  const setExecution = <K extends keyof CryptoBacktestRequest["execution"]>(
+    key: K,
+    value: number,
+  ) => {
+    setRequest((prev) => ({
+      ...prev,
+      execution: { ...prev.execution, [key]: value },
+    }));
+  };
+
+  return (
+    <div className="space-y-4">
+      <BacktestHeader mode="crypto" title="새 백테스트" />
+      <p className="text-sm text-muted-foreground">
+        업비트 KRW 현물 24시간 확정 분봉을 기준으로 시뮬레이션합니다. 필요한 캔들은 실행 시
+        자동으로 수집·캐시합니다.
+      </p>
+      <ErrorAlert
+        error={cloneError || submit.error || (validation ? new Error(validation) : null)}
+      />
+
+      <div className="space-y-2">
+        <Field label="종목 선택 (업비트 KRW 마켓)">
+          <div className="flex flex-wrap items-center gap-2">
+            {CRYPTO_MAJOR_MARKETS.map((market) => (
+              <Button
+                key={market}
+                type="button"
+                size="sm"
+                variant={request.market === market ? "default" : "outline"}
+                onClick={() => setRequest((prev) => ({ ...prev, market }))}
+              >
+                {market}
+              </Button>
+            ))}
+            <Input
+              className="w-40"
+              aria-label="마켓 직접 입력"
+              value={request.market}
+              onChange={(e) =>
+                setRequest((prev) => ({ ...prev, market: e.target.value.trim().toUpperCase() }))
+              }
+              placeholder="KRW-BTC"
+            />
+          </div>
+        </Field>
+        <p className="text-sm text-muted-foreground">
+          선택 종목:{" "}
+          {selectedMarketInfo
+            ? `${selectedMarketInfo.koreanName} (${request.market})`
+            : request.market || "없음"}
+          {selectedMarketInfo?.warning ? (
+            <Badge variant="destructive" className="ml-2">
+              투자유의
+            </Badge>
+          ) : null}
+        </p>
+        <details className="pt-1">
+          <summary className="cursor-pointer text-xs text-muted-foreground">
+            업비트 전체 원화 마켓에서 검색
+          </summary>
+          <Input
+            className="mt-2"
+            aria-label="업비트 마켓 검색"
+            placeholder="한글명 또는 마켓 코드 검색 (예: 비트코인, SOL)"
+            value={marketSearch}
+            onChange={(e) => setMarketSearch(e.target.value)}
+          />
+          {marketsQuery.isError ? (
+            <p role="alert" className="mt-2 text-xs text-destructive">
+              마켓 조회 실패: {errorText(marketsQuery.error)}
+            </p>
+          ) : null}
+          {marketsQuery.data ? (
+            <div className="mt-2 grid max-h-48 grid-cols-2 gap-1.5 overflow-auto sm:grid-cols-3 lg:grid-cols-4">
+              {marketsQuery.data.markets
+                .filter((item) =>
+                  `${item.market} ${item.koreanName} ${item.englishName}`
+                    .toLowerCase()
+                    .includes(marketSearch.trim().toLowerCase()),
+                )
+                .map((item) => (
+                  <button
+                    key={item.market}
+                    type="button"
+                    onClick={() => setRequest((prev) => ({ ...prev, market: item.market }))}
+                    className={cn(
+                      "flex items-center justify-between rounded border px-2 py-1 text-left text-xs",
+                      request.market === item.market
+                        ? "border-primary bg-accent"
+                        : "border-border hover:bg-muted",
+                    )}
+                  >
+                    <span className="truncate">
+                      {item.koreanName} ({item.market})
+                    </span>
+                    {item.warning ? (
+                      <Badge variant="destructive" className="ml-1 shrink-0 text-[10px]">
+                        유의
+                      </Badge>
+                    ) : null}
+                  </button>
+                ))}
+            </div>
+          ) : null}
+        </details>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="시작일 (UTC)">
+          <Input
+            type="date"
+            max={todayUtc()}
+            value={request.startDate}
+            onChange={(e) => setRequest((prev) => ({ ...prev, startDate: e.target.value }))}
+          />
+        </Field>
+        <Field label="종료일 (UTC)">
+          <Input
+            type="date"
+            max={todayUtc()}
+            value={request.endDate}
+            onChange={(e) => setRequest((prev) => ({ ...prev, endDate: e.target.value }))}
+          />
+        </Field>
+        <Field label="봉 주기">
+          <Select
+            value={request.timeframe}
+            onValueChange={(value) =>
+              setRequest((prev) => ({ ...prev, timeframe: value as CryptoTimeframe }))
+            }
+          >
+            <SelectTrigger className="h-9 w-full rounded-md bg-background px-3" aria-label="봉 주기">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {CRYPTO_TIMEFRAMES.map((tf) => (
+                <SelectItem key={tf} value={tf}>
+                  {timeframeLabel(tf)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+      </div>
+
+      <Card>
+        <CardContent className="space-y-3 py-4">
+          <Field label="코인 단기 전략">
+            <Select
+              value={request.strategyId}
+              onValueChange={(value) => {
+                const next = CRYPTO_STRATEGIES.find((item) => item.id === value);
+                if (!next) return;
+                setRequest((prev) =>
+                  cryptoBacktestRequestSchema.parse({
+                    ...prev,
+                    strategyId: next.id,
+                    timeframe: next.timeframes.includes(prev.timeframe)
+                      ? prev.timeframe
+                      : next.defaultTimeframe,
+                    parameters: { ...next.defaults },
+                  }),
+                );
+                setValidation("");
+              }}
+            >
+              <SelectTrigger className="w-full" aria-label="코인 단기 전략">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {CRYPTO_STRATEGIES.map((item) => (
+                  <SelectItem key={item.id} value={item.id}>
+                    {item.name} ({item.regime})
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+          <p className="text-sm">
+            {strategy.entry} {strategy.exit}
+          </p>
+          <p className="text-sm text-muted-foreground">{strategy.caution}</p>
+          <p className="text-xs text-muted-foreground">
+            전략 변경 시 지표·손절·익절 파라미터에 해당 전략의 기본값을 적용합니다. 최대 기간은{" "}
+            {CRYPTO_MAX_BACKTEST_DAYS}일입니다.
+          </p>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {[...strategy.fields, ...CRYPTO_RISK_FIELDS].map((field) => (
+              <div key={field.key}>
+                {numberField(
+                  field.label,
+                  (request.parameters as Record<string, number>)[field.key] ??
+                    strategy.defaults[field.key] ??
+                    0,
+                  (n) => setParam(field.key, n),
+                  String(field.step ?? 1),
+                  { min: field.min, max: field.max },
+                )}
+              </div>
+            ))}
+            {numberField(
+              "초기 자금 (원)",
+              request.initialCash,
+              (n) => setRequest((prev) => ({ ...prev, initialCash: n })),
+              "100000",
+              { min: 10_000, max: 1e15 },
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent className="space-y-3 py-4">
+          <h3 className="font-semibold">체결 및 비용 가정</h3>
+          <p className="text-sm text-muted-foreground">
+            수수료와 슬리피지는 수정 가능한 모의 가정이며, 업비트 최소 주문금액 5,000원·호가
+            단위·수량 소수 8자리를 적용합니다.
+          </p>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {numberField(
+              "수수료 (bps)",
+              request.execution.feeBps,
+              (n) => setExecution("feeBps", n),
+              "0.5",
+              { min: 0, max: 500 },
+            )}
+            {numberField(
+              "슬리피지 (bps)",
+              request.execution.slippageBps,
+              (n) => setExecution("slippageBps", n),
+              "0.5",
+              { min: 0, max: 500 },
+            )}
+            {numberField(
+              "최대 거래대금 참여율 (%)",
+              request.execution.maxParticipationPct,
+              (n) => setExecution("maxParticipationPct", n),
+              "1",
+              { min: 0.5, max: 100 },
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Button
+        disabled={submit.isPending}
+        onClick={() => {
+          const parsed = cryptoBacktestRequestSchema.safeParse(request);
+          if (!parsed.success) {
+            setValidation(parsed.error.issues.map((issue) => issue.message).join(" · "));
+            return;
+          }
+          if (parsed.data.endDate > todayUtc()) {
+            setValidation("종료일은 오늘(UTC)을 초과할 수 없습니다.");
+            return;
+          }
+          setValidation("");
+          submit.mutate(parsed.data);
+        }}
+      >
+        {submit.isPending ? (
+          <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />
+        ) : null}
+        {submit.isPending ? "실행 요청 중…" : "백테스트 실행"}
+      </Button>
+    </div>
+  );
+}
+
+/** 코인 단기 백테스트 상세 화면 — 주식 분봉 상세 화면과 동일한 헤더·KPI·차트·거래표·재현 정보를 사용한다. */
+export function CryptoBacktestDetailPage() {
+  const { id = "" } = useParams();
+  return <CryptoBacktestDetail key={id} id={id} />;
+}
+
+function CryptoBacktestDetail({ id }: { id: string }) {
+  const navigate = useNavigate();
+  const client = useQueryClient();
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const { byMarket } = useCryptoMarketMap();
   const path = `/crypto/backtests/${encodeURIComponent(id)}`;
 
   const detail = useQuery({
     queryKey: ["crypto", "backtest", id],
     queryFn: ({ signal }) => api<CryptoRunDetail>(path, { signal }),
     refetchInterval: (query) =>
-      !query.state.data || isActiveRun(query.state.data.status) ? 3_000 : false,
+      !query.state.data || isActiveRun(query.state.data.status) ? 2_000 : false,
+    refetchIntervalInBackground: false,
   });
 
   const cancel = useMutation({
     mutationFn: () => api<void>(path, { method: "DELETE" }),
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: ["crypto", "backtest", id] });
+      await client.invalidateQueries({ queryKey: ["crypto", "backtests"] });
     },
   });
 
-  const remove = useMutation({
-    mutationFn: () => api<void>(`/crypto/history/${encodeURIComponent(id)}`, { method: "DELETE" }),
-    onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: ["crypto", "backtests"] });
-      void navigate("/backtests/crypto", { replace: true });
+  const clone = useMutation({
+    mutationFn: () => postJson<{ id: string }>(`${path}/clone`, {}),
+    onSuccess: ({ id: nextId }) => {
+      void client.invalidateQueries({ queryKey: ["crypto", "backtests"] });
+      void client.invalidateQueries({ queryKey: ["jobs"] });
+      void navigate(`/backtests/crypto/${encodeURIComponent(nextId)}`);
     },
+    onError: (error) => toast.error(errorText(error)),
   });
 
   const run = detail.data;
   const result = run?.result;
+  const marketInfo = run ? byMarket.get(run.request.market) : undefined;
+  const marketName = marketInfo?.koreanName;
+  const completed = run?.status === "COMPLETED";
+
+  const tradeSummary = useMemo(
+    () => (run && result ? summarizeCryptoTrades(result, run.request) : null),
+    [result, run],
+  );
+  const points = useMemo(
+    () =>
+      result
+        ? downsampleLttb(
+            result.equityCurve.map((point) => ({ tsMs: point.tsMs, value: point.equity })),
+            1000,
+          )
+        : [],
+    [result],
+  );
+
+  const returnPct = result ? result.totalReturn * 100 : null;
+  const mddPct = result ? (result.maxDrawdown > 0 ? -result.maxDrawdown * 100 : 0) : null;
+  const pnl = run && result ? result.finalEquity - run.request.initialCash : null;
 
   return (
-    <div className="space-y-6">
-      <BacktestHeader mode="crypto" />
-      <Link className="text-sm underline" to="/backtests/crypto">
-        ← 코인 단기 백테스트 목록
-      </Link>
+    <div className="min-w-0 space-y-4">
+      <BacktestBreadcrumbs jobId={id} mode="crypto" />
+      {detail.isLoading ? (
+        <div role="status" aria-label="백테스트 불러오는 중" className="space-y-3">
+          <Skeleton className="h-10 w-1/2" />
+          <Skeleton className="h-40 w-full" />
+        </div>
+      ) : null}
+      <ErrorAlert
+        error={
+          detail.error || cancel.error || clone.error || (run?.error ? new Error(run.error) : null)
+        }
+      />
 
-      {detail.isError && (
-        <p role="alert" className="text-destructive">
-          실행 조회 실패: {errorText(detail.error)}
-        </p>
-      )}
-      {detail.isPending && <p className="text-sm text-muted-foreground">조회 중...</p>}
-
-      {run && (
-        <Card>
-          <CardHeader>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <CardTitle>
-                {getCryptoStrategy(run.request.strategyId).name} · {run.request.market} (
-                {run.request.timeframe})
-              </CardTitle>
-              <Badge variant={run.status === "FAILED" ? "destructive" : "secondary"}>
-                {statusLabel[run.status] ?? run.status}
-              </Badge>
-            </div>
-            <CardDescription>
-              {run.request.startDate} ~ {run.request.endDate} · 초기 자금{" "}
-              {money(run.request.initialCash)}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <details className="text-xs text-muted-foreground">
-              <summary className="cursor-pointer">재현 정보 및 파라미터</summary>
-              <div className="mt-2 space-y-1 break-all">
-                <p>
-                  실행 ID: {run.id} · 전략 버전: {run.strategyVersion}
-                  {run.datasetHash ? ` · 캔들 해시: ${run.datasetHash.slice(0, 16)}…` : ""}
-                </p>
-                <p>
-                  수수료 {run.request.execution.feeBps}bps · 슬리피지{" "}
-                  {run.request.execution.slippageBps}bps · 최대 참여율{" "}
-                  {run.request.execution.maxParticipationPct}%
-                </p>
-                <p>파라미터: {JSON.stringify(run.request.parameters)}</p>
-              </div>
-            </details>
-
-            {run.error && (
-              <p role="alert" className="text-sm text-destructive">
-                {run.error}
-              </p>
-            )}
-
-            <div className="flex flex-wrap gap-2">
-              {run.status === "COMPLETED" && result && (
+      {run ? (
+        <>
+          <header className="min-w-0 space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-semibold">
+                {getCryptoStrategy(run.request.strategyId).name}
+              </h2>
+              {run.status !== "COMPLETED" ? (
+                <span className="text-sm text-muted-foreground">
+                  {statusLabel[run.status] ?? run.status}
+                </span>
+              ) : null}
+              {completed && result ? (
                 <Button
+                  variant="outline"
                   onClick={() =>
                     void navigate(`/trading/crypto?source=${encodeURIComponent(run.id)}`)
                   }
                 >
-                  이 설정으로 모의투자 만들기
+                  이 설정으로 매매 준비
                 </Button>
-              )}
-              {isActiveRun(run.status) ? (
-                <Button
-                  variant="outline"
-                  disabled={cancel.isPending}
-                  onClick={() => cancel.mutate()}
-                >
-                  실행 취소
-                </Button>
-              ) : (
-                <Button
-                  variant="outline"
-                  disabled={remove.isPending}
-                  onClick={() => remove.mutate()}
-                >
-                  기록 삭제
-                </Button>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      {result && (
-        <>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
-            <Metric
-              label="총 수익률"
-              value={pct(result.totalReturn)}
-              tone={
-                result.totalReturn > 0
-                  ? "profit"
-                  : result.totalReturn < 0
-                    ? "loss"
-                    : undefined
-              }
-            />
-            <Metric
-              label="MDD"
-              value={`${(-result.maxDrawdown * 100 || 0).toFixed(2)}%`}
-              tone={result.maxDrawdown > 0 ? "loss" : undefined}
-            />
-            <Metric label="최종 자산" value={money(result.finalEquity)} />
-            <Metric label="완료 거래" value={`${result.completedTrades}회`} />
-            <Metric label="승률" value={`${(result.winRate * 100).toFixed(1)}%`} />
-            <Metric label="누적 수수료" value={money(result.totalFees)} />
-          </div>
-
-          {result.warnings.length > 0 && (
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-sm">실행 경고 ({result.warnings.length}건)</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-1 text-xs text-muted-foreground">
-                {result.warnings.map((w, i) => (
-                  <p key={i}>{w}</p>
-                ))}
-              </CardContent>
-            </Card>
-          )}
-
-          <EquityChart
-            points={result.equityCurve.map((p) => ({ tsMs: p.tsMs, value: p.equity }))}
-            summary={`확정 캔들 평가 · ${result.processedBars.toLocaleString("ko-KR")}봉`}
-          />
-
-          <Card>
-            <CardHeader>
-              <CardTitle>거래 내역 ({result.trades.length}건)</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b text-left text-xs text-muted-foreground">
-                      <th className="py-2 pr-3">체결 시각</th>
-                      <th className="py-2 pr-3">구분</th>
-                      <th className="py-2 pr-3">사유</th>
-                      <th className="py-2 pr-3 text-right">수량</th>
-                      <th className="py-2 pr-3 text-right">체결가</th>
-                      <th className="py-2 pr-3 text-right">수수료</th>
-                      <th className="py-2 text-right">실현 손익</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {result.trades.map((trade) => (
-                      <tr key={trade.id} className="border-b">
-                        <td className="py-2 pr-3 whitespace-nowrap text-xs">
-                          {dateTime(trade.filledAtMs)}
-                        </td>
-                        <td className="py-2 pr-3">
-                          <Badge variant={trade.side === "BUY" ? "default" : "secondary"}>
-                            {trade.side === "BUY" ? "매수" : "매도"}
-                          </Badge>
-                        </td>
-                        <td className="py-2 pr-3 text-xs">{cryptoReasonLabel(trade.reason)}</td>
-                        <td className="py-2 pr-3 text-right tabular-nums">
-                          {trade.quantity.toLocaleString("ko-KR", { maximumFractionDigits: 8 })}
-                        </td>
-                        <td className="py-2 pr-3 text-right tabular-nums">{money(trade.price)}</td>
-                        <td className="py-2 pr-3 text-right tabular-nums">{money(trade.fee)}</td>
-                        <td
-                          className={`py-2 text-right tabular-nums ${
-                            trade.pnl !== null && trade.pnl > 0
-                              ? "text-gain"
-                              : trade.pnl !== null && trade.pnl < 0
-                                ? "text-loss"
-                                : "text-muted-foreground"
-                          }`}
-                        >
-                          {trade.pnl === null ? "—" : money(trade.pnl)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                {result.trades.length === 0 && (
-                  <p className="py-4 text-sm text-muted-foreground">거래 내역이 없습니다.</p>
+              ) : null}
+              <div
+                className={cn(
+                  "flex flex-wrap items-center gap-2",
+                  isActiveRun(run.status) ? "ml-auto" : "w-full justify-end sm:ml-auto sm:w-auto",
+                )}
+              >
+                {isActiveRun(run.status) ? (
+                  <Button
+                    variant="outline"
+                    className="h-11"
+                    disabled={cancel.isPending}
+                    onClick={() => cancel.mutate()}
+                  >
+                    실행 취소
+                  </Button>
+                ) : (
+                  <ResultActions
+                    onClone={() => clone.mutate()}
+                    clonePending={clone.isPending}
+                    reconfigureHref={`/backtests/crypto/new?clone=${encodeURIComponent(run.id)}`}
+                    exportHref={
+                      completed && result
+                        ? `/api/v1/crypto/backtests/${encodeURIComponent(run.id)}/export`
+                        : undefined
+                    }
+                    onDelete={() => setDeleteOpen(true)}
+                  />
                 )}
               </div>
+            </div>
+            <p
+              className="max-w-full overflow-x-auto whitespace-nowrap pb-1 text-sm text-muted-foreground"
+              aria-label="백테스트 실행 정보"
+            >
+              {marketName ? `${marketName} (${run.request.market})` : run.request.market} ·{" "}
+              {timeframeLabel(run.request.timeframe)} · {run.request.startDate} ~{" "}
+              {run.request.endDate} · 생성 {formatKstTime(run.createdAtMs)}
+            </p>
+          </header>
+
+          {isActiveRun(run.status) && !detail.isError ? (
+            <BacktestProgressCard
+              label={cancel.isPending ? "취소 요청 중" : (statusLabel[run.status] ?? run.status)}
+            >
+              <p className="text-xs text-muted-foreground">
+                {run.status === "COLLECTING"
+                  ? "업비트 확정 분봉을 확인하고 필요한 데이터를 수집하고 있습니다."
+                  : run.status === "QUEUED"
+                    ? "실행 순서를 기다리고 있습니다."
+                    : "확정 분봉으로 전략을 계산하고 있습니다."}
+              </p>
+            </BacktestProgressCard>
+          ) : null}
+        </>
+      ) : null}
+
+      {completed && run && result && tradeSummary ? (
+        <>
+          <section
+            aria-label="성과 요약"
+            className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6"
+          >
+            {[
+              {
+                label: "누적 수익률",
+                value: formatSignedPct(returnPct),
+                className: pnlClass(returnPct),
+              },
+              { label: "손익", value: formatSignedKrw(pnl), className: pnlClass(pnl) },
+              { label: "MDD", value: formatSignedPct(mddPct), className: pnlClass(mddPct) },
+              {
+                label: "Sharpe",
+                value: formatNumber(result.sharpe),
+                className: sharpeClass(result.sharpe),
+              },
+              {
+                label: "승률 (매도 체결 기준)",
+                value:
+                  result.completedTrades === 0
+                    ? "—"
+                    : `${(result.winRate * 100).toFixed(1)}%`,
+                className: "",
+              },
+              {
+                label: "매도 체결 수",
+                value: `${result.completedTrades}건`,
+                className: "",
+              },
+            ].map((card) => (
+              <Card key={card.label}>
+                <CardContent className="px-4 py-3">
+                  <p className="text-xs text-muted-foreground">{card.label}</p>
+                  <p className={cn("break-words text-lg font-semibold tabular-nums", card.className)}>
+                    {card.value}
+                  </p>
+                </CardContent>
+              </Card>
+            ))}
+            <Card className="col-span-full">
+              <CardContent className="grid grid-cols-2 gap-4 px-4 py-3" aria-label="비용 및 보유기간">
+                <div className="min-w-0">
+                  <p className="text-xs text-muted-foreground">누적 수수료</p>
+                  <p className="break-words text-lg font-semibold tabular-nums">
+                    {formatKrw(result.totalFees)}
+                  </p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    수수료 {run.request.execution.feeBps}bp · 슬리피지{" "}
+                    {run.request.execution.slippageBps}bp (체결가 반영)
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs text-muted-foreground">평균 보유</p>
+                  <p className="text-lg font-semibold tabular-nums">
+                    {tradeSummary.averageHoldingMs === null
+                      ? "—"
+                      : formatDuration(tradeSummary.averageHoldingMs)}
+                  </p>
+                  <p className="mt-1 text-xs text-muted-foreground">매도 체결 기준</p>
+                </div>
+              </CardContent>
+            </Card>
+          </section>
+
+          <ExperimentSummary jobId={id} mode="crypto" />
+
+          <EquityChart
+            points={points}
+            formatTimestamp={formatKstTime}
+            formatTick={(ts) =>
+              formatKstTime(ts).slice(
+                run.request.startDate === run.request.endDate ? 11 : 5,
+                run.request.startDate === run.request.endDate ? 16 : 10,
+              )
+            }
+            summary={`초기 ${formatKrw(run.request.initialCash)} → 최종 ${formatKrw(result.finalEquity)} (${formatSignedPct(returnPct)})${
+              result.equityCurve.length > points.length
+                ? ` · ${result.equityCurve.length.toLocaleString("ko-KR")}포인트를 ${points.length}포인트로 축약 표시`
+                : ""
+            }`}
+          />
+
+          <CryptoTradesSection result={result} request={run.request} marketName={marketName} />
+
+          <CryptoReproductionInfo run={run} />
+
+          <Card aria-label="시세 및 체결 참고">
+            <CardHeader>
+              <CardTitle className="text-base">시세 및 체결 참고</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3 text-sm text-muted-foreground">
+              {tradeSummary.openPosition ? (
+                <p role="alert" className="text-destructive">
+                  미청산 수량{" "}
+                  {tradeSummary.openPosition.quantity.toLocaleString("ko-KR", {
+                    maximumFractionDigits: 8,
+                  })}
+                  개 · 미청산 손익은 최종 자산에 포함되며 승률과 매도 체결 수에서는 제외됩니다.
+                </p>
+              ) : null}
+              <ul className="list-disc space-y-2 pl-4">
+                {result.warnings.map((warning) => (
+                  <li role="alert" key={warning}>
+                    {warning}
+                  </li>
+                ))}
+                <li>
+                  업비트 KRW 현물 24시간 확정 분봉 종가로 신호를 만들고 다음 확정 봉 시가 기준으로
+                  체결을 모사합니다.
+                </li>
+                <li>
+                  거래 표의 비용은 매수·매도 수수료 합계이며, 슬리피지는 체결가에 이미 반영되어
+                  있습니다.
+                </li>
+                <li>
+                  백테스트 기간은 UTC 일자 기준이며 화면 시각은 한국 표준시(KST)로 표시합니다.
+                </li>
+              </ul>
+              <p>
+                전략 버전 v{run.strategyVersion} ·{" "}
+                {result.processedBars.toLocaleString("ko-KR")}개 분봉 처리
+              </p>
             </CardContent>
           </Card>
         </>
-      )}
+      ) : null}
+
+      {deleteOpen ? (
+        <CryptoDeleteDialog
+          ids={[id]}
+          onClose={() => setDeleteOpen(false)}
+          onDeleted={() => {
+            client.removeQueries({ queryKey: ["crypto", "backtest", id], exact: true });
+            setDeleteOpen(false);
+            void navigate("/backtests/crypto");
+          }}
+        />
+      ) : null}
     </div>
-  );
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <Label className="grid gap-1.5 text-xs">
-      <span>{label}</span>
-      {children}
-    </Label>
-  );
-}
-
-function NumberField({
-  label,
-  value,
-  min,
-  max,
-  step,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  min: number;
-  max?: number;
-  step?: number;
-  onChange: (value: number) => void;
-}) {
-  return (
-    <Field label={label}>
-      <Input
-        type="number"
-        min={min}
-        max={max}
-        step={step ?? "any"}
-        value={Number.isNaN(value) ? "" : value}
-        onChange={(e) => onChange(e.target.value === "" ? NaN : Number(e.target.value))}
-      />
-    </Field>
-  );
-}
-
-function Metric({
-  label,
-  value,
-  tone,
-}: {
-  label: string;
-  value: string;
-  tone?: "profit" | "loss";
-}) {
-  return (
-    <Card>
-      <CardContent className="pt-5">
-        <p className="text-xs text-muted-foreground">{label}</p>
-        <p
-          className={`mt-1 text-lg font-semibold tabular-nums ${
-            tone === "profit" ? "text-gain" : tone === "loss" ? "text-loss" : ""
-          }`}
-        >
-          {value}
-        </p>
-      </CardContent>
-    </Card>
   );
 }
