@@ -20,11 +20,7 @@ export const CRYPTO_TIMEFRAME_MS: Readonly<Record<CryptoTimeframe, number>> = {
 /** 1단계 최대 백테스트 기간(일). 5분봉 기준 약 51,840봉 이내로 제한한다. */
 export const CRYPTO_MAX_BACKTEST_DAYS = 180;
 
-export const CRYPTO_STRATEGY_IDS = [
-  "crypto-donchian-breakout",
-  "crypto-rolling-vwap",
-  "crypto-bollinger-rsi",
-] as const;
+export const CRYPTO_STRATEGY_IDS = ["crypto-donchian-breakout"] as const;
 export type CryptoStrategyId = (typeof CRYPTO_STRATEGY_IDS)[number];
 
 export const cryptoMarketSchema = z
@@ -41,7 +37,7 @@ const cryptoCommonRiskSchema = z.object({
   /** 진입가 대비 손절 기준(%). */
   stopLossPct: z.number().finite().min(0.2).max(30).default(2),
   /** 진입가 대비 익절 기준(%). 0이면 고정 익절을 사용하지 않는다. */
-  takeProfitPct: z.number().finite().min(0).max(100).default(5),
+  takeProfitPct: z.number().finite().min(0).max(100).default(6),
   /** 진입 후 최고가 대비 트레일링 스탑(%). 0이면 사용하지 않는다. */
   trailingStopPct: z.number().finite().min(0).max(30).default(2),
   /** 청산 후 동일 종목 재진입 대기 시간(분). */
@@ -53,29 +49,12 @@ const cryptoCommonRiskSchema = z.object({
 });
 
 export const cryptoDonchianParamsSchema = cryptoCommonRiskSchema.extend({
-  breakoutBars: z.number().int().min(5).max(120).default(20),
+  breakoutBars: z.number().int().min(5).max(120).default(40),
   exitChannelBars: z.number().int().min(3).max(60).default(10),
   breakoutBps: z.number().finite().min(0).max(200).default(10),
   volumeBars: z.number().int().min(5).max(120).default(20),
-  volumeMultiplier: z.number().finite().min(0.5).max(10).default(1.3),
-  trendEmaBars: z.number().int().min(0).max(240).default(50),
-});
-
-export const cryptoRollingVwapParamsSchema = cryptoCommonRiskSchema.extend({
-  vwapBars: z.number().int().min(12).max(288).default(96),
-  trendEmaBars: z.number().int().min(5).max(200).default(20),
-  volumeBars: z.number().int().min(3).max(120).default(12),
-  volumeMultiplier: z.number().finite().min(0.5).max(10).default(1.2),
-});
-
-export const cryptoBollingerRsiParamsSchema = cryptoCommonRiskSchema.extend({
-  bandPeriod: z.number().int().min(5).max(120).default(20),
-  bandStdDev: z.number().finite().min(1).max(3.5).default(2),
-  rsiPeriod: z.number().int().min(2).max(60).default(14),
-  oversold: z.number().finite().min(5).max(45).default(30),
-  recoveryBars: z.number().int().min(1).max(10).default(3),
-  trendEmaBars: z.number().int().min(0).max(240).default(100),
-  maxBelowEmaPct: z.number().finite().min(0).max(30).default(5),
+  volumeMultiplier: z.number().finite().min(0.5).max(10).default(2),
+  trendEmaBars: z.number().int().min(0).max(240).default(200),
 });
 
 export const cryptoExecutionSchema = z.object({
@@ -102,23 +81,11 @@ const baseRequestFields = {
   }),
 };
 
-const rawCryptoBacktestRequestSchema = z.discriminatedUnion("strategyId", [
-  z.object({
-    ...baseRequestFields,
-    strategyId: z.literal("crypto-donchian-breakout"),
-    parameters: cryptoDonchianParamsSchema,
-  }),
-  z.object({
-    ...baseRequestFields,
-    strategyId: z.literal("crypto-rolling-vwap"),
-    parameters: cryptoRollingVwapParamsSchema,
-  }),
-  z.object({
-    ...baseRequestFields,
-    strategyId: z.literal("crypto-bollinger-rsi"),
-    parameters: cryptoBollingerRsiParamsSchema,
-  }),
-]);
+const rawCryptoBacktestRequestSchema = z.object({
+  ...baseRequestFields,
+  strategyId: z.literal("crypto-donchian-breakout"),
+  parameters: cryptoDonchianParamsSchema,
+});
 
 export const cryptoBacktestRequestSchema = rawCryptoBacktestRequestSchema.superRefine((input, ctx) => {
   if (input.startDate > input.endDate) {
@@ -138,32 +105,17 @@ export const cryptoBacktestRequestSchema = rawCryptoBacktestRequestSchema.superR
       message: `백테스트 기간은 최대 ${CRYPTO_MAX_BACKTEST_DAYS}일입니다`,
     });
   }
-  if (
-    input.strategyId === "crypto-donchian-breakout" &&
-    input.parameters.exitChannelBars >= input.parameters.breakoutBars
-  ) {
+  if (input.parameters.exitChannelBars >= input.parameters.breakoutBars) {
     ctx.addIssue({
       code: "custom",
       path: ["parameters", "exitChannelBars"],
       message: "청산 채널 기간은 돌파 채널 기간보다 짧아야 합니다",
     });
   }
-  if (
-    input.strategyId === "crypto-bollinger-rsi" &&
-    input.parameters.bandStdDev > Math.sqrt(input.parameters.bandPeriod - 1)
-  ) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["parameters", "bandStdDev"],
-      message: "현재 볼린저 기간과 표준편차 배수로는 하단 밴드에 도달할 수 없습니다",
-    });
-  }
 });
 
 export type CryptoBacktestRequest = z.infer<typeof cryptoBacktestRequestSchema>;
 export type CryptoDonchianParams = z.infer<typeof cryptoDonchianParamsSchema>;
-export type CryptoRollingVwapParams = z.infer<typeof cryptoRollingVwapParamsSchema>;
-export type CryptoBollingerRsiParams = z.infer<typeof cryptoBollingerRsiParamsSchema>;
 
 /** 업비트 원화 마켓 종목 정보. */
 export interface UpbitKrwMarket {
@@ -190,10 +142,6 @@ export type CryptoCandle = z.infer<typeof cryptoCandleSchema>;
 export const CRYPTO_SIGNAL_REASONS = [
   "DONCHIAN_BREAKOUT",
   "DONCHIAN_EXIT",
-  "VWAP_RECLAIM",
-  "VWAP_EXIT",
-  "BOLLINGER_RSI_ENTRY",
-  "BOLLINGER_EXIT",
   "STOP_LOSS",
   "TRAILING_STOP",
   "TAKE_PROFIT",

@@ -729,6 +729,14 @@ function CryptoNewEditor({
           </Select>
         </Field>
       </div>
+      {request.timeframe === "5m" || request.timeframe === "15m" ? (
+        <Alert role="status">
+          <AlertDescription>
+            {timeframeLabel(request.timeframe)} 주기는 거래 빈도가 높아 수수료·슬리피지 부담이 크게
+            누적됩니다. 1시간봉(1h) 사용을 권장합니다.
+          </AlertDescription>
+        </Alert>
+      ) : null}
 
       <Card>
         <CardContent className="space-y-3 py-4">
