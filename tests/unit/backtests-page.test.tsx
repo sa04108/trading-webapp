@@ -11,7 +11,7 @@ import {
   BacktestJobCard,
   deletableBacktestIds,
 } from '../../src/web/features/backtests/backtests-page.js';
-import { toggleHistorySelection } from '../../src/web/features/backtests/history-editing.js';
+import { resolveHistoryGroupSelection } from '../../src/web/features/backtests/history-editing.js';
 import type {
   BacktestMetrics,
   JobSummary,
@@ -152,7 +152,7 @@ describe('백테스트 목록', () => {
     expect(html).not.toContain('role="progressbar"');
   });
 
-  it('편집 시 종료된 항목만 전체 선택하고, 다시 누르면 선택을 해제한다', () => {
+  it('편집 시 전략 전체 선택은 페이지 범위를 넘어 서버 집계를 사용하고 제외 항목을 반영한다', () => {
     const ids = deletableBacktestIds([
       job('completed', 'COMPLETED'),
       job('failed', 'FAILED'),
@@ -160,8 +160,47 @@ describe('백테스트 목록', () => {
     ]);
 
     expect(ids).toEqual(['completed', 'failed']);
-    expect([...toggleHistorySelection(new Set(), ids)]).toEqual(ids);
-    expect(toggleHistorySelection(new Set(ids), ids).size).toBe(0);
+
+    const allSelected = resolveHistoryGroupSelection(
+      'range-breakout',
+      { editing: true, all: true, ids: new Set() },
+      ids,
+      12,
+      12,
+    );
+    expect(allSelected.count).toBe(12);
+    expect(allSelected.checked).toBe(true);
+    expect(allSelected.isSelected('completed')).toBe(true);
+    expect(allSelected.isSelected('page-2-job')).toBe(true);
+    expect(allSelected.request()).toEqual({ all: true, strategyId: 'range-breakout', excludeIds: [] });
+
+    const withExclude = resolveHistoryGroupSelection(
+      'range-breakout',
+      { editing: true, all: true, ids: new Set(['completed']) },
+      ids,
+      12,
+      11,
+    );
+    expect(withExclude.count).toBe(11);
+    expect(withExclude.checked).toBe('indeterminate');
+    expect(withExclude.isSelected('completed')).toBe(false);
+    expect(withExclude.isSelected('failed')).toBe(true);
+    expect(withExclude.request()).toEqual({
+      all: true,
+      strategyId: 'range-breakout',
+      excludeIds: ['completed'],
+    });
+
+    const partial = resolveHistoryGroupSelection(
+      'range-breakout',
+      { editing: true, all: false, ids: new Set(['completed']) },
+      ids,
+      12,
+      12,
+    );
+    expect(partial.count).toBe(1);
+    expect(partial.checked).toBe('indeterminate');
+    expect(partial.request()).toEqual({ ids: ['completed'] });
   });
 
   it('목록에서 원본과 기록된 실험 화면으로 이동한다', () => {

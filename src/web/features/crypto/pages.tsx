@@ -69,7 +69,7 @@ import {
   historyPeriod,
   useHistoryControls,
 } from "../backtests/history-controls";
-import { useHistoryEditing } from "../backtests/history-editing";
+import { useHistoryEditing, type StrategySelectionRequest } from "../backtests/history-editing";
 import { HistoryResultCard, HistoryResultDetails } from "../backtests/history-result-card";
 import { HistoryLayout, HistoryMetricCells, HistoryTable } from "../backtests/history-table";
 import { useHistoryTablePreferences } from "../backtests/history-table-preferences";
@@ -183,7 +183,7 @@ export function CryptoBacktestsPage() {
   const tablePreferences = useHistoryTablePreferences();
   const columns = tablePreferences.visibleColumns.map((column) => column.id);
   const historyEditing = useHistoryEditing();
-  const [deletion, setDeletion] = useState<{ strategyId: string; ids: string[] } | null>(null);
+  const [deletion, setDeletion] = useState<{ strategyId: string; selection: StrategySelectionRequest; count: number } | null>(null);
   const { byMarket } = useCryptoMarketMap();
 
   const groups = useQuery({
@@ -195,23 +195,44 @@ export function CryptoBacktestsPage() {
   const limit = controls.view === "cards" ? 6 : 10;
   const pages = useHistoryQueries({
     queries: (groups.data?.groups ?? []).map((group) => {
+      const offset = (controls.page(group.strategyId) - 1) * limit;
+      const excludeIds = historyEditing.excludeIds(group.strategyId);
       const params = new URLSearchParams({
         strategyId: group.strategyId,
         sort: controls.sort,
         dir: controls.dir,
         limit: String(limit),
-        offset: String((controls.page(group.strategyId) - 1) * limit),
+        offset: String(offset),
       });
       const scope = new URLSearchParams(params);
       scope.delete("offset");
       return {
         placeholderKey: group.strategyId,
         placeholderScope: scope.toString(),
-        queryKey: ["crypto", "backtests", "history", params.toString()],
+        queryKey: excludeIds.length
+          ? ["crypto", "backtests", "history", params.toString(), excludeIds]
+          : ["crypto", "backtests", "history", params.toString()],
         queryFn: ({ signal }) =>
-          api<{ runs: CryptoRunSummary[]; total: number }>(`/crypto/backtests?${params}`, {
-            signal,
-          }),
+          excludeIds.length
+            ? api<{ runs: CryptoRunSummary[]; total: number; deletableCount?: number; selectionCount?: number }>(
+                "/crypto/backtests/list",
+                {
+                  method: "POST",
+                  body: JSON.stringify({
+                    strategyId: group.strategyId,
+                    sort: controls.sort,
+                    dir: controls.dir,
+                    limit,
+                    offset,
+                    excludeIds,
+                  }),
+                  signal,
+                },
+              )
+            : api<{ runs: CryptoRunSummary[]; total: number; deletableCount?: number; selectionCount?: number }>(
+                `/crypto/backtests?${params}`,
+                { signal },
+              ),
         enabled: !controls.collapsed(group.strategyId),
         refetchInterval: 5_000,
       };
@@ -264,7 +285,8 @@ export function CryptoBacktestsPage() {
       ) : null}
       {deletion ? (
         <CryptoDeleteDialog
-          ids={deletion.ids}
+          selection={deletion.selection}
+          count={deletion.count}
           onClose={() => setDeletion(null)}
           onDeleted={() => {
             historyEditing.setEditing(deletion.strategyId, false);
@@ -275,7 +297,6 @@ export function CryptoBacktestsPage() {
       <HistoryLayout columns={columns} view={controls.view}>
         {(groups.data?.groups ?? []).map((group, index) => {
           const query = pages[index];
-          const { editing, selected } = historyEditing.state(group.strategyId);
           const runs =
             controls.collapsed(group.strategyId) || query?.isPlaceholderData
               ? []
@@ -283,7 +304,11 @@ export function CryptoBacktestsPage() {
           const deletableIds = runs
             .filter((run) => !isActiveRun(run.status))
             .map((run) => run.id);
-          const selectedIds = deletableIds.filter((id) => selected.has(id));
+          const excludeIds = historyEditing.excludeIds(group.strategyId);
+          const deletableTotal = query?.data?.deletableCount ?? deletableIds.length;
+          const selectionCount = query?.data?.selectionCount ?? Math.max(0, deletableTotal - excludeIds.length);
+          const groupSelection = historyEditing.forGroup(group.strategyId, deletableIds, deletableTotal, selectionCount);
+          const { editing } = groupSelection;
           const strategy = CRYPTO_STRATEGIES.find((item) => item.id === group.strategyId);
           const name = strategy?.name ?? group.strategyId;
 
@@ -303,13 +328,18 @@ export function CryptoBacktestsPage() {
                     }
                     historyEditing.setEditing(group.strategyId, value);
                   }}
-                  total={deletableIds.length}
-                  selected={selectedIds.length}
+                  total={deletableTotal}
+                  selected={groupSelection.count}
+                  checked={groupSelection.checked}
                   pending={deletion !== null}
                   selectionDisabled={query?.isPlaceholderData}
-                  onToggleAll={() => historyEditing.toggleAll(group.strategyId, deletableIds)}
+                  onToggleAll={(checked) => historyEditing.toggleAll(group.strategyId, checked)}
                   onRemoveSelected={() =>
-                    setDeletion({ strategyId: group.strategyId, ids: selectedIds })
+                    setDeletion({
+                      strategyId: group.strategyId,
+                      selection: groupSelection.request(),
+                      count: groupSelection.count,
+                    })
                   }
                 />
               }
@@ -330,6 +360,7 @@ export function CryptoBacktestsPage() {
                     const marketLabel = marketInfo
                       ? `${marketInfo.koreanName} (${run.request.market})`
                       : run.request.market;
+                    const runDeletable = !isActiveRun(run.status);
                     return (
                       <div key={run.id} className="min-w-0 max-w-[360px]">
                         <HistoryResultCard
@@ -346,8 +377,8 @@ export function CryptoBacktestsPage() {
                           }
                           summary={extrasById.get(run.id)}
                           editing={editing}
-                          selected={selected.has(run.id)}
-                          deletable={!isActiveRun(run.status)}
+                          selected={runDeletable && groupSelection.isSelected(run.id)}
+                          deletable={runDeletable}
                           selectionDisabled={deletion !== null || query?.isPlaceholderData}
                           onToggle={() => historyEditing.toggleOne(group.strategyId, run.id)}
                           error={run.error}
@@ -365,6 +396,7 @@ export function CryptoBacktestsPage() {
                     const marketInfo = byMarket.get(run.request.market);
                     const pctMetrics =
                       run.status === "COMPLETED" ? toMetricsPct(run.metrics) : undefined;
+                    const runDeletable = !isActiveRun(run.status);
                     return (
                       <TableRow key={run.id}>
                         <TableCell className="sticky left-0 z-10 bg-background py-3 align-top whitespace-normal">
@@ -372,14 +404,14 @@ export function CryptoBacktestsPage() {
                             {editing ? (
                               <>
                                 <Checkbox
-                                  checked={selected.has(run.id)}
+                                  checked={runDeletable && groupSelection.isSelected(run.id)}
                                   disabled={
-                                    isActiveRun(run.status) ||
+                                    !runDeletable ||
                                     deletion !== null ||
                                     query?.isPlaceholderData
                                   }
-                                  onCheckedChange={() =>
-                                    historyEditing.toggleOne(group.strategyId, run.id)
+                                  onCheckedChange={(checked) =>
+                                    historyEditing.toggleOne(group.strategyId, run.id, checked)
                                   }
                                   aria-label={`${formatKstTime(run.createdAtMs)} 백테스트 선택`}
                                 />
@@ -447,7 +479,7 @@ export function CryptoBacktestsPage() {
                   pending={query.isPlaceholderData}
                   onPage={(page) => {
                     controls.setPage(group.strategyId, page);
-                    historyEditing.clear(group.strategyId);
+                    historyEditing.changePage(group.strategyId);
                   }}
                 />
               ) : null}

@@ -371,6 +371,7 @@ export function HistoryEditActions({
   onEditingChange,
   total,
   selected,
+  checked,
   pending,
   selectionDisabled = false,
   onToggleAll,
@@ -380,9 +381,10 @@ export function HistoryEditActions({
   onEditingChange: (editing: boolean) => void;
   total: number;
   selected: number;
+  checked?: boolean | "indeterminate";
   pending: boolean;
   selectionDisabled?: boolean;
-  onToggleAll: () => void;
+  onToggleAll: (checked: boolean | "indeterminate") => void;
   onRemoveSelected: () => void;
 }) {
   return (
@@ -391,7 +393,7 @@ export function HistoryEditActions({
         <>
           <label className="flex shrink-0 items-center gap-2 whitespace-nowrap text-sm text-muted-foreground">
             <Checkbox
-              checked={selected > 0 && selected < total ? "indeterminate" : total > 0 && selected === total}
+              checked={checked ?? (selected > 0 && selected < total ? "indeterminate" : total > 0 && selected === total)}
               disabled={pending || selectionDisabled || total === 0}
               onCheckedChange={onToggleAll}
               aria-label="전체 선택"

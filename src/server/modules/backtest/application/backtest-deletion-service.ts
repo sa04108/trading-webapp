@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { sql, type SQL } from "drizzle-orm";
 import type { AppDatabase } from "../../../../runtime/shared/db/database.js";
-import type { BacktestDeletionPreview } from "../../../../shared/schemas/backtest-deletion.js";
+import type {
+  BacktestDeletionPreview,
+  BacktestDeletionRequest,
+} from "../../../../shared/schemas/backtest-deletion.js";
 
 type Mode = "daily" | "intraday";
 type Row = { id: string; status: string; ownerId?: string };
@@ -23,19 +26,60 @@ export class BacktestDeletionService {
     return this.db.transaction(() => this.summary(owner, mode, ids, this.plan(owner, mode, ids)));
   }
 
-  delete(owner: string, mode: Mode, ids: string[], token?: string): BacktestDeletionPreview {
+  /** 개별 ID 목록 또는 전략 전체 선택({ all: true, strategyId, excludeIds })의 삭제 범위를 계산한다. */
+  previewSelection(owner: string, target: BacktestDeletionRequest): BacktestDeletionPreview {
     return this.db.transaction(() => {
-      const plan = this.plan(owner, mode, ids), summary = this.summary(owner, mode, ids, plan);
+      const ids = this.resolveTargetIds(owner, target);
+      return this.summary(owner, target.mode, ids, this.plan(owner, target.mode, ids));
+    });
+  }
+
+  delete(owner: string, mode: Mode, ids: string[], token?: string): BacktestDeletionPreview {
+    return this.deleteSelection(owner, { mode, ids }, token);
+  }
+
+  /** 개별 ID 목록 또는 전략 전체 선택을 단일 트랜잭션에서 검증·삭제한다. */
+  deleteSelection(owner: string, target: BacktestDeletionRequest, token?: string): BacktestDeletionPreview {
+    return this.db.transaction(() => {
+      const ids = this.resolveTargetIds(owner, target);
+      const plan = this.plan(owner, target.mode, ids), summary = this.summary(owner, target.mode, ids, plan);
       if (token !== undefined && token !== summary.token) throw new BacktestDeletionError("연결된 기록이 변경되었습니다. 삭제 내용을 다시 확인하세요.");
       if (summary.blockers.length) throw new BacktestDeletionError(summary.blockers.join(" "));
+      if (plan.jobs.size === 0) return summary;
       // 모든 소유권·실행 상태를 검증한 다음 참조를 먼저 끊는다. 실패하면 전체를 롤백한다.
-      if (mode === "daily") this.hooks.beforeDeleteDaily?.([...plan.jobs]);
+      if (target.mode === "daily") this.hooks.beforeDeleteDaily?.([...plan.jobs]);
       this.remove("configuration_searches", plan.searches);
-      this.remove(mode === "daily" ? "backtest_validations" : "intraday_validations", plan.validations);
-      this.remove(mode === "daily" ? "backtest_jobs" : "intraday_runs", plan.jobs);
-      if (mode === "daily") this.hooks.collectPreparations?.();
+      this.remove(target.mode === "daily" ? "backtest_validations" : "intraday_validations", plan.validations);
+      this.remove(target.mode === "daily" ? "backtest_jobs" : "intraday_runs", plan.jobs);
+      if (target.mode === "daily") this.hooks.collectPreparations?.();
       return summary;
     }, { behavior: "immediate" });
+  }
+
+  private resolveTargetIds(owner: string, target: BacktestDeletionRequest): string[] {
+    if ("ids" in target) return target.ids;
+    const excludeClause = target.excludeIds.length
+      ? sql`AND id NOT IN (SELECT value FROM json_each(${JSON.stringify(target.excludeIds)}))`
+      : sql``;
+    if (target.mode === "daily") {
+      return this.db.all<{ id: string }>(sql`
+        SELECT id FROM backtest_jobs
+        WHERE strategy_id = ${target.strategyId}
+          AND status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'INTERRUPTED')
+          AND NOT EXISTS (SELECT 1 FROM backtest_validation_trials v WHERE v.job_id = backtest_jobs.id)
+          AND NOT EXISTS (SELECT 1 FROM configuration_search_items s WHERE s.job_id = backtest_jobs.id)
+          ${excludeClause}
+      `).map((row) => row.id);
+    }
+    return this.db.all<{ id: string }>(sql`
+      SELECT id FROM intraday_runs
+      WHERE owner_id = ${owner}
+        AND json_extract(request_json, '$.strategyId') = ${target.strategyId}
+        AND status IN ('COMPLETED', 'FAILED', 'CANCELLED')
+        AND NOT EXISTS (SELECT 1 FROM intraday_validation_trials v WHERE v.run_id = intraday_runs.id)
+        AND NOT EXISTS (SELECT 1 FROM configuration_search_items s WHERE s.job_id = intraday_runs.id)
+        ${excludeClause}
+    `).map((row) => row.id);
   }
 
   private remove(table: string, ids: Set<string>): void {

@@ -667,6 +667,31 @@ export class JobQueue {
       .get()!.total;
   }
 
+  /** 전략별 최상위 일봉 백테스트의 전체 건수·삭제 가능 건수·제외 반영 선택 건수를 집계한다. */
+  countTopLevelSelection(
+    strategyId?: string,
+    excludeIds: readonly string[] = [],
+  ): { total: number; deletableCount: number; selectionCount: number } {
+    const deletable = sql`${backtestJobs.status} IN ('COMPLETED', 'FAILED', 'CANCELLED', 'INTERRUPTED')`;
+    const included = excludeIds.length
+      ? sql`${deletable} AND ${backtestJobs.id} NOT IN (SELECT value FROM json_each(${JSON.stringify(excludeIds)}))`
+      : deletable;
+    const row = this.db
+      .select({
+        total: count(),
+        deletableCount: sql<number>`coalesce(sum(CASE WHEN ${deletable} THEN 1 ELSE 0 END), 0)`,
+        selectionCount: sql<number>`coalesce(sum(CASE WHEN ${included} THEN 1 ELSE 0 END), 0)`,
+      })
+      .from(backtestJobs)
+      .where(this.topLevelWhere(strategyId))
+      .get();
+    return {
+      total: row?.total ?? 0,
+      deletableCount: row?.deletableCount ?? 0,
+      selectionCount: row?.selectionCount ?? 0,
+    };
+  }
+
   listTopLevelJobs(
     limit = 50,
     offset = 0,

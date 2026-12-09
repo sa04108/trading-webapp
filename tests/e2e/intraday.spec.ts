@@ -729,18 +729,37 @@ test("분봉 편집은 현재 페이지의 종료된 이력만 삭제한다", as
   await page.route("**/api/v1/intraday/runs/groups", (route) => route.fulfill({ json: {
     groups: ["intraday-ema", "intraday-orb"].map((strategyId) => ({
       strategyId, total: runs.filter((r) => r.request.strategyId === strategyId && !deleted.includes(r.id)).length,
-    })),
+    })).filter((g) => g.total > 0),
   } }));
+  await page.route("**/api/v1/intraday/runs/list", (route) => {
+    const body = route.request().postDataJSON() as { strategyId?: string; offset?: number; limit?: number; excludeIds?: string[] };
+    const rows = runs.filter((r) => r.request.strategyId === body.strategyId && !deleted.includes(r.id));
+    const deletable = rows.filter((r) => r.status !== "RUNNING");
+    const excluded = new Set(body.excludeIds ?? []);
+    const offset = body.offset ?? 0, limit = body.limit ?? 100;
+    return route.fulfill({ json: { runs: rows.slice(offset, offset + limit), total: rows.length, deletableCount: deletable.length, selectionCount: deletable.filter((r) => !excluded.has(r.id)).length } });
+  });
   await page.route("**/api/v1/intraday/runs?**", (route) => {
     const q = new URL(route.request().url()).searchParams;
     const rows = runs.filter((r) => r.request.strategyId === q.get("strategyId") && !deleted.includes(r.id));
+    const deletable = rows.filter((r) => r.status !== "RUNNING");
     const offset = Number(q.get("offset")), limit = Number(q.get("limit"));
-    return route.fulfill({ json: { runs: rows.slice(offset, offset + limit), total: rows.length } });
+    return route.fulfill({ json: { runs: rows.slice(offset, offset + limit), total: rows.length, deletableCount: deletable.length, selectionCount: deletable.length } });
   });
-  await page.route("**/api/v1/backtests/deletion-preview", (route) => route.fulfill({ json: { backtestCount: 2, configurationSearchCount: 0, periodValidationCount: 0, blockers: [], token: "preview" } }));
+  const resolveIntradayIds = (body: { ids?: string[]; all?: true; strategyId?: string; excludeIds?: string[] }) => {
+    if (body.all) {
+      const excluded = new Set(body.excludeIds ?? []);
+      return runs.filter((r) => r.request.strategyId === body.strategyId && r.status !== "RUNNING" && !deleted.includes(r.id) && !excluded.has(r.id)).map((r) => r.id);
+    }
+    return body.ids ?? [];
+  };
+  await page.route("**/api/v1/backtests/deletion-preview", (route) => {
+    const targetIds = resolveIntradayIds(route.request().postDataJSON() as { ids?: string[]; all?: true; strategyId?: string; excludeIds?: string[] });
+    return route.fulfill({ json: { backtestCount: targetIds.length, configurationSearchCount: 0, periodValidationCount: 0, blockers: [], token: "preview" } });
+  });
   await page.route("**/api/v1/backtests/delete", (route) => {
-    const { ids, mode, token } = route.request().postDataJSON() as { ids: string[]; mode: string; token: string };
-    expect(mode).toBe("intraday"); expect(token).toBe("preview"); deleted.push(...ids);
+    const body = route.request().postDataJSON() as { ids?: string[]; all?: true; strategyId?: string; excludeIds?: string[]; mode: string; token: string };
+    expect(body.mode).toBe("intraday"); expect(body.token).toBe("preview"); deleted.push(...resolveIntradayIds(body));
     return route.fulfill({ status: 204 });
   });
   await page.goto("/backtests/intraday?view=table&page.intraday-ema=2");
@@ -753,26 +772,30 @@ test("분봉 편집은 현재 페이지의 종료된 이력만 삭제한다", as
   await expect(other.getByRole("button", { name: "편집", exact: true })).toBeVisible();
   await expect(other.getByRole("checkbox")).toHaveCount(0);
   await group.getByRole("checkbox", { name: "전체 선택", exact: true }).check();
-  await group.getByRole("button", { name: "삭제 (2)", exact: true }).click();
+  await expect(group.getByRole("button", { name: "삭제 (11)", exact: true })).toBeEnabled();
+  await group.getByRole("checkbox", { name: /백테스트 선택$/ }).first().uncheck();
+  await group.getByRole("button", { name: "삭제 (10)", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("백테스트 결과 2개");
+  await expect(dialog).toContainText("백테스트 결과 10개");
   await expect(dialog).not.toContainText("설정 탐색 실험");
   await expect(dialog).not.toContainText("기간검증");
   await dialog.getByRole("button", { name: "삭제", exact: true }).click();
-  await expect.poll(() => [...deleted].sort()).toEqual(["history-10", "history-11"]);
-  await expect(group.locator("tbody > tr")).toHaveCount(10);
+  await expect.poll(() => deleted.length).toBe(10);
+  expect(deleted).not.toContain("history-0");
+  expect(deleted).not.toContain("history-10");
+  await expect(group.locator("tbody > tr")).toHaveCount(2);
   await expect(group.getByRole("button", { name: "편집", exact: true })).toBeVisible();
   await expect(other.locator("tbody > tr")).toHaveCount(1);
   await group.getByRole("button", { name: "편집", exact: true }).click();
-  await expect(group.getByRole("row").filter({ hasText: "진행 중" }).getByRole("checkbox")).toBeDisabled();
+  await expect(group.getByRole("row").filter({ hasText: "실행 중" }).getByRole("checkbox")).toBeDisabled();
   await group.getByRole("checkbox", { name: "전체 선택", exact: true }).check();
-  await expect(group.getByRole("button", { name: "삭제 (9)", exact: true })).toBeEnabled();
+  await expect(group.getByRole("button", { name: "삭제 (1)", exact: true })).toBeEnabled();
   await view.click();
   await expect(view).toBeChecked();
   await expect(group.getByRole("button", { name: "삭제 (0)", exact: true })).toBeDisabled();
   const rowCheckboxes = group.getByRole("checkbox", { name: /백테스트 선택$/ });
-  await expect(rowCheckboxes).toHaveCount(6);
-  await expect(rowCheckboxes.first()).toBeDisabled();
+  await expect(rowCheckboxes).toHaveCount(1);
+  await expect(rowCheckboxes.first()).toBeEnabled();
   await expect(other.getByRole("checkbox")).toHaveCount(0);
 });
 

@@ -1,6 +1,9 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { historyQuerySchema } from "../../../../shared/schemas/backtest-history.js";
+import {
+  historyListBodySchema,
+  historyQuerySchema,
+} from "../../../../shared/schemas/backtest-history.js";
 import {
   intradayPeriodSchema,
   intradaySymbolSchema,
@@ -12,6 +15,12 @@ import {
 } from "../application/intraday-service.js";
 const idSchema = z.object({ id: z.string().uuid() }).strict();
 const runHistoryQuerySchema = historyQuerySchema
+  .extend({ limit: historyQuerySchema.shape.limit.default(100) })
+  .refine(
+    (q) => q.sort !== "cagrPct",
+    "분봉 백테스트의 CAGR은 아직 정의되지 않았습니다.",
+  );
+const runHistoryListBodySchema = historyListBodySchema
   .extend({ limit: historyQuerySchema.shape.limit.default(100) })
   .refine(
     (q) => q.sort !== "cagrPct",
@@ -91,9 +100,20 @@ export function registerIntradayRoutes(
   app.get("/intraday/runs", auth, async (request, reply) =>
     respond(reply, () => {
       const query = runHistoryQuerySchema.parse(request.query ?? {});
+      const counts = service.countRunsSelection(request.authUser!.id, query.strategyId);
       return {
         runs: service.listRuns(request.authUser!.id, query),
-        total: service.countRuns(request.authUser!.id, query.strategyId),
+        ...counts,
+      };
+    }),
+  );
+  app.post("/intraday/runs/list", auth, async (request, reply) =>
+    respond(reply, () => {
+      const body = runHistoryListBodySchema.parse(request.body ?? {});
+      const counts = service.countRunsSelection(request.authUser!.id, body.strategyId, body.excludeIds);
+      return {
+        runs: service.listRuns(request.authUser!.id, body),
+        ...counts,
       };
     }),
   );

@@ -224,6 +224,39 @@ describe("코인 백테스트·다중 모의투자 통합 흐름", () => {
       expect(backtests.detail("user-a", clonedId)).toBeNull();
       expect(backtests.detail("user-a", runId)).not.toBeNull();
 
+      // 전략 전체 선택 목록 집계 및 제외 삭제는 해당 전략의 제외하지 않은 종료 기록만 삭제한다.
+      const cloneForAllRes = await app.inject({
+        method: "POST",
+        url: `/crypto/backtests/${runId}/clone`,
+        headers: { "x-test-owner": "user-a" },
+      });
+      expect(cloneForAllRes.statusCode).toBe(202);
+      const { id: extraRunId } = cloneForAllRes.json() as { id: string };
+      await waitForCondition(
+        () => backtests.detail("user-a", extraRunId),
+        (row) => row?.status === "COMPLETED" || row?.status === "FAILED",
+        { signal: AbortSignal.timeout(20_000), timeoutMs: 15_000, label: "전체 선택 삭제 대상 복제" },
+      );
+
+      const listWithExclude = await app.inject({
+        method: "POST",
+        url: "/crypto/backtests/list",
+        headers: { "x-test-owner": "user-a" },
+        payload: { strategyId: sampleRequest.strategyId, limit: 1, offset: 0, excludeIds: [runId] },
+      });
+      expect(listWithExclude.statusCode).toBe(200);
+      expect(listWithExclude.json()).toMatchObject({ total: 2, deletableCount: 2, selectionCount: 1 });
+
+      const deleteAllRes = await app.inject({
+        method: "POST",
+        url: "/crypto/history/delete",
+        headers: { "x-test-owner": "user-a" },
+        payload: { all: true, strategyId: sampleRequest.strategyId, excludeIds: [runId] },
+      });
+      expect(deleteAllRes.statusCode).toBe(204);
+      expect(backtests.detail("user-a", extraRunId)).toBeNull();
+      expect(backtests.detail("user-a", runId)).not.toBeNull();
+
       // 3. 완료된 백테스트로 독립 모의계좌 2개 생성
       const acc1Res = await app.inject({
         method: "POST",

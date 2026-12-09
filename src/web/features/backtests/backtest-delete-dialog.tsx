@@ -5,21 +5,23 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { BacktestDeletionPreview } from "@shared/schemas/backtest-deletion";
 import type { ExperimentMode } from "./experiment-paths";
+import type { StrategySelectionRequest } from "./history-editing";
 
 /** 확인할 때마다 서버에서 삭제 범위를 다시 계산한다. */
-export function BacktestDeleteDialog({ mode, ids, onClose, onDeleted }: {
-  mode: ExperimentMode; ids: string[]; onClose: () => void; onDeleted: () => void;
+export function BacktestDeleteDialog({ mode, ids, selection, onClose, onDeleted }: {
+  mode: ExperimentMode; ids?: string[]; selection?: StrategySelectionRequest; onClose: () => void; onDeleted: () => void;
 }) {
   const client = useQueryClient();
   const [changed, setChanged] = useState(false);
+  const payload = selection ? { mode, ...selection } : { mode, ids: ids ?? [] };
   const preview = useQuery({
-    queryKey: ["backtest-deletion-preview", mode, ids],
-    queryFn: () => postJson<BacktestDeletionPreview>("/backtests/deletion-preview", { mode, ids }),
+    queryKey: ["backtest-deletion-preview", payload],
+    queryFn: () => postJson<BacktestDeletionPreview>("/backtests/deletion-preview", payload),
     refetchOnMount: "always",
     retry: false,
   });
   const remove = useMutation({
-    mutationFn: (token: string) => postJson<void>("/backtests/delete", { mode, ids, token }),
+    mutationFn: (token: string) => postJson<void>("/backtests/delete", { ...payload, token }),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ["backtests"] });
       void client.invalidateQueries({ queryKey: ["backtest-experiments"] });
@@ -51,6 +53,6 @@ export function BacktestDeleteDialog({ mode, ids, onClose, onDeleted }: {
     </div> : null}
     {changed ? <p role="alert">삭제 범위가 변경되었습니다. 내용을 다시 확인해 주세요.</p> : null}
     {remove.isError && !(remove.error instanceof ApiError && remove.error.status === 409) ? <p role="alert">{remove.error.message}</p> : null}
-    <DialogFooter><Button variant="outline" disabled={remove.isPending} onClick={onClose}>취소</Button><Button variant="destructive" disabled={!data || preview.isFetching || preview.isError || data.blockers.length > 0 || remove.isPending} onClick={() => { setChanged(false); if (data) remove.mutate(data.token); }}>삭제</Button></DialogFooter></DialogContent>
+    <DialogFooter><Button variant="outline" disabled={remove.isPending} onClick={onClose}>취소</Button><Button variant="destructive" disabled={!data || data.backtestCount === 0 || preview.isFetching || preview.isError || data.blockers.length > 0 || remove.isPending} onClick={() => { setChanged(false); if (data) remove.mutate(data.token); }}>삭제</Button></DialogFooter></DialogContent>
   </Dialog>;
 }

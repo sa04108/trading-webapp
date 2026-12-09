@@ -9,7 +9,7 @@ import {
   cryptoPaperVersionSchema,
 } from "../../../shared/crypto.js";
 import { CRYPTO_STRATEGIES } from "../../../shared/crypto-strategies.js";
-import { historyQuerySchema } from "../../../shared/schemas/backtest-history.js";
+import { historyListBodySchema, historyQuerySchema } from "../../../shared/schemas/backtest-history.js";
 import type { CryptoBacktestService } from "./crypto-backtest-service.js";
 import type { CryptoBlockEvaluationService } from "./crypto-block-evaluation-service.js";
 import type { CryptoPaperService } from "./crypto-paper-service.js";
@@ -19,11 +19,24 @@ const cryptoHistoryQuerySchema = historyQuerySchema
   .extend({ limit: z.coerce.number().int().min(1).max(100).default(30) })
   .refine((q) => q.sort !== "cagrPct", "코인 백테스트의 CAGR은 정의되지 않았습니다.");
 
-const cryptoBatchDeleteSchema = z
-  .object({
-    ids: z.array(z.string().uuid()).min(1).max(100),
-  })
-  .strict();
+const cryptoHistoryListBodySchema = historyListBodySchema
+  .extend({ limit: z.coerce.number().int().min(1).max(100).default(30) })
+  .refine((q) => q.sort !== "cagrPct", "코인 백테스트의 CAGR은 정의되지 않았습니다.");
+
+const cryptoBatchDeleteSchema = z.union([
+  z
+    .object({
+      ids: z.array(z.string().uuid()).min(1).max(100),
+    })
+    .strict(),
+  z
+    .object({
+      all: z.literal(true),
+      strategyId: z.string().min(1).max(200),
+      excludeIds: z.array(z.string().min(1).max(200)).max(10_000).default([]),
+    })
+    .strict(),
+]);
 
 type AuthPreHandler = (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
 
@@ -60,6 +73,14 @@ export function registerCryptoRoutes(
       return reply.code(400).send({ error: query.error.issues[0]?.message ?? "목록 조회 조건이 올바르지 않습니다." });
     }
     return backtests.list(request.authUser!.id, query.data);
+  });
+
+  app.post("/crypto/backtests/list", auth, async (request, reply) => {
+    const body = cryptoHistoryListBodySchema.safeParse(request.body ?? {});
+    if (!body.success) {
+      return reply.code(400).send({ error: body.error.issues[0]?.message ?? "목록 조회 조건이 올바르지 않습니다." });
+    }
+    return backtests.list(request.authUser!.id, body.data, body.data.excludeIds);
   });
 
   app.post("/crypto/backtests", auth, async (request, reply) => {
@@ -105,7 +126,11 @@ export function registerCryptoRoutes(
     if (!parsed.success) {
       return reply.code(400).send({ error: "삭제할 백테스트 목록을 확인하세요." });
     }
-    backtests.removeMany(request.authUser!.id, parsed.data.ids);
+    if ("all" in parsed.data) {
+      backtests.removeAllByStrategy(request.authUser!.id, parsed.data.strategyId, parsed.data.excludeIds);
+    } else {
+      backtests.removeMany(request.authUser!.id, parsed.data.ids);
+    }
     return reply.code(204).send();
   });
 

@@ -14,6 +14,7 @@ import { periodValidationConfigSchema } from '../../../../shared/schemas/period-
 import { intradayTradingPresetSchema, tradingPresetCreateSchema, tradingPresetTitleSchema, tradingRevisionSchema, tradingWriteSchema } from '../../../../shared/schemas/trading.js';
 import { symbolMasterUniverseDtoSchema, symbolMasterCoverageDtoSchema, symbolMasterSyncDtoSchema, symbolMasterEventDtoSchema } from '../../../../shared/schemas/symbol-master.js';
 import { benchmarkIdSchema, benchmarkSelectionSchema } from '../../../../shared/schemas/benchmark.js';
+import { historyListBodySchema } from '../../../../shared/schemas/backtest-history.js';
 
 const map: Record<string, ApiReferenceMetadata> = {};
 const schema = (value: z.ZodType) => z.toJSONSchema(value, { io: 'input' }) as Record<string, unknown>;
@@ -45,7 +46,8 @@ add('GET', '/intraday/chart', '분봉 차트', 'symbol, timeframe, bars, revisio
 add('POST', '/intraday/collections', '분봉 수집 시작', '요청 종목과 기간의 수집 작업을 시작하고 작업 상태를 반환합니다.', { input: body('종목과 수집 기간.', intradayCollectSchema), status: 202, errors: [400, 429] });
 add('DELETE', '/intraday/collections/:id', '분봉 수집 취소', '사용자 소유 수집 작업을 취소하고 상태를 반환합니다.');
 add('GET', '/intraday/runs/groups', '분봉 결과 그룹', '전략별 분봉 백테스트 이력 groups를 반환합니다.');
-add('GET', '/intraday/runs', '분봉 결과 목록', '사용자 소유 runs와 total을 반환합니다. CAGR 정렬은 지원하지 않습니다.', { params: [query('limit', 'integer', '페이지 크기 1~200 (기본 100).'), query('offset', 'integer', '첫 항목 오프셋 (기본 0).'), query('strategyId', 'string', '전략 ID 필터.'), query('sort', 'string', 'createdAt, periodEnd, duration 또는 returnPct (기본 createdAt).'), query('dir', 'string', 'asc 또는 desc (기본 desc).')], errors: [400] });
+add('GET', '/intraday/runs', '분봉 결과 목록', '사용자 소유 runs와 total, deletableCount, selectionCount를 반환합니다. CAGR 정렬은 지원하지 않습니다.', { params: [query('limit', 'integer', '페이지 크기 1~200 (기본 100).'), query('offset', 'integer', '첫 항목 오프셋 (기본 0).'), query('strategyId', 'string', '전략 ID 필터.'), query('sort', 'string', 'createdAt, periodEnd, duration 또는 returnPct (기본 createdAt).'), query('dir', 'string', 'asc 또는 desc (기본 desc).')], errors: [400] });
+add('POST', '/intraday/runs/list', '제외 항목을 반영한 분봉 결과 목록', 'GET /intraday/runs와 같은 목록을 조회하며 selectionCount는 삭제 가능한 최상위 실행 중 excludeIds를 제외한 개수입니다.', { input: body('조회 조건(strategyId, sort, dir, limit, offset)과 excludeIds(최대 10000개).', historyListBodySchema.extend({ limit: z.number().int().min(1).max(200).default(100) })), errors: [400] });
 add('POST', '/intraday/runs', '분봉 백테스트 제출', '분봉 백테스트를 대기열에 등록하고 실행 상태를 반환합니다.', { input: body('전략, 종목, 기간과 실행 설정.', intradayRequestSchema), status: 202, errors: [400, 429] });
 add('GET', '/intraday/runs/:id', '분봉 백테스트 상세', '사용자 소유 실행의 요청, 상태 및 완료 결과를 반환합니다.');
 add('DELETE', '/intraday/runs/:id', '분봉 백테스트 취소', '실행 취소를 요청하고 실행 상태를 반환합니다.');
@@ -88,7 +90,8 @@ add('PUT', '/trading/account', '운용 계좌 선택', '현재 수정 버전으�
 add('GET', '/crypto/strategies', '코인 전략 목록', '지원하는 24/7 업비트 현물 전략 정의와 기본 파라미터를 반환합니다.', { errors: [] });
 add('GET', '/crypto/markets', '업비트 원화 마켓', '현재 상장된 업비트 원화 마켓의 코드, 한글/영문 이름, 투자유의종목 여부를 반환합니다.', { errors: [502] });
 add('GET', '/crypto/backtests/groups', '코인 백테스트 전략 그룹', '전략별 코인 백테스트 건수를 groups 배열로 반환합니다.', { errors: [] });
-add('GET', '/crypto/backtests', '코인 백테스트 목록', '사용자 소유의 코인 백테스트 실행 목록과 전체 건수를 반환합니다.', { params: [query('strategyId', 'string', '전략 ID 필터.'), query('sort', 'string', '정렬 기준: createdAt, periodEnd, duration, returnPct (기본 createdAt).'), query('dir', 'string', '정렬 방향: asc, desc (기본 desc).'), query('limit', 'integer', '페이지 크기 1~100 (기본 30).'), query('offset', 'integer', '오프셋 (기본 0).')], errors: [400] });
+add('GET', '/crypto/backtests', '코인 백테스트 목록', '사용자 소유의 코인 백테스트 실행 목록과 total, deletableCount, selectionCount를 반환합니다.', { params: [query('strategyId', 'string', '전략 ID 필터.'), query('sort', 'string', '정렬 기준: createdAt, periodEnd, duration, returnPct (기본 createdAt).'), query('dir', 'string', '정렬 방향: asc, desc (기본 desc).'), query('limit', 'integer', '페이지 크기 1~100 (기본 30).'), query('offset', 'integer', '오프셋 (기본 0).')], errors: [400] });
+add('POST', '/crypto/backtests/list', '제외 항목을 반영한 코인 백테스트 목록', 'GET /crypto/backtests와 같은 목록을 조회하며 selectionCount는 삭제 가능한 최상위 실행 중 excludeIds를 제외한 개수입니다.', { input: body('조회 조건(strategyId, sort, dir, limit, offset)과 excludeIds(최대 10000개).', historyListBodySchema.extend({ limit: z.number().int().min(1).max(100).default(30) })), errors: [400] });
 add('POST', '/crypto/backtests', '코인 백테스트 실행', '업비트 확정 분봉을 수집하고 격리 워커에서 코인 백테스트를 실행합니다.', { input: body('전략, 마켓, 타임프레임, 기간, 파라미터 및 체결 설정.', cryptoBacktestRequestSchema), status: 202, errors: [400] });
 add('GET', '/crypto/backtests/:id', '코인 백테스트 상세', '수집·실행 상태, 성과 지표, 자산 곡선, 거래 내역 및 재현 정보를 반환합니다.');
 add('POST', '/crypto/backtests/:id/clone', '코인 백테스트 복제', '종료된 코인 백테스트의 요청 설정을 그대로 복제해 새 실행을 제출합니다.', { status: 202, errors: [404, 409] });
@@ -96,7 +99,7 @@ add('GET', '/crypto/backtests/:id/export', '코인 백테스트 결과 다운로
 add('GET', '/crypto/backtests/:id/benchmarks', '코인 벤치마크 비교', '완료된 코인 결과의 benchmarkIds, comparisons, backfill을 반환합니다.', { errors: [404, 409] });
 add('PATCH', '/crypto/backtests/:id/benchmarks', '코인 벤치마크 선택 저장', '코인 백테스트의 중복 없는 benchmarkIds를 저장하고 선택값을 반환합니다.', { input: body('선택할 benchmarkIds. KOSPI, KOSDAQ, SP500, NASDAQCOM, NASDAQ100, DJIA, BTC, ETH 중 중복 없이 최대 8개.', benchmarkSelectionSchema), errors: [400, 404, 409] });
 add('DELETE', '/crypto/backtests/:id', '코인 백테스트 취소', '진행 중인 코인 백테스트를 취소합니다.', { status: 204, errors: [404, 409] });
-add('POST', '/crypto/history/delete', '코인 백테스트 일괄 삭제', '선택한 종료 코인 백테스트 기록을 원자적으로 삭제합니다.', { input: body('삭제할 코인 백테스트 ID 배열(1~100개).', z.object({ ids: z.array(z.string().uuid()).min(1).max(100) }).strict()), status: 204, errors: [400, 404, 409] });
+add('POST', '/crypto/history/delete', '코인 백테스트 일괄 삭제', '선택한 종료 코인 백테스트 기록을 원자적으로 삭제합니다.', { input: body('삭제할 코인 백테스트 ID 배열(1~100개) 또는 전략 전체 선택(all=true, strategyId, excludeIds).', z.union([z.object({ ids: z.array(z.string().uuid()).min(1).max(100) }).strict(), z.object({ all: z.literal(true), strategyId: z.string().min(1).max(200), excludeIds: z.array(z.string().min(1).max(200)).max(10_000).default([]) }).strict()])), status: 204, errors: [400, 404, 409] });
 add('DELETE', '/crypto/history/:id', '코인 백테스트 삭제', '종료된 코인 백테스트 기록을 삭제합니다.', { status: 204, errors: [404, 409] });
 add('POST', '/crypto/backtests/:id/validations/preview', '코인 기간 검증 계획', '홀드아웃·워크포워드 설정으로 분할 구간 및 실행량 plan을 반환합니다.', { input: validation });
 add('GET', '/crypto/backtests/:id/validations', '코인 기간 검증 목록', '원본 코인 백테스트의 experiments 배열을 반환합니다.');
