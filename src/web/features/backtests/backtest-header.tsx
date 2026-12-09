@@ -10,13 +10,16 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
-export function NewBacktestButton({ mode }: { mode: "daily" | "intraday" }) {
+export function NewBacktestButton({ mode }: { mode: "daily" | "intraday" | "crypto" }) {
+  const to =
+    mode === "daily"
+      ? "/backtests/new"
+      : mode === "intraday"
+        ? "/backtests/intraday/new"
+        : "/backtests/crypto/new";
   return (
     <Button asChild size="icon" className="size-11 sm:w-auto sm:gap-1.5 sm:px-4">
-      <Link
-        to={mode === "daily" ? "/backtests/new" : "/backtests/intraday/new"}
-        aria-label="새 백테스트"
-      >
+      <Link to={to} aria-label="새 백테스트">
         <Plus aria-hidden />
         <span className="hidden sm:inline">새 백테스트</span>
       </Link>

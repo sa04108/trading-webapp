@@ -5,6 +5,7 @@ import {
   type CryptoBacktestRequest,
   type CryptoCandle,
 } from "../../src/shared/crypto-short-term.js";
+import { summarizeCryptoTrades } from "../../src/shared/crypto-trades.js";
 import {
   advanceCryptoSession,
   initialCryptoSessionState,
@@ -263,5 +264,94 @@ describe("코인 24/7 단기 세션 엔진", () => {
       ["BUY", "DONCHIAN_BREAKOUT"],
       ["SELL", "STOP_LOSS"],
     ]);
+  });
+
+  it("체결 목록을 매수-매도 쌍 거래 행과 종료 시점 미청산 포지션으로 정확히 요약한다", () => {
+    // 1) 완료 거래: 100,000원 × 10개 매수(수수료 500원, 총원가 1,000,500원) → 110,000원 매도(수수료 550원, 순수령 1,099,450원)
+    //    순손익 = +98,950원, 수익률 = 98,950 / 1,000,500 * 100 ≈ 9.89005497%, 보유 = 2시간
+    // 2) 미청산 거래: 200,000원 × 5개 매수(수수료 500원, 총원가 1,000,500원), 남은 현금 = 9,098,450원
+    //    최종 자산 10,198,450원 → 미청산 평가금액 1,100,000원(현재가 220,000원, 평가손익 +99,500원)
+    const buy1Ts = BASE_MS;
+    const sell1Ts = BASE_MS + 2 * 3_600_000;
+    const buy2Ts = BASE_MS + 4 * 3_600_000;
+    const endTs = BASE_MS + 7 * 3_600_000;
+
+    const summary = summarizeCryptoTrades(
+      {
+        trades: [
+          {
+            id: "o1",
+            signalAtMs: buy1Ts - UNIT_15M,
+            filledAtMs: buy1Ts,
+            market: "KRW-BTC",
+            side: "BUY",
+            quantity: 10,
+            price: 100_000,
+            fee: 500,
+            reason: "DONCHIAN_BREAKOUT",
+            pnl: null,
+          },
+          {
+            id: "o2",
+            signalAtMs: sell1Ts - UNIT_15M,
+            filledAtMs: sell1Ts,
+            market: "KRW-BTC",
+            side: "SELL",
+            quantity: 10,
+            price: 110_000,
+            fee: 550,
+            reason: "TAKE_PROFIT",
+            pnl: 98_950,
+          },
+          {
+            id: "o3",
+            signalAtMs: buy2Ts - UNIT_15M,
+            filledAtMs: buy2Ts,
+            market: "KRW-BTC",
+            side: "BUY",
+            quantity: 5,
+            price: 200_000,
+            fee: 500,
+            reason: "DONCHIAN_BREAKOUT",
+            pnl: null,
+          },
+        ],
+        finalEquity: 10_198_450,
+        equityCurve: [{ tsMs: endTs, equity: 10_198_450 }],
+      },
+      { initialCash: 10_000_000 },
+    );
+
+    expect(summary.tradeCount).toBe(1);
+    expect(summary.winRate).toBe(100);
+    expect(summary.averageHoldingMs).toBe(2 * 3_600_000);
+    expect(summary.trades[0]).toMatchObject({
+      id: "o2",
+      symbol: "KRW-BTC",
+      quantity: 10,
+      entryTsMs: buy1Ts,
+      exitTsMs: sell1Ts,
+      entryPrice: 100_000,
+      exitPrice: 110_000,
+      costs: 1_050,
+      netPnl: 98_950,
+      holdingTimeMs: 2 * 3_600_000,
+      exitReason: "TAKE_PROFIT",
+    });
+    expect(summary.trades[0]!.returnPct).toBeCloseTo((98_950 / 1_000_500) * 100, 6);
+
+    expect(summary.openPosition).not.toBeNull();
+    expect(summary.openPosition).toMatchObject({
+      symbol: "KRW-BTC",
+      quantity: 5,
+      entryTsMs: buy2Ts,
+      entryPrice: 200_000,
+      entryCosts: 500,
+      lastPriceTsMs: endTs,
+      holdingTimeMs: 3 * 3_600_000,
+    });
+    expect(summary.openPosition!.lastPrice).toBeCloseTo(220_000, 6);
+    expect(summary.openPosition!.unrealizedPnl).toBeCloseTo(99_500, 6);
+    expect(summary.openPosition!.returnPct).toBeCloseTo((99_500 / 1_000_500) * 100, 6);
   });
 });

@@ -84,10 +84,14 @@ add('POST', '/trading/refresh', '실전 운용 상태 새로고침', '증권사 
 add('PUT', '/trading/account', '운용 계좌 선택', '현재 수정 버전으로 accountId를 선택합니다.', { input: body('expectedRevision과 accountId.', tradingRevisionSchema.extend({ accountId: z.string().min(1).max(200) })), errors: [400, 404, 409] });
 add('GET', '/crypto/strategies', '코인 단기 전략 목록', '지원하는 24/7 업비트 현물 단기 전략 정의와 기본 파라미터를 반환합니다.', { errors: [] });
 add('GET', '/crypto/markets', '업비트 원화 마켓', '현재 상장된 업비트 원화 마켓의 코드, 한글/영문 이름, 투자유의종목 여부를 반환합니다.', { errors: [502] });
-add('GET', '/crypto/backtests', '코인 단기 백테스트 목록', '사용자 소유의 코인 단기 백테스트 실행 목록과 전체 건수를 반환합니다.', { params: [query('limit', 'integer', '페이지 크기 1~100 (기본 30).'), query('offset', 'integer', '오프셋 (기본 0).')], errors: [400] });
+add('GET', '/crypto/backtests/groups', '코인 단기 백테스트 전략 그룹', '전략별 코인 단기 백테스트 건수를 groups 배열로 반환합니다.', { errors: [] });
+add('GET', '/crypto/backtests', '코인 단기 백테스트 목록', '사용자 소유의 코인 단기 백테스트 실행 목록과 전체 건수를 반환합니다.', { params: [query('strategyId', 'string', '전략 ID 필터.'), query('sort', 'string', '정렬 기준: createdAt, periodEnd, duration, returnPct (기본 createdAt).'), query('dir', 'string', '정렬 방향: asc, desc (기본 desc).'), query('limit', 'integer', '페이지 크기 1~100 (기본 30).'), query('offset', 'integer', '오프셋 (기본 0).')], errors: [400] });
 add('POST', '/crypto/backtests', '코인 단기 백테스트 실행', '업비트 확정 분봉을 수집하고 격리 워커에서 코인 단기 백테스트를 실행합니다.', { input: body('전략, 마켓, 타임프레임, 기간, 파라미터 및 체결 설정.', cryptoBacktestRequestSchema), status: 202, errors: [400] });
 add('GET', '/crypto/backtests/:id', '코인 단기 백테스트 상세', '수집·실행 상태, 성과 지표, 자산 곡선, 거래 내역 및 재현 정보를 반환합니다.');
+add('POST', '/crypto/backtests/:id/clone', '코인 단기 백테스트 복제', '종료된 코인 단기 백테스트의 요청 설정을 그대로 복제해 새 실행을 제출합니다.', { status: 202, errors: [404, 409] });
+add('GET', '/crypto/backtests/:id/export', '코인 단기 백테스트 결과 다운로드', '완료된 코인 단기 백테스트 전체를 JSON 파일로 반환합니다.', { errors: [404, 409] });
 add('DELETE', '/crypto/backtests/:id', '코인 단기 백테스트 취소', '진행 중인 코인 단기 백테스트를 취소합니다.', { status: 204, errors: [404, 409] });
+add('POST', '/crypto/history/delete', '코인 단기 백테스트 일괄 삭제', '선택한 종료 코인 단기 백테스트 기록을 원자적으로 삭제합니다.', { input: body('삭제할 코인 백테스트 ID 배열(1~100개).', z.object({ ids: z.array(z.string().uuid()).min(1).max(100) }).strict()), status: 204, errors: [400, 404, 409] });
 add('DELETE', '/crypto/history/:id', '코인 단기 백테스트 삭제', '종료된 코인 단기 백테스트 기록을 삭제합니다.', { status: 204, errors: [404, 409] });
 add('GET', '/crypto/paper/accounts', '코인 모의투자 계좌 목록', '사용자 소유의 코인 단기 모의계좌 프리셋 목록을 활성·꺼짐·문제 순으로 반환합니다.', { errors: [] });
 add('POST', '/crypto/paper/accounts', '코인 모의투자 계좌 생성', '완료된 코인 단기 백테스트 설정으로 새 독립 모의계좌를 OFF 상태로 생성합니다.', { input: body('원본 백테스트 ID, 선택적 이름과 초기 모의자금.', cryptoPaperCreateSchema), status: 201, errors: [400, 404, 409] });

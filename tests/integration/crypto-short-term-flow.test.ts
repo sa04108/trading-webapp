@@ -151,6 +151,78 @@ describe("코인 단기 백테스트·다중 모의투자 통합 흐름", () => 
       expect(completed2?.status).toBe("COMPLETED");
       expect(fetchCalls).toBe(callsAfterFirst);
 
+      // 2-1. 전략 그룹·정렬·복제·내보내기·일괄 삭제 API 계약 검증
+      const groupsRes = await app.inject({
+        method: "GET",
+        url: "/crypto/backtests/groups",
+        headers: { "x-test-owner": "user-a" },
+      });
+      expect(groupsRes.statusCode).toBe(200);
+      expect(groupsRes.json()).toEqual({
+        groups: [{ strategyId: "crypto-donchian-breakout", total: 2 }],
+      });
+
+      const badSortRes = await app.inject({
+        method: "GET",
+        url: "/crypto/backtests?sort=cagrPct",
+        headers: { "x-test-owner": "user-a" },
+      });
+      expect(badSortRes.statusCode).toBe(400);
+
+      const sortedRes = await app.inject({
+        method: "GET",
+        url: "/crypto/backtests?strategyId=crypto-donchian-breakout&sort=returnPct&dir=desc&limit=10&offset=0",
+        headers: { "x-test-owner": "user-a" },
+      });
+      expect(sortedRes.statusCode).toBe(200);
+      expect(sortedRes.json().total).toBe(2);
+      expect(sortedRes.json().runs).toHaveLength(2);
+
+      const exportRes = await app.inject({
+        method: "GET",
+        url: `/crypto/backtests/${runId}/export`,
+        headers: { "x-test-owner": "user-a" },
+      });
+      expect(exportRes.statusCode).toBe(200);
+      expect(exportRes.headers["content-disposition"]).toContain(`crypto-${runId}.json`);
+      expect(exportRes.json().id).toBe(runId);
+
+      const cloneRes = await app.inject({
+        method: "POST",
+        url: `/crypto/backtests/${runId}/clone`,
+        headers: { "x-test-owner": "user-a" },
+      });
+      expect(cloneRes.statusCode).toBe(202);
+      const { id: clonedId } = cloneRes.json() as { id: string };
+      const cloned = await waitForCondition(
+        () => backtests.detail("user-a", clonedId),
+        (row) => row?.status === "COMPLETED" || row?.status === "FAILED",
+        { signal: AbortSignal.timeout(20_000), timeoutMs: 15_000, label: "복제 코인 백테스트" },
+      );
+      expect(cloned?.status).toBe("COMPLETED");
+
+      // 다른 사용자의 일괄 삭제는 404로 거부되고 원본이 유지되어야 한다.
+      const forbiddenDel = await app.inject({
+        method: "POST",
+        url: "/crypto/history/delete",
+        headers: { "x-test-owner": "user-b" },
+        payload: { ids: [runId2, clonedId] },
+      });
+      expect(forbiddenDel.statusCode).toBe(404);
+      expect(backtests.detail("user-a", clonedId)).not.toBeNull();
+
+      // 소유자의 일괄 삭제는 선택한 두 기록을 한 번에 제거한다.
+      const batchDel = await app.inject({
+        method: "POST",
+        url: "/crypto/history/delete",
+        headers: { "x-test-owner": "user-a" },
+        payload: { ids: [runId2, clonedId] },
+      });
+      expect(batchDel.statusCode).toBe(204);
+      expect(backtests.detail("user-a", runId2)).toBeNull();
+      expect(backtests.detail("user-a", clonedId)).toBeNull();
+      expect(backtests.detail("user-a", runId)).not.toBeNull();
+
       // 3. 완료된 백테스트로 독립 모의계좌 2개 생성
       const acc1Res = await app.inject({
         method: "POST",

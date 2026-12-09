@@ -108,6 +108,8 @@ export function formatDuration(ms: number | null | undefined): string {
 /** 봉 주기 표기 — 화면에는 '1m' 같은 코드가 아니라 사람이 읽는 이름만 쓴다 */
 export function timeframeLabel(timeframe: string): string {
   if (timeframe === "1m") return "1분봉";
+  if (timeframe === "5m") return "5분봉";
+  if (timeframe === "15m") return "15분봉";
   if (timeframe === "1h") return "1시간봉";
   if (timeframe === "1d") return "일봉";
   return timeframe;

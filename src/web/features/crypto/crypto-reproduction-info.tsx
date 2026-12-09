@@ -1,0 +1,115 @@
+import { ChevronDown } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { InfoHint } from "@/components/info-hint";
+import { timeframeLabel } from "@/lib/format";
+import type { CryptoRunDetail } from "@shared/crypto-short-term";
+import { CRYPTO_RISK_FIELDS, getCryptoStrategy } from "@shared/crypto-strategies";
+import { ReproductionInfoCard, ReproductionInfoRows } from "../backtests/reproduction-info-card";
+
+const number = (value: number) =>
+  value.toLocaleString("ko-KR", { maximumSignificantDigits: 15 });
+const rate = (bps: number) => `${number(bps / 100)}% (${bps}bp)`;
+
+function formatCryptoParameter(
+  key: string,
+  value: number,
+  fields: readonly { key: string; label: string }[],
+): [string, string] {
+  if (key === "allocationPct") return ["매수 비중", `현재 현금의 ${number(value)}%`];
+  if (key === "stopLossPct") return ["손절 기준", `평균 매수가 대비 −${number(value)}%`];
+  if (key === "takeProfitPct")
+    return ["익절 기준", value === 0 ? "사용 안 함" : `평균 매수가 대비 +${number(value)}%`];
+  if (key === "trailingStopPct")
+    return ["트레일링 스탑", value === 0 ? "사용 안 함" : `고점 대비 −${number(value)}%`];
+  if (key === "cooldownMinutes") return ["재진입 대기", `${number(value)}분`];
+  if (key === "maxHoldingMinutes")
+    return ["최대 보유 시간", value === 0 ? "제한 없음" : `${number(value)}분`];
+  if (key === "dailyLossLimitPct")
+    return ["일일 손실 한도 (UTC)", value === 0 ? "사용 안 함" : `−${number(value)}%`];
+  if (key === "breakoutBps") return ["돌파 여유", rate(value)];
+
+  const field = fields.find((candidate) => candidate.key === key);
+  const label = field?.label.replace(/ \(([^)]+)\)$/, "") ?? key;
+  const unitMatch = field?.label.match(/\((분|봉|배|회|%)\)$/);
+  if (key === "trendEmaBars" && value === 0) return [label, "사용 안 함"];
+  return [label, `${number(value)}${unitMatch ? unitMatch[1] : ""}`];
+}
+
+/** 주식 분봉 재현 정보 카드와 동일한 2열 구성으로 코인 전략 설정과 체결 가정을 보여준다. */
+export function CryptoReproductionInfo({ run }: { run: CryptoRunDetail }) {
+  const { request } = run;
+  const strategy = getCryptoStrategy(request.strategyId);
+  const allFields = [...strategy.fields, ...CRYPTO_RISK_FIELDS];
+  const parameters = Object.entries(request.parameters).map(([key, value]) =>
+    formatCryptoParameter(key, value, allFields),
+  );
+
+  return (
+    <ReproductionInfoCard>
+      <div className="grid gap-6 md:grid-cols-2">
+        <section className="min-w-0 space-y-3" aria-label="전략 설정">
+          <h3 className="font-medium">전략 설정</h3>
+          <ReproductionInfoRows
+            rows={[
+              ["전략", `${strategy.name} · v${run.strategyVersion}`],
+              ["봉 주기", timeframeLabel(request.timeframe)],
+              ["초기 자금", `${number(request.initialCash)}원`],
+              ...parameters,
+            ]}
+          />
+        </section>
+        <section className="min-w-0 space-y-3" aria-label="체결 가정">
+          <h3 className="flex items-center gap-1 font-medium">
+            체결 가정
+            <InfoHint label="체결 가정 설명">
+              <p>
+                24시간 연속 시장에서 확정된 분봉 종가로 신호를 평가하고 다음 확정 봉 시가 기준으로
+                체결을 모사합니다.
+              </p>
+              <p>
+                슬리피지는 매수 가격을 높이고 매도 가격을 낮추며 업비트 KRW 호가 단위, 최소
+                주문금액 5,000원, 수량 소수 8자리 내림을 적용합니다.
+              </p>
+              <p>
+                매수 주문 금액은 직전 봉과 체결 봉 거래대금 중 작은 값에 참여 한도를 곱해
+                제한합니다.
+              </p>
+            </InfoHint>
+          </h3>
+          <ReproductionInfoRows
+            rows={[
+              ["보유 정책", "24시간 연속 보유"],
+              ["수수료 (매수·매도)", rate(request.execution.feeBps)],
+              ["슬리피지", rate(request.execution.slippageBps)],
+              ["거래대금 참여 한도", `확정 봉 거래대금의 ${number(request.execution.maxParticipationPct)}%`],
+              ["최소 주문금액", "5,000원 (업비트 KRW)"],
+              ["수량·가격 규칙", "수량 소수 8자리 내림 · 업비트 호가 단위"],
+            ]}
+          />
+        </section>
+      </div>
+      <Collapsible className="border-t pt-3">
+        <CollapsibleTrigger asChild>
+          <Button variant="ghost" size="sm" className="data-[state=open]:[&_svg]:rotate-180">
+            <ChevronDown className="transition-transform" />
+            버전 식별자 보기
+          </Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent className="space-y-3 pt-3">
+          <p className="text-xs text-muted-foreground">
+            입력 캔들 자료와 전략 실행 버전이 같은지 비교하는 식별자입니다.
+          </p>
+          <ReproductionInfoRows
+            rows={[
+              ["실행 식별자", run.id],
+              ["입력 자료 식별자", run.datasetHash ?? "기록 없음"],
+              ["전략 버전", run.strategyVersion],
+            ]}
+            monospace
+          />
+        </CollapsibleContent>
+      </Collapsible>
+    </ReproductionInfoCard>
+  );
+}

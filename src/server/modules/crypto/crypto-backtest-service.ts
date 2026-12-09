@@ -16,6 +16,7 @@ import {
   type CryptoRunSummary,
 } from "../../../shared/crypto-short-term.js";
 import { getCryptoStrategy } from "../../../shared/crypto-strategies.js";
+import type { HistoryGroup, HistoryQuery } from "../../../shared/schemas/backtest-history.js";
 import { latestCryptoStrategyVersion } from "../../../runtime/modules/crypto/domain/strategy-versions.js";
 import type { Logger } from "../../shared/logger.js";
 import type { CryptoCandleStore } from "./crypto-candle-store.js";
@@ -146,17 +147,60 @@ export class CryptoBacktestService {
     return { id };
   }
 
-  list(ownerId: string, limit: number, offset: number): { runs: CryptoRunSummary[]; total: number } {
+  /** 전략별 코인 단기 백테스트 그룹과 건수를 반환한다. */
+  listGroups(ownerId: string): HistoryGroup[] {
+    return this.db
+      .prepare(
+        `SELECT strategy_id AS strategyId, count(*) AS total
+         FROM crypto_runs WHERE owner_id=?
+         GROUP BY strategy_id ORDER BY strategy_id ASC`,
+      )
+      .all(ownerId) as HistoryGroup[];
+  }
+
+  /** 전략 필터·정렬 기준·페이지네이션을 적용해 실행 이력을 조회한다. */
+  list(
+    ownerId: string,
+    query: Pick<HistoryQuery, "strategyId" | "sort" | "dir" | "limit" | "offset">,
+  ): { runs: CryptoRunSummary[]; total: number } {
+    const dir = query.dir === "asc" ? "ASC" : "DESC";
+    const orderBy = (() => {
+      switch (query.sort) {
+        case "periodEnd":
+          return `json_extract(request_json, '$.endDate') IS NULL, json_extract(request_json, '$.endDate') ${dir}, created_at_ms DESC, id DESC`;
+        case "duration":
+          return `(julianday(json_extract(request_json, '$.endDate')) - julianday(json_extract(request_json, '$.startDate'))) IS NULL, (julianday(json_extract(request_json, '$.endDate')) - julianday(json_extract(request_json, '$.startDate'))) ${dir}, created_at_ms DESC, id DESC`;
+        case "returnPct":
+          return `json_extract(result_json, '$.totalReturn') IS NULL, json_extract(result_json, '$.totalReturn') ${dir}, created_at_ms DESC, id DESC`;
+        case "createdAt":
+        default:
+          return `created_at_ms ${dir}, id DESC`;
+      }
+    })();
+
+    const where = query.strategyId ? "owner_id=? AND strategy_id=?" : "owner_id=?";
+    const params = query.strategyId ? [ownerId, query.strategyId] : [ownerId];
+
     const rows = this.db
       .prepare(
-        `SELECT * FROM crypto_runs WHERE owner_id=?
-         ORDER BY created_at_ms DESC, id DESC LIMIT ? OFFSET ?`,
+        `SELECT * FROM crypto_runs WHERE ${where}
+         ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
       )
-      .all(ownerId, limit, offset) as RunRow[];
+      .all(...params, query.limit, query.offset) as RunRow[];
     const { n } = this.db
-      .prepare("SELECT count(*) AS n FROM crypto_runs WHERE owner_id=?")
-      .get(ownerId) as { n: number };
+      .prepare(`SELECT count(*) AS n FROM crypto_runs WHERE ${where}`)
+      .get(...params) as { n: number };
     return { runs: rows.map(toSummary), total: n };
+  }
+
+  /** 종료된 실행 설정을 그대로 복제해 새 코인 단기 백테스트를 제출한다. */
+  clone(ownerId: string, id: string): { id: string } {
+    const existing = this.detail(ownerId, id);
+    if (!existing) throw httpError(404, "코인 백테스트를 찾을 수 없습니다.");
+    if (["COLLECTING", "QUEUED", "RUNNING"].includes(existing.status)) {
+      throw httpError(409, "종료된 결과만 복제할 수 있습니다.");
+    }
+    return this.submit(ownerId, existing.request);
   }
 
   detail(ownerId: string, id: string): CryptoRunDetail | null {
@@ -187,14 +231,29 @@ export class CryptoBacktestService {
   }
 
   remove(ownerId: string, id: string): void {
-    const row = this.db
-      .prepare("SELECT status FROM crypto_runs WHERE owner_id=? AND id=?")
-      .get(ownerId, id) as { status: CryptoRunStatus } | undefined;
-    if (!row) throw httpError(404, "코인 백테스트를 찾을 수 없습니다.");
-    if (["COLLECTING", "QUEUED", "RUNNING"].includes(row.status)) {
-      throw httpError(409, "실행 중인 백테스트는 삭제할 수 없습니다. 먼저 취소하세요.");
-    }
-    this.db.prepare("DELETE FROM crypto_runs WHERE owner_id=? AND id=?").run(ownerId, id);
+    this.removeMany(ownerId, [id]);
+  }
+
+  /** 선택한 여러 종료 백테스트를 단일 트랜잭션에서 원자적으로 삭제한다. */
+  removeMany(ownerId: string, ids: readonly string[]): void {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return;
+    this.db
+      .transaction(() => {
+        const lookup = this.db.prepare("SELECT status FROM crypto_runs WHERE owner_id=? AND id=?");
+        for (const id of unique) {
+          const row = lookup.get(ownerId, id) as { status: CryptoRunStatus } | undefined;
+          if (!row) throw httpError(404, "코인 백테스트를 찾을 수 없습니다.");
+          if (["COLLECTING", "QUEUED", "RUNNING"].includes(row.status)) {
+            throw httpError(409, "실행 중인 백테스트는 삭제할 수 없습니다. 먼저 취소하세요.");
+          }
+        }
+        const del = this.db.prepare("DELETE FROM crypto_runs WHERE owner_id=? AND id=?");
+        for (const id of unique) {
+          del.run(ownerId, id);
+        }
+      })
+      .immediate();
   }
 
   private pump(): void {
