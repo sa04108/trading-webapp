@@ -1,5 +1,6 @@
 import {
   cryptoBacktestRequestSchema,
+  cryptoBlockEvaluationRequestSchema,
   cryptoPaperActiveSchema,
   cryptoPaperCreateSchema,
   cryptoPaperTitleSchema,
@@ -112,4 +113,9 @@ add('POST', '/crypto/paper/accounts/:id/active', '코인 모의투자 ON/OFF', '
 add('PATCH', '/crypto/paper/accounts/:id/title', '코인 모의투자 이름 변경', '선택한 코인 모의계좌의 표시 이름을 변경합니다.', { input: body('새 이름과 expectedRevision.', cryptoPaperTitleSchema), errors: [400, 404, 409] });
 add('POST', '/crypto/paper/accounts/:id/version', '코인 모의투자 전략 버전 업데이트', 'OFF 상태 계좌에 호환되는 최신 전략 버전을 적용합니다.', { input: body('expectedRevision과 targetVersion.', cryptoPaperVersionSchema), errors: [400, 404, 409] });
 add('DELETE', '/crypto/paper/accounts/:id', '코인 모의투자 계좌 삭제', 'OFF 상태의 코인 모의계좌와 체결·이벤트 이력을 삭제합니다.', { status: 204, errors: [404, 409] });
+add('GET', '/crypto/block-evaluations', '코인 다중 블록 평가 목록', '사용자 소유의 코인 다중 블록 분할 평가 목록을 최신순으로 반환합니다.', { errors: [] });
+add('POST', '/crypto/block-evaluations', '코인 다중 블록 평가 시작', '지정 기간을 N일 블록으로 분할해 블록별 수익률·기간 편차(SD)·비용 스트레스를 비동기로 계산합니다.', { input: body('전략, 마켓, 타임프레임, 전체 기간, 블록 길이(일), 파라미터 및 체결 설정.', cryptoBlockEvaluationRequestSchema), status: 202, errors: [400] });
+add('GET', '/crypto/block-evaluations/:id', '코인 다중 블록 평가 상세', '다중 블록 평가의 진행률, 전체 요약 통계(평균·SD·플러스 블록 수·최악 MDD) 및 블록별 상세 성과를 반환합니다.', { errors: [404] });
+add('POST', '/crypto/block-evaluations/:id/cancel', '코인 다중 블록 평가 취소', '진행 중인 다중 블록 평가를 취소하고 갱신된 상태를 반환합니다.', { errors: [404] });
+add('DELETE', '/crypto/block-evaluations/:id', '코인 다중 블록 평가 삭제', '종료된 코인 다중 블록 평가 기록을 삭제합니다.', { status: 204, errors: [404, 409] });
 export const marketApiMetadata = map;
