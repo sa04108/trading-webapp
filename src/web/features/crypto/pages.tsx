@@ -864,35 +864,59 @@ function CryptoNewEditor({
 
       <Card>
         <CardContent className="space-y-3 py-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-semibold">실행 방식</h3>
-            <div className="flex gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant={evaluationMode === "single" ? "default" : "outline"}
-                onClick={() => {
-                  setEvaluationMode("single");
-                  setValidation("");
-                }}
-              >
-                단일 백테스트 (최대 {CRYPTO_MAX_BACKTEST_DAYS}일)
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={evaluationMode === "blocks" ? "default" : "outline"}
-                onClick={() => {
-                  setEvaluationMode("blocks");
-                  setValidation("");
-                }}
-              >
-                다중 블록 평가 (최대 {CRYPTO_MAX_BLOCK_EVALUATION_DAYS}일)
-              </Button>
-            </div>
+          <h3 className="font-semibold">실행 방식</h3>
+          <div
+            role="radiogroup"
+            aria-label="실행 방식"
+            className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+          >
+            {(
+              [
+                {
+                  mode: "single" as const,
+                  title: "단일 백테스트",
+                  meta: `최대 ${CRYPTO_MAX_BACKTEST_DAYS}일`,
+                  summary: "자산 곡선·체결 내역과 비용 민감도(Gross · Net · 슬리피지 2배)를 확인합니다.",
+                },
+                {
+                  mode: "blocks" as const,
+                  title: "다중 블록 평가",
+                  meta: `최대 ${CRYPTO_MAX_BLOCK_EVALUATION_DAYS.toLocaleString("ko-KR")}일`,
+                  summary: "장기간을 N일 블록으로 분할해 평균 수익률·기간 편차(SD)·플러스 블록 수를 집계합니다.",
+                },
+              ] as const
+            ).map((option) => {
+              const selected = evaluationMode === option.mode;
+              return (
+                <button
+                  key={option.mode}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => {
+                    setEvaluationMode(option.mode);
+                    setValidation("");
+                  }}
+                  className={cn(
+                    "flex flex-col items-start gap-1 rounded-md border p-3 text-left transition-colors",
+                    selected
+                      ? "border-primary bg-accent ring-1 ring-primary"
+                      : "border-border hover:bg-muted",
+                  )}
+                >
+                  <div className="flex w-full flex-wrap items-center justify-between gap-1">
+                    <span className="text-sm font-semibold">{option.title}</span>
+                    <Badge variant={selected ? "default" : "secondary"} className="text-[11px]">
+                      {option.meta}
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground">{option.summary}</p>
+                </button>
+              );
+            })}
           </div>
           {evaluationMode === "blocks" ? (
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid gap-3 pt-1 sm:grid-cols-3">
               {numberField(
                 "블록 길이 (일)",
                 blockDays,
@@ -900,17 +924,13 @@ function CryptoNewEditor({
                 "30",
                 { min: 30, max: CRYPTO_MAX_BACKTEST_DAYS },
               )}
-              <div className="sm:col-span-2 flex items-end text-sm text-muted-foreground">
+              <div className="flex items-end text-sm text-muted-foreground sm:col-span-2">
                 {plannedBlocks.length > 0
-                  ? `${request.startDate} ~ ${request.endDate} 구간을 ${plannedBlocks.length}개 블록으로 분할해 평균 수익률·기간 편차(SD)·플러스 블록 수·비용 스트레스를 집계합니다.`
+                  ? `${request.startDate} ~ ${request.endDate} 구간을 ${plannedBlocks.length}개 블록으로 분할 실행합니다.`
                   : "유효한 시작일과 종료일을 입력하세요."}
               </div>
             </div>
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              단일 백테스트 결과에도 비용 전(Gross) · 기본(Net) · 슬리피지 2배 비교가 함께 표시됩니다.
-            </p>
-          )}
+          ) : null}
         </CardContent>
       </Card>
 
