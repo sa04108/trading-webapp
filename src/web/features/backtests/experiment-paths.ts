@@ -1,6 +1,6 @@
 export type ExperimentMode = "daily" | "intraday" | "crypto";
 
-/** 일봉·분봉·코인 단기는 같은 실험 화면을 사용하고 실행 API와 결과 경로만 구분한다. */
+/** 일봉·분봉·코인는 같은 실험 화면을 사용하고 실행 API와 결과 경로만 구분한다. */
 export function experimentPaths(mode: ExperimentMode = "daily") {
   const base =
     mode === "intraday"

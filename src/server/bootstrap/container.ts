@@ -86,6 +86,7 @@ import type { FactCoverageStore } from "../../runtime/modules/facts/application/
 import type { FactSyncService } from "../modules/facts/application/fact-sync-service.js";
 import { FinancialFactAvailabilityService } from "../../runtime/modules/facts/application/financial-fact-availability.js";
 import { createFredBenchmarkSource } from "../modules/market-data/infrastructure/fred/fred-benchmark-source.js";
+import { createUpbitBenchmarkSource } from "../modules/market-data/infrastructure/upbit/upbit-benchmark-source.js";
 import type { SymbolMasterService } from "../../runtime/modules/market-data/application/symbol-master-service.js";
 import type { SymbolMasterBackfill } from "../modules/market-data/application/symbol-master-backfill.js";
 import { SymbolMasterScheduler } from "../modules/market-data/application/symbol-master-scheduler.js";
@@ -404,11 +405,13 @@ export function createContainer(
       : null,
     logger,
   );
+  const cryptoBenchmarkSource = createUpbitBenchmarkSource(logger);
 
   const benchmarkService = new BenchmarkService({
     db: database.db,
     krxSource,
     fredSource,
+    cryptoSource: cryptoBenchmarkSource,
     clock,
     logger,
   });
@@ -613,8 +616,8 @@ export function createContainer(
         severity: run.status === "FAILED" ? "error" : "info",
         title:
           run.status === "COMPLETED"
-            ? "코인 단기 백테스트가 완료되었습니다"
-            : "코인 단기 백테스트가 실패했습니다",
+            ? "코인 백테스트가 완료되었습니다"
+            : "코인 백테스트가 실패했습니다",
         body:
           run.error ??
           `${CryptoBacktestService.strategyTitle(run)} · 수익률 ${((run.metrics?.totalReturn ?? 0) * 100).toFixed(2)}%`,

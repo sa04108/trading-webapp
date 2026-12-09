@@ -6,7 +6,7 @@ import {
   CRYPTO_TIMEFRAME_MS,
   type CryptoCandle,
   type CryptoTimeframe,
-} from "../../../shared/crypto-short-term.js";
+} from "../../../shared/crypto.js";
 import { fetchUpbitMinuteCandles, UPBIT_CANDLE_FINALITY_DELAY_MS } from "./upbit-client.js";
 
 interface StoredMonthFile {
@@ -51,7 +51,7 @@ function listMonthKeys(fromMs: number, toMs: number): string[] {
 }
 
 /**
- * 업비트 단기 캔들을 $DATA_ROOT/crypto-candles 아래 월별 gzip JSON으로 보관한다.
+ * 업비트 캔들을 $DATA_ROOT/crypto-candles 아래 월별 gzip JSON으로 보관한다.
  * 운영 SQLite(app.sqlite) 비대화를 막고 이미 확보한 과거 확정 구간은 재조회하지 않는다.
  */
 export class CryptoCandleStore {

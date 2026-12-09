@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { api, postJson } from "@/lib/api-client";
 import { useStockNames } from "@/lib/use-stock-names";
-import { intradayDate, intradayFirstBacktestDate, intradayRetentionDate, type IntradayChartTimeframe, type IntradayCollection, type IntradayDataOverview, type IntradaySymbolData } from "../../../shared/schemas/intraday";
+import { intradayDate, intradayRetentionDate, type IntradayChartTimeframe, type IntradayCollection, type IntradayDataOverview, type IntradaySymbolData } from "../../../shared/schemas/intraday";
 import type { SymbolDirectoryEntry, SymbolLibrary } from "../../../shared/schemas/symbol-library";
 import { IntradayChartView } from "./intraday-chart";
 
@@ -137,7 +137,7 @@ export function IntradayDataPage() {
   const quickRange = (days: number) => {
     const end = intradayDate(Date.now());
     const start = intradayDate(Date.parse(`${end}T00:00:00+09:00`) - (days - 1) * 86_400_000);
-    setFrom(start < intradayRetentionDate() ? intradayRetentionDate() : start);
+    setFrom(start);
     setTo(end);
   };
   const yesterday = intradayDate(Date.now() - 86_400_000);
@@ -167,13 +167,13 @@ export function IntradayDataPage() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div><h3 className="text-xl font-semibold">최근 시세</h3><p className="text-sm text-muted-foreground">최근 1년 시세를 분·시간·일·주·월 단위로 살펴보세요.</p></div>
+        <div><h3 className="text-xl font-semibold">최근 시세</h3><p className="text-sm text-muted-foreground">시세를 분·시간·일·주·월 단위로 살펴보세요.</p></div>
         <div className="ml-auto flex flex-col items-end gap-2">
           <div role="status" aria-label="분봉 수집 상태" className="flex h-5 items-center gap-1.5 text-sm text-muted-foreground">
             {activeCollections.length > 0 && <><LoaderCircle aria-hidden="true" className="size-3.5 animate-spin" /><span>{collecting ? "수집 중" : "수집 대기"} · {activeCollections.length}건</span></>}
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" asChild><Link to={`/backtests/intraday/new?${new URLSearchParams({ symbol, from: from < intradayFirstBacktestDate() ? intradayFirstBacktestDate() : from, to: to > yesterday ? yesterday : to })}`}>이 조건으로 백테스트</Link></Button>
+            <Button variant="outline" asChild><Link to={`/backtests/intraday/new?${new URLSearchParams({ symbol, from, to: to > yesterday ? yesterday : to })}`}>이 조건으로 백테스트</Link></Button>
             <Button disabled={!/^\d{6}$/.test(symbol)} onClick={() => { setCollectFrom(from); setCollectTo(to); collect.reset(); setDialogOpen(true); }}>데이터 수집</Button>
           </div>
         </div>
@@ -241,8 +241,8 @@ export function IntradayDataPage() {
           </div>
           <div className="flex flex-wrap gap-1" aria-label="봉 주기">{timeframes.map(([value, label]) => <Button key={value} variant={timeframe === value ? "secondary" : "ghost"} size="sm" aria-pressed={timeframe === value} onClick={() => setTimeframe(value)}>{label}</Button>)}</div>
           <div className="flex flex-wrap items-end gap-2">
-            <label className="grid gap-1 text-xs text-muted-foreground">시작일<Input type="date" min={intradayRetentionDate()} max={intradayDate(Date.now())} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
-            <label className="grid gap-1 text-xs text-muted-foreground">종료일<Input type="date" min={intradayRetentionDate()} max={intradayDate(Date.now())} value={to} onChange={(e) => setTo(e.target.value)} /></label>
+            <label className="grid gap-1 text-xs text-muted-foreground">시작일<Input type="date" max={intradayDate(Date.now())} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+            <label className="grid gap-1 text-xs text-muted-foreground">종료일<Input type="date" max={intradayDate(Date.now())} value={to} onChange={(e) => setTo(e.target.value)} /></label>
             <div className="flex flex-wrap gap-1" aria-label="조회 기간">{[[1, "1일"], [7, "1주"], [30, "1개월"], [365, "1년"]].map(([days, label]) => <Button key={days} variant="outline" size="sm" onClick={() => quickRange(Number(days))}>{label}</Button>)}</div>
           </div>
           <IntradayChartView symbol={symbol} from={from} to={to} timeframe={timeframe} showSummary />
@@ -252,11 +252,11 @@ export function IntradayDataPage() {
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}><DialogContent>
         <DialogHeader><DialogTitle>분봉 데이터 수집</DialogTitle><DialogDescription>{selected?.name ?? symbol} · {symbol}<br />누락된 날짜만 하루 단위로 수집합니다. 완료·실패는 알림과 작업 기록에서 확인하세요.</DialogDescription></DialogHeader>
         <div className="grid grid-cols-2 gap-3">
-          <label className="grid gap-1">시작일<Input type="date" min={intradayRetentionDate()} max={intradayDate(Date.now())} value={collectFrom} onChange={(e) => setCollectFrom(e.target.value)} /></label>
-          <label className="grid gap-1">종료일<Input type="date" min={intradayRetentionDate()} max={intradayDate(Date.now())} value={collectTo} onChange={(e) => setCollectTo(e.target.value)} /></label>
+          <label className="grid gap-1">시작일<Input type="date" max={intradayDate(Date.now())} value={collectFrom} onChange={(e) => setCollectFrom(e.target.value)} /></label>
+          <label className="grid gap-1">종료일<Input type="date" max={intradayDate(Date.now())} value={collectTo} onChange={(e) => setCollectTo(e.target.value)} /></label>
         </div>
         {collect.error && <Alert variant="destructive" role="alert"><AlertDescription>{errorText(collect.error)}</AlertDescription></Alert>}
-        <DialogFooter><Button variant="outline" onClick={() => setDialogOpen(false)}>닫기</Button><Button disabled={collect.isPending || !collectFrom || !collectTo || collectFrom > collectTo || collectFrom < intradayRetentionDate() || collectTo > intradayDate(Date.now())} onClick={() => collect.mutate()}>수집 시작</Button></DialogFooter>
+        <DialogFooter><Button variant="outline" onClick={() => setDialogOpen(false)}>닫기</Button><Button disabled={collect.isPending || !collectFrom || !collectTo || collectFrom > collectTo || collectTo > intradayDate(Date.now())} onClick={() => collect.mutate()}>수집 시작</Button></DialogFooter>
       </DialogContent></Dialog>
     </div>
   );

@@ -6,7 +6,7 @@ import {
   cryptoPaperCreateSchema,
   cryptoPaperTitleSchema,
   cryptoPaperVersionSchema,
-} from "../../../shared/crypto-short-term.js";
+} from "../../../shared/crypto.js";
 import { CRYPTO_STRATEGIES } from "../../../shared/crypto-strategies.js";
 import { historyQuerySchema } from "../../../shared/schemas/backtest-history.js";
 import type { CryptoBacktestService } from "./crypto-backtest-service.js";
@@ -15,7 +15,7 @@ import { listUpbitKrwMarkets } from "./upbit-client.js";
 
 const cryptoHistoryQuerySchema = historyQuerySchema
   .extend({ limit: z.coerce.number().int().min(1).max(100).default(30) })
-  .refine((q) => q.sort !== "cagrPct", "코인 단기 백테스트의 CAGR은 정의되지 않았습니다.");
+  .refine((q) => q.sort !== "cagrPct", "코인 백테스트의 CAGR은 정의되지 않았습니다.");
 
 const cryptoBatchDeleteSchema = z
   .object({
@@ -111,7 +111,7 @@ export function registerCryptoRoutes(
     return reply.code(204).send();
   });
 
-  // 다중 계좌 코인 단기 모의투자 엔드포인트
+  // 다중 계좌 코인 모의투자 엔드포인트
   app.get("/crypto/paper/accounts", auth, async (request) => ({
     accounts: paper.list(request.authUser!.id),
   }));

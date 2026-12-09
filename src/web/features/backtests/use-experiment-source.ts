@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api-client";
-import type { CryptoRunDetail } from "@shared/crypto-short-term";
+import type { CryptoRunDetail } from "@shared/crypto";
 import { getCryptoStrategy } from "@shared/crypto-strategies";
 import type { IntradayRun } from "@shared/schemas/intraday";
 import { getIntradayStrategy } from "@shared/schemas/intraday-strategies";

@@ -13,7 +13,7 @@ import {
   type CryptoStrategyId,
   type CryptoTimeframe,
   type CryptoTrade,
-} from "../../../shared/crypto-short-term.js";
+} from "../../../shared/crypto.js";
 import { getCryptoStrategy } from "../../../shared/crypto-strategies.js";
 import {
   initialCryptoSessionState,
@@ -98,7 +98,7 @@ function accountStatus(row: Pick<AccountRow, "active" | "error">): CryptoPaperSt
 }
 
 /**
- * 코인 단기 모의투자 다중 계좌 프리셋 서비스.
+ * 코인 모의투자 다중 계좌 프리셋 서비스.
  * 백테스트와 동일한 확정 캔들 세션 엔진(advanceCryptoSession)을 공유하며,
  * 같은 (market, timeframe)을 구독하는 여러 계좌가 캔들 수집을 1회로 공유한다.
  */
@@ -257,7 +257,7 @@ export class CryptoPaperService {
     return row ? this.toDetail(row) : null;
   }
 
-  /** 완료된 코인 단기 백테스트 설정으로 새 독립 모의계좌(OFF)를 생성한다. */
+  /** 완료된 코인 백테스트 설정으로 새 독립 모의계좌(OFF)를 생성한다. */
   createFromRun(
     ownerId: string,
     input: { sourceRunId: string; title?: string; initialCash?: number },

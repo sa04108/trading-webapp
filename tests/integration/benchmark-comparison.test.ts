@@ -5,7 +5,13 @@ import { createTestAdmin } from "../helpers/test-app.js";
 import { backtestJobs } from "../../src/runtime/shared/db/operations-schema.js";
 import { benchmarkDailyValues } from "../../src/runtime/shared/db/data-schema.js";
 import { backtestMetrics } from "../../src/server/shared/db/backtest-result-schema.js";
-import { backtestBenchmarkSelections } from "../../src/server/shared/db/backtest-benchmark-schema.js";
+import {
+  backtestBenchmarkSelections,
+  cryptoBenchmarkSelections,
+  intradayBenchmarkSelections,
+} from "../../src/server/shared/db/backtest-benchmark-schema.js";
+import { intradayRuns } from "../../src/server/shared/db/intraday-schema.js";
+import { cryptoRuns } from "../../src/server/shared/db/crypto-schema.js";
 
 const period = { from: "2026-01-05", to: "2026-01-07" };
 
@@ -67,5 +73,109 @@ describe("결과 화면의 벤치마크 비교", () => {
     expect((await ctx.app.inject({ method: "GET", url, cookies: { session: cookie } })).json().benchmarkIds).toEqual(["KOSPI"]);
     db.delete(backtestJobs).where(eq(backtestJobs.id, "done")).run();
     expect(db.select().from(backtestBenchmarkSelections).all()).toEqual([]);
+  });
+
+  it("분봉 및 코인 백테스트에서도 BTC·ETH 포함 벤치마크 비교·소유권 격리·삭제 연쇄 정리를 수행한다", async ({ ctx, cookie, admin }) => {
+    const db = ctx.container.database.db;
+    const ownerId = ctx.container.userRepository.findByUsername(admin.username)!.id;
+    for (const [benchmarkId, closes] of [
+      ["KOSPI", [100, 105, 110]],
+      ["BTC", [100_000_000, 90_000_000, 120_000_000]],
+      ["ETH", [4_000_000, 4_400_000, 4_200_000]],
+    ] as const) {
+      db.insert(benchmarkDailyValues).values(
+        closes.map((close, i) => ({ benchmarkId, date: `2026-01-0${5 + i}`, close, syncedAtMs: 1 })),
+      ).run();
+    }
+
+    // 분봉 완료/미완료 실행 준비
+    db.insert(intradayRuns).values([
+      {
+        id: "intraday-done",
+        ownerId,
+        status: "COMPLETED",
+        requestJson: JSON.stringify({ mode: "intraday", strategyId: "intraday-ema", symbol: "005930", period }),
+        resultJson: JSON.stringify({ metrics: { returnPct: 18, maxDrawdownPct: -4, dailyMaxDrawdownPct: -2 } }),
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      },
+      {
+        id: "intraday-running",
+        ownerId,
+        status: "RUNNING",
+        requestJson: JSON.stringify({ mode: "intraday", strategyId: "intraday-ema", symbol: "005930", period }),
+        resultJson: null,
+        createdAtMs: 2,
+        updatedAtMs: 2,
+      },
+    ]).run();
+
+    // 코인 완료/미완료 실행 준비 (totalReturn은 비율 0.30 = +30%)
+    db.insert(cryptoRuns).values([
+      {
+        id: "crypto-done",
+        ownerId,
+        strategyId: "crypto-donchian-breakout",
+        market: "KRW-BTC",
+        timeframe: "15m",
+        requestJson: JSON.stringify({ strategyId: "crypto-donchian-breakout", market: "KRW-BTC", timeframe: "15m", startDate: period.from, endDate: period.to }),
+        status: "COMPLETED",
+        strategyVersion: "1.0.0",
+        resultJson: JSON.stringify({ totalReturn: 0.3, maxDrawdown: 0.05 }),
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      },
+      {
+        id: "crypto-running",
+        ownerId,
+        strategyId: "crypto-donchian-breakout",
+        market: "KRW-BTC",
+        timeframe: "15m",
+        requestJson: JSON.stringify({ strategyId: "crypto-donchian-breakout", market: "KRW-BTC", timeframe: "15m", startDate: period.from, endDate: period.to }),
+        status: "RUNNING",
+        strategyVersion: "1.0.0",
+        resultJson: null,
+        createdAtMs: 2,
+        updatedAtMs: 2,
+      },
+    ]).run();
+
+    // 분봉 벤치마크 비교 검증
+    expect((await ctx.app.inject({ method: "GET", url: "/api/v1/intraday/runs/intraday-done/benchmarks" })).statusCode).toBe(401);
+    expect((await ctx.app.inject({ method: "GET", url: "/api/v1/intraday/runs/intraday-running/benchmarks", cookies: { session: cookie } })).statusCode).toBe(409);
+    expect((await ctx.app.inject({ method: "PATCH", url: "/api/v1/intraday/runs/intraday-done/benchmarks", cookies: { session: cookie }, payload: { benchmarkIds: ["KOSPI", "BTC"] } })).statusCode).toBe(200);
+    const intradayRes = (await ctx.app.inject({ method: "GET", url: "/api/v1/intraday/runs/intraday-done/benchmarks", cookies: { session: cookie } })).json();
+    expect(intradayRes.benchmarkIds).toEqual(["KOSPI", "BTC"]);
+    expect(intradayRes.comparisons[0]).toMatchObject({ benchmarkId: "KOSPI", available: true });
+    expect(intradayRes.comparisons[0].totalReturnPct).toBeCloseTo(10);
+    expect(intradayRes.comparisons[0].excessReturnPct).toBeCloseTo(8);
+    expect(intradayRes.comparisons[1]).toMatchObject({ benchmarkId: "BTC", available: true });
+    expect(intradayRes.comparisons[1].totalReturnPct).toBeCloseTo(20);
+    expect(intradayRes.comparisons[1].maxDrawdownPct).toBeCloseTo(-10);
+    expect(intradayRes.comparisons[1].excessReturnPct).toBeCloseTo(-2);
+
+    // 코인 벤치마크 비교 검증 (totalReturn 0.3 -> 30% 환산)
+    expect((await ctx.app.inject({ method: "GET", url: "/api/v1/crypto/backtests/crypto-done/benchmarks" })).statusCode).toBe(401);
+    expect((await ctx.app.inject({ method: "GET", url: "/api/v1/crypto/backtests/crypto-running/benchmarks", cookies: { session: cookie } })).statusCode).toBe(409);
+    expect((await ctx.app.inject({ method: "PATCH", url: "/api/v1/crypto/backtests/crypto-done/benchmarks", cookies: { session: cookie }, payload: { benchmarkIds: ["BTC", "ETH"] } })).statusCode).toBe(200);
+    const cryptoRes = (await ctx.app.inject({ method: "GET", url: "/api/v1/crypto/backtests/crypto-done/benchmarks", cookies: { session: cookie } })).json();
+    expect(cryptoRes.benchmarkIds).toEqual(["BTC", "ETH"]);
+    expect(cryptoRes.comparisons[0].totalReturnPct).toBeCloseTo(20);
+    expect(cryptoRes.comparisons[0].excessReturnPct).toBeCloseTo(10);
+    expect(cryptoRes.comparisons[1].totalReturnPct).toBeCloseTo(5);
+    expect(cryptoRes.comparisons[1].excessReturnPct).toBeCloseTo(25);
+
+    // 다른 사용자는 타인의 분봉·코인 실행 벤치마크에 접근할 수 없다(404).
+    const other = await createTestAdmin(ctx.container, { username: "other-owner" });
+    const login = await ctx.app.inject({ method: "POST", url: "/api/v1/auth/login", payload: { username: other.username, password: other.password } });
+    const otherCookie = login.cookies.find((item) => item.name === "session")!.value;
+    expect((await ctx.app.inject({ method: "GET", url: "/api/v1/intraday/runs/intraday-done/benchmarks", cookies: { session: otherCookie } })).statusCode).toBe(404);
+    expect((await ctx.app.inject({ method: "GET", url: "/api/v1/crypto/backtests/crypto-done/benchmarks", cookies: { session: otherCookie } })).statusCode).toBe(404);
+
+    // 실행 삭제 시 선택 테이블도 외래키 연쇄 삭제된다.
+    db.delete(intradayRuns).where(eq(intradayRuns.id, "intraday-done")).run();
+    db.delete(cryptoRuns).where(eq(cryptoRuns.id, "crypto-done")).run();
+    expect(db.select().from(intradayBenchmarkSelections).all()).toEqual([]);
+    expect(db.select().from(cryptoBenchmarkSelections).all()).toEqual([]);
   });
 });

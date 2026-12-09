@@ -261,8 +261,8 @@ describe("분봉 준비부터 격리 계산과 저장까지", () => {
     expect(classify).toHaveBeenCalledTimes(5);
   });
 
-  // 저장 버전이 그대로여도 보관 시작과 확정된 최신 봉의 경계가 함께 이동한다.
-  it("시간이 지나면 양쪽 조회 경계의 봉을 갱신한다", async () => {
+  // 저장 버전이 그대로여도 1년 이전 과거 봉은 유지되고 확정된 최신 봉 경계는 시간에 맞춰 확장된다.
+  it("시간이 지나면 과거 봉을 유지한 채 확정된 최신 조회 경계의 봉을 갱신한다", async () => {
     let current = Date.parse("2026-11-14T09:03:00+09:00");
     const old = current - 365 * 86_400_000;
     const ends = [old, old + 60_000, current - 60_000, current];
@@ -274,7 +274,7 @@ describe("분봉 준비부터 격리 계산과 저장까지", () => {
     current += 60_000;
     const second = await service.chart("005930", period, "1m");
     expect(second.revision).toBe(first.revision);
-    expect(second.bars.map((bar) => bar.endMs)).toEqual(ends.slice(1));
+    expect(second.bars.map((bar) => bar.endMs)).toEqual(ends);
   });
 
   // 시간 경과에 따라 현재 거래일의 누락 구간은 같은 저장 버전에서도 확장된다.
@@ -419,17 +419,16 @@ describe("분봉 준비부터 격리 계산과 저장까지", () => {
     expect((await service.chart("005930", period, "1m")).bars).toHaveLength(320);
   });
 
-  it("자료가 전혀 없는 결과도 경고와 함께 완료하고 빈 응답 다음 날짜의 수집을 계속한다", async () => {
+  it("API 응답에 분봉 데이터가 전혀 없으면 백테스트를 실패 처리하고 독립 수집은 빈 응답 다음 날짜를 계속 수집한다", async () => {
     const emptyDay = "2026-11-11";
     const fetch = vi.fn<IntradaySource["fetch"]>(async (_symbol, from) =>
       from === Date.parse(`${date}T00:00:00+09:00`) ? bars : [],
     );
     const { service } = await fixture(fetch);
     const run = service.submit("owner", { ...request, period: { from: emptyDay, to: emptyDay } });
-    await vi.waitFor(() => expect(service.getRun("owner", run.id).status).toBe("COMPLETED"), { timeout: 15_000 });
-    const result = service.getRun("owner", run.id).result!;
-    expect(result).toMatchObject({ processedBars: 0, fills: [], signals: [], position: { quantity: 0 }, metrics: { pnl: 0, returnPct: 0, completedTrades: 0, sharpe: null } });
-    expect(result.warnings.join(" ")).toContain("사용 가능한 분봉이 없어 매매를 수행하지 않았습니다");
+    await vi.waitFor(() => expect(service.getRun("owner", run.id).status).toBe("FAILED"), { timeout: 15_000 });
+    expect(service.getRun("owner", run.id).error).toContain("분봉 데이터가 없습니다");
+    expect(service.getRun("owner", run.id).result).toBeUndefined();
     const collection = service.collect("owner", { symbol: "005930", period: { from: emptyDay, to: date } });
     await vi.waitFor(() => expect(service.getCollection("owner", collection.id).status).toBe("COMPLETED"));
     expect(service.getCollection("owner", collection.id)).toMatchObject({ fetchedBars: 380, oldestEndMs: bars[0]!.endMs, error: null });
@@ -555,8 +554,8 @@ describe("분봉 준비부터 격리 계산과 저장까지", () => {
       status: "RUNNING", createdAtMs: now, updatedAtMs: now,
     }).run();
     database.db.insert(intradayRuns).values({
-      id: "expired-run", ownerId: "owner", status: "PREPARING",
-      requestJson: JSON.stringify({ ...request, period: { from: "2024-01-01", to: "2024-01-01" } }),
+      id: "invalid-range-run", ownerId: "owner", status: "PREPARING",
+      requestJson: JSON.stringify({ ...request, period: { from: "2026-11-14", to: "2026-11-14" } }),
       createdAtMs: now, updatedAtMs: now,
     }).run();
     database.db.insert(intradayCollections).values({
@@ -565,13 +564,13 @@ describe("분봉 준비부터 격리 계산과 저장까지", () => {
     }).run();
     service.recover();
     expect(service.getCollection("owner", "invalid-collection").status).toBe("FAILED");
-    expect(service.getRun("owner", "expired-run").status).toBe("FAILED");
+    expect(service.getRun("owner", "invalid-range-run").status).toBe("FAILED");
     expect(notify).toHaveBeenCalledTimes(3);
     expect(notify).toHaveBeenCalledWith(true);
     expect(notify).toHaveBeenCalledWith(false);
     expect(terminalEvents).toEqual([
       expect.objectContaining({ kind: "collection", id: "invalid-collection", status: "FAILED" }),
-      expect.objectContaining({ kind: "run", id: "expired-run", status: "FAILED" }),
+      expect.objectContaining({ kind: "run", id: "invalid-range-run", status: "FAILED" }),
     ]);
   });
 
@@ -754,7 +753,7 @@ describe("분봉 준비부터 격리 계산과 저장까지", () => {
     });
     expect(terminalEvents).toEqual([expect.objectContaining({ kind: "run", id: run.id, status: "FAILED", error: "토스 요청 실패 (502)" })]);
   });
-  it("준비 취소 뒤 도착한 데이터는 실행하지 않으며 만료 기간은 거부한다", async () => {
+  it("준비 취소 뒤 도착한 데이터는 실행하지 않으며 오늘 이후 종료일은 거부한다", async () => {
     let release!: (value: IntradayBar[]) => void;
     const source = vi.fn(
       async () =>
@@ -766,15 +765,9 @@ describe("분봉 준비부터 격리 계산과 저장까지", () => {
     expect(() =>
       service.submit("owner", {
         ...request,
-        period: { from: "2024-01-01", to: date },
+        period: { from: date, to: "2026-11-14" },
       }),
-    ).toThrow("365일");
-    expect(() =>
-      service.submit("owner", {
-        ...request,
-        period: { from: "2025-11-14", to: date },
-      }),
-    ).toThrow("하루 전체");
+    ).toThrow("어제까지");
     try {
       const run = service.submit("owner", request);
       await vi.waitFor(() => expect(source).toHaveBeenCalledOnce());
@@ -793,6 +786,27 @@ describe("분봉 준비부터 격리 계산과 저장까지", () => {
       expect(service.getRun("owner", run.id).result).toBeUndefined();
       expect((await app.inject({ method: "DELETE", url: `/intraday/history/${run.id}`, headers })).statusCode).toBe(204);
     } finally { release?.(bars); }
+  });
+
+  // 1년 이전 시작일 제한 제거 후 실제 API 응답 유무에 따라 성공/실패가 갈리는지 검증한다.
+  it("1년 이전 기간도 API가 분봉을 반환하면 정상 실행하고 빈 응답일 때만 실패한다", async () => {
+    const oldDay = "2024-01-02";
+    const oldBars = bars.map((bar, i) => ({
+      ...bar,
+      endMs: Date.parse(`${oldDay}T09:00:00+09:00`) + (i + 1) * 60_000,
+    }));
+    const emptyOldDay = "2023-01-02";
+    const fetch = vi.fn<IntradaySource["fetch"]>(async (_symbol, from) =>
+      from === Date.parse(`${oldDay}T00:00:00+09:00`) ? oldBars : [],
+    );
+    const { service } = await fixture(fetch);
+    const okRun = service.submit("owner", { ...request, period: { from: oldDay, to: oldDay } });
+    await vi.waitFor(() => expect(service.getRun("owner", okRun.id).status).toBe("COMPLETED"), { timeout: 15_000 });
+    expect(service.getRun("owner", okRun.id).result?.processedBars).toBe(380);
+
+    const emptyRun = service.submit("owner", { ...request, period: { from: emptyOldDay, to: emptyOldDay } });
+    await vi.waitFor(() => expect(service.getRun("owner", emptyRun.id).status).toBe("FAILED"), { timeout: 15_000 });
+    expect(service.getRun("owner", emptyRun.id).error).toContain("분봉 데이터가 없습니다");
   });
   it("가득 찬 실행 대기열도 내부 수집을 허용하고 취소한 대기 슬롯을 반환한다", async () => {
     let release!: (value: IntradayBar[]) => void;

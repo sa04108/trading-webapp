@@ -1,6 +1,6 @@
 import { index, integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
-/** 코인 단기 백테스트 실행 기록. 캔들 원본은 $DATA_ROOT/crypto-candles에 보관한다. */
+/** 코인 백테스트 실행 기록. 캔들 원본은 $DATA_ROOT/crypto-candles에 보관한다. */
 export const cryptoRuns = sqliteTable(
   "crypto_runs",
   {
@@ -24,7 +24,7 @@ export const cryptoRuns = sqliteTable(
   ],
 );
 
-/** 코인 단기 모의투자 다중 계좌 프리셋. */
+/** 코인 모의투자 다중 계좌 프리셋. */
 export const cryptoPaperAccounts = sqliteTable(
   "crypto_paper_accounts",
   {
@@ -58,7 +58,7 @@ export const cryptoPaperAccounts = sqliteTable(
   ],
 );
 
-/** 코인 단기 모의투자 체결 원장. */
+/** 코인 모의투자 체결 원장. */
 export const cryptoPaperFills = sqliteTable(
   "crypto_paper_fills",
   {
@@ -80,7 +80,7 @@ export const cryptoPaperFills = sqliteTable(
   (t) => [index("crypto_paper_fills_account_idx").on(t.accountId, t.filledAtMs, t.id)],
 );
 
-/** 코인 단기 모의투자 활동·경고·오류 이벤트 로그. */
+/** 코인 모의투자 활동·경고·오류 이벤트 로그. */
 export const cryptoPaperEvents = sqliteTable(
   "crypto_paper_events",
   {
@@ -95,7 +95,7 @@ export const cryptoPaperEvents = sqliteTable(
   (t) => [index("crypto_paper_events_account_idx").on(t.accountId, t.createdAtMs, t.id)],
 );
 
-/** 코인 단기 백테스트 홀드아웃·워크포워드 기간검증 실험. */
+/** 코인 백테스트 홀드아웃·워크포워드 기간검증 실험. */
 export const cryptoValidations = sqliteTable(
   "crypto_validations",
   {
@@ -122,7 +122,7 @@ export const cryptoValidations = sqliteTable(
   ],
 );
 
-/** 코인 단기 기간검증의 회차별 IS/OOS/기준전략 하위 실행. */
+/** 코인 기간검증의 회차별 IS/OOS/기준전략 하위 실행. */
 export const cryptoValidationTrials = sqliteTable(
   "crypto_validation_trials",
   {

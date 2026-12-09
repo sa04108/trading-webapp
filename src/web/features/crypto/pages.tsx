@@ -13,7 +13,7 @@ import {
   type CryptoStrategyId,
   type CryptoTimeframe,
   type UpbitKrwMarket,
-} from "@shared/crypto-short-term";
+} from "@shared/crypto";
 import {
   CRYPTO_MAJOR_MARKETS,
   CRYPTO_RISK_FIELDS,
@@ -69,6 +69,7 @@ import { HistoryLayout, HistoryMetricCells, HistoryTable } from "../backtests/hi
 import { useHistoryTablePreferences } from "../backtests/history-table-preferences";
 import { ResultActions } from "../backtests/result-actions";
 import { EquityChart } from "../backtests/result-charts";
+import { ResultBenchmarkComparison } from "../backtests/result-benchmark-comparison";
 import { useHistoryQueries } from "../backtests/use-history-queries";
 import { CryptoDeleteDialog } from "./crypto-delete-dialog";
 import { CryptoReproductionInfo } from "./crypto-reproduction-info";
@@ -170,7 +171,7 @@ function toMetricsPct(metrics: CryptoRunSummary["metrics"]) {
   };
 }
 
-/** 코인 단기 백테스트 이력 목록 화면 — 주식 일봉/분봉 백테스트 목록과 동일한 구조를 따른다. */
+/** 코인 백테스트 이력 목록 화면 — 주식 일봉/분봉 백테스트 목록과 동일한 구조를 따른다. */
 export function CryptoBacktestsPage() {
   const controls = useHistoryControls(true);
   const tablePreferences = useHistoryTablePreferences();
@@ -449,10 +450,10 @@ export function CryptoBacktestsPage() {
         })}
       </HistoryLayout>
       <details className="space-y-3">
-        <summary className="cursor-pointer font-semibold">코인 단기 전략 소개</summary>
-        <section aria-label="코인 단기 전략" className="space-y-3">
+        <summary className="cursor-pointer font-semibold">코인 전략 소개</summary>
+        <section aria-label="코인 전략" className="space-y-3">
           <div>
-            <h3 className="font-semibold">코인 단기 전략</h3>
+            <h3 className="font-semibold">코인 전략</h3>
             <p className="text-sm text-muted-foreground">
               24시간 업비트 KRW 현물 시장의 서로 다른 국면을 검증할 수 있는 기본 전략입니다.
             </p>
@@ -483,7 +484,7 @@ export function CryptoBacktestsPage() {
   );
 }
 
-/** 코인 단기 새 백테스트 설정 화면 — 분봉 새 백테스트 화면과 동일한 입력 흐름을 따른다. */
+/** 코인 새 백테스트 설정 화면 — 분봉 새 백테스트 화면과 동일한 입력 흐름을 따른다. */
 export function CryptoNewPage() {
   const [search] = useSearchParams();
   const cloneId = search.get("clone");
@@ -731,7 +732,7 @@ function CryptoNewEditor({
 
       <Card>
         <CardContent className="space-y-3 py-4">
-          <Field label="코인 단기 전략">
+          <Field label="코인 전략">
             <Select
               value={request.strategyId}
               onValueChange={(value) => {
@@ -750,7 +751,7 @@ function CryptoNewEditor({
                 setValidation("");
               }}
             >
-              <SelectTrigger className="w-full" aria-label="코인 단기 전략">
+              <SelectTrigger className="w-full" aria-label="코인 전략">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -853,7 +854,7 @@ function CryptoNewEditor({
   );
 }
 
-/** 코인 단기 백테스트 상세 화면 — 주식 분봉 상세 화면과 동일한 헤더·KPI·차트·거래표·재현 정보를 사용한다. */
+/** 코인 백테스트 상세 화면 — 주식 분봉 상세 화면과 동일한 헤더·KPI·차트·거래표·재현 정보를 사용한다. */
 export function CryptoBacktestDetailPage() {
   const { id = "" } = useParams();
   return <CryptoBacktestDetail key={id} id={id} />;
@@ -1093,6 +1094,15 @@ function CryptoBacktestDetail({ id }: { id: string }) {
                 ? ` · ${result.equityCurve.length.toLocaleString("ko-KR")}포인트를 ${points.length}포인트로 축약 표시`
                 : ""
             }`}
+          />
+
+          <ResultBenchmarkComparison
+            key={id}
+            jobId={id}
+            mode="crypto"
+            period={{ from: run.request.startDate, to: run.request.endDate }}
+            strategy={points}
+            initialCash={run.request.initialCash}
           />
 
           <CryptoTradesSection result={result} request={run.request} marketName={marketName} />

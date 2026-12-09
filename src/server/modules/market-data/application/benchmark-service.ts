@@ -7,6 +7,7 @@ import {
   BENCHMARK_SOURCES,
   type BenchmarkPoint,
   type BenchmarkId,
+  type CryptoBenchmarkId,
   type FredBenchmarkId,
 } from "../../../../shared/schemas/benchmark.js";
 import type { AppDatabase } from "../../../../runtime/shared/db/database.js";
@@ -24,6 +25,7 @@ import {
 } from "../../../../runtime/modules/market-data/domain/kst-date.js";
 import {
   KrxNotConfiguredError,
+  type CryptoBenchmarkSource,
   type FredBenchmarkSource,
   type KrxHistoricalUniverseSource,
 } from "../../../../runtime/modules/market-data/application/ports.js";
@@ -46,23 +48,31 @@ function isFredBenchmarkId(
   return BENCHMARK_SOURCES[benchmarkId] === "FRED_API";
 }
 
+function isCryptoBenchmarkId(
+  benchmarkId: BenchmarkId,
+): benchmarkId is CryptoBenchmarkId {
+  return BENCHMARK_SOURCES[benchmarkId] === "UPBIT_PUBLIC_API";
+}
+
 interface DateRange {
   readonly startDate: string;
   readonly endDate: string;
 }
 
 /**
- * 구간의 모든 달력일이 값·수집 coverage·주말 중 하나로 설명되는지 본다.
+ * 구간의 모든 달력일이 값·수집 coverage·(주말 제외 시장의 경우) 주말 중 하나로 설명되는지 본다.
  * 평일 휴장일은 성공한 source coverage가 있을 때만 인정해 시장별 휴일을 추측하지 않는다.
+ * 24/7 코인 벤치마크는 주말도 거래일이므로 skipWeekends=false로 검사한다.
  */
 function isCalendarRangeAccountedFor(
   from: string,
   to: string,
   pointDates: ReadonlySet<string>,
   coverage: readonly DateRange[],
+  skipWeekends = true,
 ): boolean {
   for (let date = from; date <= to; date = addCalendarDays(date, 1)) {
-    if (isWeekendDate(date) || pointDates.has(date)) continue;
+    if ((skipWeekends && isWeekendDate(date)) || pointDates.has(date)) continue;
     const attempted = coverage.some(
       (range) => range.startDate <= date && date <= range.endDate,
     );
@@ -117,6 +127,7 @@ export class BenchmarkService {
       db: AppDatabase;
       krxSource: KrxHistoricalUniverseSource;
       fredSource: FredBenchmarkSource;
+      cryptoSource?: CryptoBenchmarkSource;
       clock: Clock;
       logger: Logger;
     },
@@ -153,7 +164,7 @@ export class BenchmarkService {
 
   status(benchmarkId: BenchmarkId, from: string, to: string) {
     const points = this.list(benchmarkId, from, to);
-    if (isFredBenchmarkId(benchmarkId)) {
+    if (isFredBenchmarkId(benchmarkId) || isCryptoBenchmarkId(benchmarkId)) {
       const dates = new Set(points.map((point) => point.date));
       return {
         points,
@@ -162,6 +173,7 @@ export class BenchmarkService {
           to,
           dates,
           this.benchmarkCoverageRanges(benchmarkId, from, to),
+          !isCryptoBenchmarkId(benchmarkId),
         ),
       };
     }
@@ -296,11 +308,26 @@ export class BenchmarkService {
   }
 
   async syncDate(benchmarkId: BenchmarkId, date: string, options?: { retryMissing?: boolean }): Promise<void> {
+    const isRangeSource =
+      isFredBenchmarkId(benchmarkId) || isCryptoBenchmarkId(benchmarkId);
     // 기존 값과 확인된 무자료 날짜는 원문이 없는 과거 자료도 재사용한다.
-    if (!isFredBenchmarkId(benchmarkId) && (this.list(benchmarkId, date, date).length > 0 ||
+    if (!isRangeSource && (this.list(benchmarkId, date, date).length > 0 ||
       (!options?.retryMissing && this.benchmarkCoverageRanges(benchmarkId, date, date).length > 0))) return;
     if (isFredBenchmarkId(benchmarkId)) {
       const points = await this.deps.fredSource.fetchBenchmarkRange(
+        benchmarkId,
+        date,
+        date,
+      );
+      this.savePoints(benchmarkId, points);
+      this.saveBenchmarkCoverage(benchmarkId, date, date);
+      return;
+    }
+    if (isCryptoBenchmarkId(benchmarkId)) {
+      if (!this.deps.cryptoSource) {
+        throw new Error("코인 벤치마크 수집 소스가 설정되지 않았습니다.");
+      }
+      const points = await this.deps.cryptoSource.fetchBenchmarkRange(
         benchmarkId,
         date,
         date,
@@ -327,7 +354,9 @@ export class BenchmarkService {
     if (this.backfill.state === "RUNNING") return this.backfill;
     this.stopRequested = false;
     const now = this.deps.clock.now();
-    const total = isFredBenchmarkId(benchmarkId) ? null : Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1);
+    const isRangeSource =
+      isFredBenchmarkId(benchmarkId) || isCryptoBenchmarkId(benchmarkId);
+    const total = isRangeSource ? null : Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1);
     this.job = { id: `benchmark:${newId("sync")}`, kind: "benchmark", title: `${BENCHMARK_NAMES[benchmarkId]} 수집`, status: "RUNNING", phase: from, description: `${from} ~ ${to}`, progress: null, error: null, createdAtMs: now, updatedAtMs: now, finishedAtMs: null, cancellable: true, link: "/datasets/benchmarks" };
     this.backfill = {
       benchmarkId,
@@ -352,12 +381,23 @@ export class BenchmarkService {
     to: string,
   ): Promise<void> {
     try {
-      if (isFredBenchmarkId(benchmarkId)) {
-        const points = await this.deps.fredSource.fetchBenchmarkRange(
-          benchmarkId,
-          from,
-          to,
-        );
+      if (isFredBenchmarkId(benchmarkId) || isCryptoBenchmarkId(benchmarkId)) {
+        const points = isFredBenchmarkId(benchmarkId)
+          ? await this.deps.fredSource.fetchBenchmarkRange(
+              benchmarkId,
+              from,
+              to,
+            )
+          : await (async () => {
+              if (!this.deps.cryptoSource) {
+                throw new Error("코인 벤치마크 수집 소스가 설정되지 않았습니다.");
+              }
+              return this.deps.cryptoSource.fetchBenchmarkRange(
+                benchmarkId,
+                from,
+                to,
+              );
+            })();
         this.savePoints(benchmarkId, points);
         this.saveBenchmarkCoverage(benchmarkId, from, to);
         if (this.stopRequested) { this.finishCancelled(); return; }

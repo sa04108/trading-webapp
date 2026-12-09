@@ -2,10 +2,10 @@ import {
   cryptoBacktestRequestSchema,
   type CryptoBacktestRequest,
   type CryptoStrategyId,
-} from "../../../../shared/crypto-short-term.js";
+} from "../../../../shared/crypto.js";
 import { getCryptoStrategy } from "../../../../shared/crypto-strategies.js";
 import { cryptoWarmupBars } from "./signal-model.js";
-import { advanceCryptoSession, runCryptoShortTermBacktest } from "./session-engine.js";
+import { advanceCryptoSession, runCryptoBacktest } from "./session-engine.js";
 
 export interface CryptoStrategyRuntimeVersion {
   strategyId: CryptoStrategyId;
@@ -15,7 +15,7 @@ export interface CryptoStrategyRuntimeVersion {
   acceptsRequest(request: CryptoBacktestRequest): boolean;
   warmupBars(request: CryptoBacktestRequest): number;
   advanceSession: typeof advanceCryptoSession;
-  runBacktest: typeof runCryptoShortTermBacktest;
+  runBacktest: typeof runCryptoBacktest;
 }
 
 const makeVersion = (strategyId: CryptoStrategyId): CryptoStrategyRuntimeVersion => {
@@ -28,7 +28,7 @@ const makeVersion = (strategyId: CryptoStrategyId): CryptoStrategyRuntimeVersion
       request.strategyId === strategyId && cryptoBacktestRequestSchema.safeParse(request).success,
     warmupBars: cryptoWarmupBars,
     advanceSession: advanceCryptoSession,
-    runBacktest: runCryptoShortTermBacktest,
+    runBacktest: runCryptoBacktest,
   };
 };
 

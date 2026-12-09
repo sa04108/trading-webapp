@@ -9,7 +9,7 @@ import type {
   CryptoRunDetail,
   CryptoRunSummary,
   UpbitKrwMarket,
-} from "@shared/crypto-short-term";
+} from "@shared/crypto";
 import {
   CRYPTO_RISK_FIELDS,
   cryptoReasonLabel,
@@ -133,7 +133,7 @@ function CryptoSettings({
   );
 }
 
-/** 코인 단기 모의투자 화면 — 주식 매매 화면(TradingPage)과 동일한 레이아웃·카드·버튼·다이얼로그를 따른다. */
+/** 코인 모의투자 화면 — 주식 매매 화면(TradingPage)과 동일한 레이아웃·카드·버튼·다이얼로그를 따른다. */
 export function CryptoPaperPage() {
   const [params, setParams] = useSearchParams();
   const urlSourceId = params.get("source");
@@ -667,7 +667,7 @@ export function CryptoPaperPage() {
             <div className="min-h-0 min-w-0 space-y-5 overflow-y-auto overscroll-contain px-5 py-5 lg:px-7">
               <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:items-start lg:gap-8">
                 <DialogDescription className="leading-relaxed break-keep">
-                  백테스트의 설정을 사용합니다. 현재 코인 단기 체결 엔진은 업비트 확정 분봉으로
+                  백테스트의 설정을 사용합니다. 현재 코인 체결 엔진은 업비트 확정 분봉으로
                   모의 체결합니다. 저장과 활성화는 별도 단계입니다.
                 </DialogDescription>
                 {isCreateDialogOpen ? (
@@ -695,9 +695,9 @@ export function CryptoPaperPage() {
                           </select>
                         ) : (
                           <div className="space-y-2 text-sm text-muted-foreground">
-                            <p>완료된 코인 단기 백테스트가 없습니다.</p>
+                            <p>완료된 코인 백테스트가 없습니다.</p>
                             <Button asChild size="sm" variant="outline">
-                              <Link to="/backtests/crypto/new">코인 단기 백테스트 실행</Link>
+                              <Link to="/backtests/crypto/new">코인 백테스트 실행</Link>
                             </Button>
                           </div>
                         )}
@@ -759,7 +759,7 @@ export function CryptoPaperPage() {
                 ) : sourceQuery.data && sourceQuery.data.status !== "COMPLETED" ? (
                   <Alert variant="destructive" role="alert">
                     <AlertDescription>
-                      완료된 코인 단기 백테스트만 모의계좌로 가져올 수 있습니다.
+                      완료된 코인 백테스트만 모의계좌로 가져올 수 있습니다.
                     </AlertDescription>
                   </Alert>
                 ) : activeSource ? (

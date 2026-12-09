@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import type { CryptoBacktestRequest, CryptoCandle } from "../shared/crypto-short-term.js";
+import type { CryptoBacktestRequest, CryptoCandle } from "../shared/crypto.js";
 import { latestCryptoStrategyVersion } from "../runtime/modules/crypto/domain/strategy-versions.js";
 
 interface WorkerInput {

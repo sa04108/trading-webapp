@@ -4,7 +4,7 @@ import {
   type CryptoSignalReason,
   type CryptoStrategyId,
   type CryptoTimeframe,
-} from "./crypto-short-term.js";
+} from "./crypto.js";
 
 export interface CryptoParameterField {
   key: string;
@@ -30,7 +30,7 @@ export interface CryptoStrategyDefinition {
   fields: readonly CryptoParameterField[];
 }
 
-/** 24/7 업비트 현물 KRW 시장 특성을 반영한 단기 트레이딩 전략 3종. */
+/** 24/7 업비트 현물 KRW 시장 특성을 반영한 코인 트레이딩 전략 3종. */
 export const CRYPTO_STRATEGIES: readonly CryptoStrategyDefinition[] = [
   {
     id: "crypto-donchian-breakout",
@@ -105,12 +105,12 @@ export const CRYPTO_STRATEGIES: readonly CryptoStrategyDefinition[] = [
   {
     id: "crypto-bollinger-rsi",
     version: "1.0.0",
-    name: "볼린저·RSI 단기 반등",
+    name: "볼린저·RSI 반등",
     regime: "변동성 과매도 되돌림",
     defaultTimeframe: "15m",
     timeframes: ["5m", "15m", "1h"],
     description:
-      "볼린저 하단 이탈과 RSI 과매도 이후 밴드 내부로 복귀하는 단기 반등을 포착합니다. 급락장 칼날 잡기를 막기 위해 장기 EMA 이격 필터를 함께 적용합니다.",
+      "볼린저 하단 이탈과 RSI 과매도 이후 밴드 내부로 복귀하는 반등을 포착합니다. 급락장 칼날 잡기를 막기 위해 장기 EMA 이격 필터를 함께 적용합니다.",
     caution: "강한 하락 추세에서는 손절이 연속 발생할 수 있으므로 손절 기준과 장기 EMA 이격 한도를 보수적으로 설정하세요.",
     entry:
       "최근 회복 대기 봉 이내에 하단 밴드 이하·RSI 과매도를 확인한 뒤 밴드 안쪽(중심선 아래)으로 복귀하고 RSI가 반등하며 장기 EMA 이격 필터를 통과하면 진입합니다.",
@@ -158,7 +158,7 @@ export const CRYPTO_MAJOR_MARKETS = ["KRW-BTC", "KRW-ETH", "KRW-SOL", "KRW-XRP"]
 
 export function getCryptoStrategy(id: CryptoStrategyId): CryptoStrategyDefinition {
   const strategy = CRYPTO_STRATEGIES.find((item) => item.id === id);
-  if (!strategy) throw new Error(`지원하지 않는 코인 단기 전략입니다: ${id}`);
+  if (!strategy) throw new Error(`지원하지 않는 코인 전략입니다: ${id}`);
   return strategy;
 }
 

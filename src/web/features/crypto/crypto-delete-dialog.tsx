@@ -10,7 +10,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
-/** 선택한 코인 단기 백테스트 기록을 확인 후 원자적으로 삭제한다. */
+/** 선택한 코인 백테스트 기록을 확인 후 원자적으로 삭제한다. */
 export function CryptoDeleteDialog({
   ids,
   onClose,
@@ -42,7 +42,7 @@ export function CryptoDeleteDialog({
         <DialogHeader>
           <DialogTitle>백테스트 삭제</DialogTitle>
           <DialogDescription>
-            선택한 코인 단기 백테스트 기록이 삭제됩니다. 되돌릴 수 없습니다.
+            선택한 코인 백테스트 기록이 삭제됩니다. 되돌릴 수 없습니다.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-1 text-sm">

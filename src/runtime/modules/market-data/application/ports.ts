@@ -6,6 +6,7 @@ import type {
 } from "../domain/krx-universe-types.js";
 import type {
   BenchmarkPoint,
+  CryptoBenchmarkId,
   FredBenchmarkId,
   KrxBenchmarkId,
 } from "../../../../shared/schemas/benchmark.js";
@@ -91,6 +92,14 @@ export interface FredBenchmarkSource {
   ): Promise<readonly BenchmarkPoint[]>;
 }
 
+export interface CryptoBenchmarkSource {
+  fetchBenchmarkRange(
+    benchmarkId: CryptoBenchmarkId,
+    from: string,
+    to: string,
+  ): Promise<readonly BenchmarkPoint[]>;
+}
+
 /** 종목 참조 정보 (코드 → 이름). 이름 검색(이름 → 코드)은 소스가 제공하지 않는다. */
 export interface StockInfo {
   readonly symbol: string;
@@ -154,6 +163,13 @@ export class FredContractError extends Error {
   constructor(message = "FRED 응답이 예상한 계약과 다릅니다.") {
     super(message);
     this.name = "FredContractError";
+  }
+}
+
+export class UpbitBenchmarkContractError extends Error {
+  constructor(message = "업비트 일봉 벤치마크 응답이 예상한 계약과 다릅니다.") {
+    super(message);
+    this.name = "UpbitBenchmarkContractError";
   }
 }
 

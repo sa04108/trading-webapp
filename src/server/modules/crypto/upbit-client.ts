@@ -4,7 +4,7 @@ import {
   type CryptoCandle,
   type CryptoTimeframe,
   type UpbitKrwMarket,
-} from "../../../shared/crypto-short-term.js";
+} from "../../../shared/crypto.js";
 
 const BASE_URL = "https://api.upbit.com/v1";
 const REQUEST_INTERVAL_MS = 130;

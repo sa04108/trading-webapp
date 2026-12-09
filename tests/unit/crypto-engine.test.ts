@@ -4,7 +4,7 @@ import {
   CRYPTO_TIMEFRAME_MS,
   type CryptoBacktestRequest,
   type CryptoCandle,
-} from "../../src/shared/crypto-short-term.js";
+} from "../../src/shared/crypto.js";
 import { summarizeCryptoTrades } from "../../src/shared/crypto-trades.js";
 import {
   buildPeriodValidationPlan,
@@ -13,7 +13,7 @@ import {
 import {
   advanceCryptoSession,
   initialCryptoSessionState,
-  runCryptoShortTermBacktest,
+  runCryptoBacktest,
 } from "../../src/runtime/modules/crypto/domain/session-engine.js";
 import {
   floorCryptoQuantity,
@@ -73,7 +73,7 @@ describe("업비트 원화 마켓 호가·수량 규칙", () => {
   });
 });
 
-describe("코인 24/7 단기 세션 엔진", () => {
+describe("코인 24/7 세션 엔진", () => {
   it("돈치안 돌파 후 다음 봉 시가 체결·트레일링 스탑 청산이 일괄 백테스트와 1봉 증분 실행에서 일치한다", () => {
     const request: CryptoBacktestRequest = cryptoBacktestRequestSchema.parse({
       mode: "SINGLE",
@@ -111,7 +111,7 @@ describe("코인 24/7 단기 세션 엔진", () => {
       turnoverAt: (i) => (i === 10 ? 2_000_000_000 : 1_000_000_000),
     });
 
-    const batch = runCryptoShortTermBacktest(request, candles);
+    const batch = runCryptoBacktest(request, candles);
     expect(batch.trades).toHaveLength(2);
     expect(batch.trades[0]).toMatchObject({
       side: "BUY",
@@ -180,7 +180,7 @@ describe("코인 24/7 단기 세션 엔진", () => {
       turnoverAt: (i) => (i === 13 ? 3_000_000_000 : 1_000_000_000),
     });
 
-    const result = runCryptoShortTermBacktest(request, candles);
+    const result = runCryptoBacktest(request, candles);
     expect(result.trades.map((t) => [t.side, t.reason])).toEqual([
       ["BUY", "VWAP_RECLAIM"],
       ["SELL", "VWAP_EXIT"],
@@ -224,7 +224,7 @@ describe("코인 24/7 단기 세션 엔진", () => {
       startMs: BASE_MS - 10 * UNIT_15M,
     });
 
-    const result = runCryptoShortTermBacktest(request, candles);
+    const result = runCryptoBacktest(request, candles);
     expect(result.trades.map((t) => [t.side, t.reason])).toEqual([
       ["BUY", "BOLLINGER_RSI_ENTRY"],
       ["SELL", "BOLLINGER_EXIT"],
@@ -265,7 +265,7 @@ describe("코인 24/7 단기 세션 엔진", () => {
       105_000, 105_000, 100_000, 100_000, 100_000, 100_000, 100_000, 115_000, 115_000,
     ];
     const candles = makeCandles(prices, { startMs: BASE_MS - 6 * UNIT_15M });
-    const result = runCryptoShortTermBacktest(request, candles);
+    const result = runCryptoBacktest(request, candles);
     expect(result.trades.map((t) => [t.side, t.reason])).toEqual([
       ["BUY", "DONCHIAN_BREAKOUT"],
       ["SELL", "STOP_LOSS"],
@@ -405,7 +405,7 @@ describe("코인 24/7 단기 세션 엔진", () => {
       startMs: BASE_MS - 10 * unit1h,
       unitMs: unit1h,
     });
-    const result = runCryptoShortTermBacktest(request, candles);
+    const result = runCryptoBacktest(request, candles);
     // Day 1 돌파 매수, Day 3 하락 채널 이탈 청산, Day 4 재돌파 매수 → 총 3개 거래일
     expect(result.evaluatedDays).toBe(4);
     expect(result.activeDays).toBe(3);
@@ -483,7 +483,7 @@ describe("코인 24/7 단기 세션 엔진", () => {
     expect(wfPlan.candidates).toHaveLength(2);
     expect(wfPlan.totalRuns).toBe(3 * (2 + 2));
 
-    // CAGR 목적 함수는 코인 단기 검증에서 거부해야 한다.
+    // CAGR 목적 함수는 코인 검증에서 거부해야 한다.
     const badObjective = periodValidationConfigSchema.parse({
       mode: "HOLDOUT",
       splitDate: "2026-01-20",

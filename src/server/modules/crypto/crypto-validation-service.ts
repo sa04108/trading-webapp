@@ -7,7 +7,7 @@ import {
   cryptoBacktestRequestSchema,
   type CryptoBacktestRequest,
   type CryptoBacktestResult,
-} from "../../../shared/crypto-short-term.js";
+} from "../../../shared/crypto.js";
 import type {
   BacktestHistoryExtras,
   BacktestLineage,
@@ -47,7 +47,7 @@ const toMetrics = (result: CryptoBacktestResult): ValidationMetrics => ({
 type Row = typeof cryptoValidations.$inferSelect;
 
 /**
- * 코인 단기 백테스트 홀드아웃·워크포워드 기간검증 서비스.
+ * 코인 백테스트 홀드아웃·워크포워드 기간검증 서비스.
  * 분봉 검증(IntradayValidationService)과 동일하게 회차별 IS 후보 선택 → OOS 검증을
  * DB에 영속화하여 서버 재시작 후에도 이어간다.
  */

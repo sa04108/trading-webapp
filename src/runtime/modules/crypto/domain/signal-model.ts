@@ -2,7 +2,7 @@ import type {
   CryptoBacktestRequest,
   CryptoCandle,
   CryptoSignalReason,
-} from "../../../../shared/crypto-short-term.js";
+} from "../../../../shared/crypto.js";
 
 export interface CryptoSignalDecision {
   entry: CryptoSignalReason | null;
@@ -28,7 +28,7 @@ export function cryptoWarmupBars(request: CryptoBacktestRequest): number {
 }
 
 /**
- * 24/7 연속 시장용 단기 시그널 모델.
+ * 24/7 연속 시장용 시그널 모델.
  * 일별 초기화를 하지 않고 확정 봉을 순서대로 누적해 진입·청산 신호를 계산한다.
  */
 export function createCryptoSignalModel(request: CryptoBacktestRequest) {

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { isoDateSchema } from "./schemas/backtest-request.js";
 
-/** 코인 단기 트레이딩 지원 캔들 주기(분 단위). */
+/** 코인 트레이딩 지원 캔들 주기(분 단위). */
 export const CRYPTO_TIMEFRAMES = ["5m", "15m", "1h"] as const;
 export type CryptoTimeframe = (typeof CRYPTO_TIMEFRAMES)[number];
 
@@ -34,7 +34,7 @@ export const cryptoMarketSchema = z
 
 export const cryptoTimeframeSchema = z.enum(CRYPTO_TIMEFRAMES);
 
-/** 24/7 단기 전략 공통 거래 제어·리스크 파라미터. */
+/** 24/7 전략 공통 거래 제어·리스크 파라미터. */
 const cryptoCommonRiskSchema = z.object({
   /** 회당 매수 자금 비중(%). */
   allocationPct: z.number().finite().min(10).max(100).default(80),
@@ -173,7 +173,7 @@ export interface UpbitKrwMarket {
   warning: boolean;
 }
 
-/** 확정된 업비트 단기 캔들 [startMs, endMs). */
+/** 확정된 업비트 캔들 [startMs, endMs). */
 export const cryptoCandleSchema = z.object({
   market: cryptoMarketSchema,
   startMs: z.number().int().nonnegative(),

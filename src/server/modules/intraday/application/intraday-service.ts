@@ -16,14 +16,11 @@ import {
   historyMetrics,
 } from "../../../shared/db/intraday-schema.js";
 import {
-  INTRADAY_RETENTION_DAYS,
   MINUTE_MS,
   intradayCollectSchema,
   intradayDate,
-  intradayFirstBacktestDate,
   intradayPeriodMs,
   intradayRequestSchema,
-  intradayRetentionDate,
   intradaySymbolSchema,
   type IntradayBar,
   type IntradayChart,
@@ -264,12 +261,9 @@ export class IntradayService {
     backtest = false,
     nowMs = this.now(),
   ): { fromMs: number; toMs: number } {
-    if (
-      period.from < intradayRetentionDate(nowMs) ||
-      period.to > intradayDate(nowMs)
-    )
+    if (period.to > intradayDate(nowMs))
       throw new IntradayError(
-        "분봉은 최근 365일 범위에서 조회할 수 있습니다.",
+        "분봉 종료일은 KST 기준 오늘까지 지정하세요.",
         400,
       );
     if (backtest && period.to >= intradayDate(nowMs))
@@ -277,19 +271,7 @@ export class IntradayService {
         "백테스트 종료일은 KST 기준 어제까지 지정하세요.",
         400,
       );
-    if (backtest && period.from < intradayFirstBacktestDate(nowMs))
-      throw new IntradayError(
-        `하루 전체가 보관된 ${intradayFirstBacktestDate(nowMs)} 이후부터 백테스트할 수 있습니다.`,
-        400,
-      );
-    const range = intradayPeriodMs(period);
-    return {
-      fromMs: Math.max(
-        range.fromMs,
-        nowMs - INTRADAY_RETENTION_DAYS * 86_400_000,
-      ),
-      toMs: range.toMs,
-    };
+    return intradayPeriodMs(period);
   }
   private tradingDates(period: IntradayPeriod): string[] {
     const dates: string[] = [];
@@ -365,7 +347,7 @@ export class IntradayService {
     await this.prune();
     return {
       configured: this.options.source !== null,
-      retentionDays: INTRADAY_RETENTION_DAYS,
+      retentionDays: null,
       quoteScope: "TOSS_UNSPECIFIED",
       symbols: await this.options.store.list(),
       collections: this.options.db
@@ -389,7 +371,6 @@ export class IntradayService {
     intradaySymbolSchema.parse(symbol);
     if (!Number.isSafeInteger(fromMs) || !Number.isSafeInteger(throughMs) || fromMs > throughMs || intradayDate(fromMs) !== intradayDate(throughMs))
       throw new IntradayError("모의투자 분봉 조회 범위가 올바르지 않습니다.", 400);
-    if (fromMs < this.now() - INTRADAY_RETENTION_DAYS * 86_400_000) throw new IntradayError("분봉은 최근 365일 범위에서 조회할 수 있습니다.", 400);
     const date = intradayDate(fromMs);
     if (!this.paperTradingDate(date)) return [];
     const start = Math.max(fromMs, Date.parse(`${date}T09:01:00+09:00`));
@@ -892,6 +873,12 @@ export class IntradayService {
         data = await this.options.store.read(request.symbol, fromMs, toMs);
       }
       signal.throwIfAborted();
+      // 토스증권 API는 종목별 분봉 최초 제공일을 별도로 제공하지 않으므로 응답에 데이터가 전혀 없을 때만 실패한다.
+      if (data.bars.length === 0) {
+        throw new IntradayError(
+          "요청한 기간에 토스증권 API에서 제공되는 분봉 데이터가 없습니다.",
+        );
+      }
       update({ status: "RUNNING" });
       const riskFreeRates = readRiskFreeRateHistory(this.options.db);
       const result = await this.options.execute(

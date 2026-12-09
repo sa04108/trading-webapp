@@ -60,7 +60,7 @@ add('GET', '/backtests/refresh-jobs/:id', '갱신 작업 조회', '사용자 소
 add('POST', '/backtests/refresh-jobs/:id/cancel', '갱신 작업 취소', '갱신 작업을 취소하고 job을 반환합니다.');
 add('POST', '/backtests/refresh-jobs/:id/retry', '갱신 작업 재시도', '기존 설정으로 재시도한 job을 반환합니다.', { status: 202 });
 add('GET', '/backtests/:id/benchmarks', '벤치마크 비교', '완료 결과의 benchmarkIds, comparisons, backfill을 반환합니다.', { errors: [404, 409] });
-add('PATCH', '/backtests/:id/benchmarks', '벤치마크 선택 저장', '중복 없는 benchmarkIds를 저장하고 선택값을 반환합니다.', { input: body('선택할 benchmarkIds. KOSPI, KOSDAQ, SP500, NASDAQCOM, NASDAQ100, DJIA 중 중복 없이 최대 6개.', schema(benchmarkSelectionSchema)), errors: [400, 404, 409] });
+add('PATCH', '/backtests/:id/benchmarks', '벤치마크 선택 저장', '중복 없는 benchmarkIds를 저장하고 선택값을 반환합니다.', { input: body('선택할 benchmarkIds. KOSPI, KOSDAQ, SP500, NASDAQCOM, NASDAQ100, DJIA, BTC, ETH 중 중복 없이 최대 8개.', schema(benchmarkSelectionSchema)), errors: [400, 404, 409] });
 add('GET', '/configuration-searches/:id', '설정 탐색 상세', 'experiment의 설정, 샘플 items, 상태와 결과 링크를 반환합니다.');
 add('POST', '/configuration-searches/:id/start', '설정 탐색 시작', '저장한 미리보기를 실행합니다. 같은 실험을 반복 시작해도 새 자식이 중복 생성되지 않습니다.', { status: 202 });
 add('POST', '/configuration-searches/:id/cancel', '설정 탐색 취소', '대기 및 실행 중 자식의 취소를 요청하고 experiment를 반환합니다.');

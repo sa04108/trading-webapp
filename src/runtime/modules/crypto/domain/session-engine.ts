@@ -8,7 +8,7 @@ import {
   type CryptoPaperHolding,
   type CryptoSignalReason,
   type CryptoTrade,
-} from "../../../../shared/crypto-short-term.js";
+} from "../../../../shared/crypto.js";
 import {
   createCryptoSignalModel,
   cryptoWarmupBars,
@@ -330,10 +330,10 @@ export function advanceCryptoSession(
 }
 
 /**
- * 코인 단기 백테스트 실행 진입점.
+ * 코인 백테스트 실행 진입점.
  * 시작일 이전 봉은 워밍업으로만 사용하고, [startDate 00:00Z, endDate+1 00:00Z) 구간의 성과를 산출한다.
  */
-export function runCryptoShortTermBacktest(
+export function runCryptoBacktest(
   rawRequest: CryptoBacktestRequest,
   candles: readonly CryptoCandle[],
 ): CryptoBacktestResult {

@@ -162,6 +162,10 @@ export function BenchmarkPanel() {
                 FRED® API Terms of Use
               </a>
             </p>
+          ) : BENCHMARK_SOURCES[benchmarkId] === "UPBIT_PUBLIC_API" ? (
+            <p className="text-xs text-muted-foreground sm:col-span-3">
+              업비트 공개 일봉 API(KRW 마켓 종가)를 사용하며 별도 API 키가 필요하지 않습니다.
+            </p>
           ) : null}
         </CardContent>
       </Card>

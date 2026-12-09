@@ -14,7 +14,7 @@ import {
   type CryptoRunDetail,
   type CryptoRunStatus,
   type CryptoRunSummary,
-} from "../../../shared/crypto-short-term.js";
+} from "../../../shared/crypto.js";
 import { getCryptoStrategy } from "../../../shared/crypto-strategies.js";
 import type { HistoryGroup, HistoryQuery } from "../../../shared/schemas/backtest-history.js";
 import { latestCryptoStrategyVersion } from "../../../runtime/modules/crypto/domain/strategy-versions.js";
@@ -80,7 +80,7 @@ export interface CryptoBacktestServiceOptions {
 }
 
 /**
- * 코인 단기 백테스트 영속 큐 및 격리 워커 실행 서비스.
+ * 코인 백테스트 영속 큐 및 격리 워커 실행 서비스.
  * 기존 주식 일봉 Agent 프로토콜과 분리하여 서버 전용 격리 자식 프로세스에서 실행한다.
  */
 export class CryptoBacktestService {
@@ -148,7 +148,7 @@ export class CryptoBacktestService {
     return { id };
   }
 
-  /** 전략별 코인 단기 백테스트 그룹과 건수를 반환한다(기간검증 하위 실행 제외). */
+  /** 전략별 코인 백테스트 그룹과 건수를 반환한다(기간검증 하위 실행 제외). */
   listGroups(ownerId: string): HistoryGroup[] {
     return this.db
       .prepare(
@@ -252,7 +252,7 @@ export class CryptoBacktestService {
     return sha256;
   }
 
-  /** 종료된 실행 설정을 그대로 복제해 새 코인 단기 백테스트를 제출한다. */
+  /** 종료된 실행 설정을 그대로 복제해 새 코인 백테스트를 제출한다. */
   clone(ownerId: string, id: string): { id: string } {
     const existing = this.detail(ownerId, id);
     if (!existing) throw httpError(404, "코인 백테스트를 찾을 수 없습니다.");

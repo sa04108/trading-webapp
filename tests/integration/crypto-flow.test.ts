@@ -8,7 +8,7 @@ import {
   CRYPTO_TIMEFRAME_MS,
   type CryptoBacktestRequest,
   type CryptoCandle,
-} from "../../src/shared/crypto-short-term.js";
+} from "../../src/shared/crypto.js";
 import { CryptoCandleStore } from "../../src/server/modules/crypto/crypto-candle-store.js";
 import { CryptoBacktestService } from "../../src/server/modules/crypto/crypto-backtest-service.js";
 import { CryptoPaperService } from "../../src/server/modules/crypto/crypto-paper-service.js";
@@ -65,9 +65,9 @@ const sampleRequest: CryptoBacktestRequest = {
   },
 };
 
-describe("코인 단기 백테스트·다중 모의투자 통합 흐름", () => {
+describe("코인 백테스트·다중 모의투자 통합 흐름", () => {
   it("월별 캔들 캐시를 재사용하고 격리 워커 백테스트 → 다중 모의계좌 생성·체결·재시작 복구·삭제를 수행한다", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crypto-short-term-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "crypto-"));
     const dbPath = path.join(dir, "app.sqlite");
     const dataRoot = path.join(dir, "market-data");
     const tempRoot = path.join(dir, "temp");
@@ -128,7 +128,7 @@ describe("코인 단기 백테스트·다중 모의투자 통합 흐름", () => 
       const completed = await waitForCondition(
         () => backtests.detail("user-a", runId),
         (row) => row?.status === "COMPLETED" || row?.status === "FAILED",
-        { signal: AbortSignal.timeout(20_000), timeoutMs: 15_000, label: "코인 단기 백테스트" },
+        { signal: AbortSignal.timeout(20_000), timeoutMs: 15_000, label: "코인 백테스트" },
       );
       expect(completed?.status).toBe("COMPLETED");
       expect(completed?.result?.completedTrades).toBe(1);

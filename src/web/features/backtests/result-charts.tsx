@@ -23,7 +23,7 @@ import {
 import { formatDate, formatKrw, formatSignedPct } from "@/lib/format";
 import { chartTooltipProps } from "@/components/chart-tooltip";
 import type { SeriesPoint } from "./types";
-import { BENCHMARK_IDS, type BenchmarkComparison } from "../../../shared/schemas/benchmark.js";
+import { type BenchmarkComparison, type BenchmarkId } from "../../../shared/schemas/benchmark.js";
 
 const GAIN = "var(--gain)";
 const LOSS = "var(--loss)";
@@ -132,7 +132,16 @@ export function BenchmarkComparisonChart({
     }
   }
   const data = [...merged.values()].sort((a, b) => a.tsMs - b.tsMs);
-  const colors = ["#2563eb", "#d97706", "#7c3aed", "#0891b2", "#db2777", "#4d7c0f"];
+  const colors: Record<BenchmarkId, string> = {
+    KOSPI: "#2563eb",
+    KOSDAQ: "#d97706",
+    SP500: "#7c3aed",
+    NASDAQCOM: "#0891b2",
+    NASDAQ100: "#db2777",
+    DJIA: "#4d7c0f",
+    BTC: "#f97316",
+    ETH: "#6366f1",
+  };
   return (
     <div className="h-60 w-full" role="img" aria-label="전략과 선택한 벤치마크 수익률 비교 차트">
       <ResponsiveContainer>
@@ -143,7 +152,7 @@ export function BenchmarkComparisonChart({
           <Tooltip {...chartTooltipProps} labelFormatter={(ts) => formatDate(Number(ts))} itemSorter={(item) => typeof item.value === "number" && Number.isFinite(item.value) ? -item.value : Infinity} formatter={(value, name) => [`${Number(value).toFixed(2)}%`, String(name)]} />
           <Legend />
           <Line type="monotone" dataKey="strategy" name="전략" stroke="var(--primary)" strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
-          {comparisons.map((comparison) => <Line key={comparison.benchmarkId} type="monotone" dataKey={comparison.benchmarkId} name={comparison.name} stroke={colors[BENCHMARK_IDS.indexOf(comparison.benchmarkId)]} strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />)}
+          {comparisons.map((comparison) => <Line key={comparison.benchmarkId} type="monotone" dataKey={comparison.benchmarkId} name={comparison.name} stroke={colors[comparison.benchmarkId]} strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />)}
         </LineChart>
       </ResponsiveContainer>
     </div>

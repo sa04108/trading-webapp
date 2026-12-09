@@ -253,6 +253,13 @@
       "when": 1796814957977,
       "tag": "0035_crypto_validations",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1796822931195,
+      "tag": "0036_intraday_crypto_benchmarks",
+      "breakpoints": true
     }
   ]
 }

@@ -80,7 +80,7 @@ describe("분봉 Parquet 저장", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
-  it("분봉 정정과 보관 경계를 실제 Parquet로 보존하고 손상을 거부한다", async () => {
+  it("분봉 정정과 1년 이전 과거 분봉을 실제 Parquet로 보존하고 미참조 파일 정리·손상 거부를 수행한다", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "intraday-store-"));
     try {
       const store = new ParquetIntradayStore(root);
@@ -90,28 +90,28 @@ describe("분봉 Parquet 저장", () => {
         [bar(cutoff - minute), bar(cutoff), bar(now - minute)],
         now,
       );
-      const before = await store.read("005930", cutoff, now);
-      expect(before.bars.map((b) => b.endMs)).toEqual([cutoff, now - minute]);
+      const before = await store.read("005930", cutoff - minute, now);
+      expect(before.bars.map((b) => b.endMs)).toEqual([cutoff - minute, cutoff, now - minute]);
       await store.merge("005930", [bar(now - minute, 105)], now);
-      const after = await store.read("005930", cutoff, now);
-      expect(after.bars[1]!.close).toBe(105);
+      const after = await store.read("005930", cutoff - minute, now);
+      expect(after.bars[2]!.close).toBe(105);
       expect(after.revision).not.toBe(before.revision);
       await store.prune(now + minute);
       expect(
-        (await store.read("005930", cutoff, now)).bars.map((b) => b.endMs),
-      ).toEqual([now - minute]);
+        (await store.read("005930", cutoff - minute, now)).bars.map((b) => b.endMs),
+      ).toEqual([cutoff - minute, cutoff, now - minute]);
       const files = await readdir(path.join(root, "005930"));
       const manifest = JSON.parse(
         await readFile(path.join(root, "005930", "manifest.json"), "utf8"),
       );
-      expect(files.filter((f) => f.endsWith(".parquet"))).toEqual([
-        manifest.files[0].file,
-      ]);
+      expect(files.filter((f) => f.endsWith(".parquet")).sort()).toEqual(
+        manifest.files.map((entry: { file: string }) => entry.file).sort(),
+      );
       await writeFile(
         path.join(root, "005930", manifest.files[0].file),
         "broken",
       );
-      await expect(store.read("005930", cutoff, now)).rejects.toThrow(
+      await expect(store.read("005930", cutoff - minute, now)).rejects.toThrow(
         /checksum/,
       );
     } finally {
@@ -141,14 +141,14 @@ it("확정 분봉만 누락 병합하고 다른 월과 기존 정정을 보존�
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-// 보관 경계가 월 중간으로 이동한 경우 해당 월만 잘라내고 다른 월의 봉을 보존한다.
-it("실시간 병합에서도 보관 만료와 종목 수 한도를 원자적으로 적용한다", async () => {
+// 실시간 병합은 1년 이전 과거 봉을 보존하면서 종목 수 한도를 원자적으로 적용한다.
+it("실시간 병합에서 과거 봉 보존과 종목 수 한도를 원자적으로 적용한다", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "intraday-live-retention-"));
   try {
     const store = new ParquetIntradayStore(root);
     await store.merge("005930", [bar(cutoff), bar(cutoff + minute), bar(now - minute)], now);
     await store.mergeMissing("005930", [bar(now, 105)], now + minute);
-    expect((await store.read("005930", cutoff, now)).bars).toEqual([bar(cutoff + minute), bar(now - minute), bar(now, 105)]);
+    expect((await store.read("005930", cutoff, now)).bars).toEqual([bar(cutoff), bar(cutoff + minute), bar(now - minute), bar(now, 105)]);
     for (let i = 0; i < 99; i++) await mkdir(path.join(root, String(i).padStart(6, "0")));
     await expect(store.mergeMissing("999999", [bar(now)], now + minute)).rejects.toThrow(/100종목/);
     await expect(store.merge("999999", [bar(now)], now + minute)).rejects.toThrow(/100종목/);

@@ -7,14 +7,17 @@ export const FRED_BENCHMARK_IDS = [
   "NASDAQ100",
   "DJIA",
 ] as const;
+export const CRYPTO_BENCHMARK_IDS = ["BTC", "ETH"] as const;
 export const BENCHMARK_IDS = [
   ...KRX_BENCHMARK_IDS,
   ...FRED_BENCHMARK_IDS,
+  ...CRYPTO_BENCHMARK_IDS,
 ] as const;
 export const benchmarkIdSchema = z.enum(BENCHMARK_IDS);
 export type BenchmarkId = z.infer<typeof benchmarkIdSchema>;
 export type KrxBenchmarkId = (typeof KRX_BENCHMARK_IDS)[number];
 export type FredBenchmarkId = (typeof FRED_BENCHMARK_IDS)[number];
+export type CryptoBenchmarkId = (typeof CRYPTO_BENCHMARK_IDS)[number];
 
 export const benchmarkSelectionSchema = z.object({
   benchmarkIds: z.array(benchmarkIdSchema).max(BENCHMARK_IDS.length)
@@ -53,6 +56,8 @@ export const BENCHMARK_NAMES: Record<BenchmarkId, string> = {
   NASDAQCOM: "나스닥 종합",
   NASDAQ100: "나스닥 100",
   DJIA: "다우존스 산업평균",
+  BTC: "비트코인 (BTC)",
+  ETH: "이더리움 (ETH)",
 };
 
 export const BENCHMARK_SOURCES = {
@@ -62,7 +67,9 @@ export const BENCHMARK_SOURCES = {
   NASDAQCOM: "FRED_API",
   NASDAQ100: "FRED_API",
   DJIA: "FRED_API",
-} as const satisfies Record<BenchmarkId, "KRX_OPEN_API" | "FRED_API">;
+  BTC: "UPBIT_PUBLIC_API",
+  ETH: "UPBIT_PUBLIC_API",
+} as const satisfies Record<BenchmarkId, "KRX_OPEN_API" | "FRED_API" | "UPBIT_PUBLIC_API">;
 
 export const benchmarkPointSchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
