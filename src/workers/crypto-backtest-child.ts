@@ -5,14 +5,18 @@ import { latestCryptoStrategyVersion } from "../runtime/modules/crypto/domain/st
 interface WorkerInput {
   request: CryptoBacktestRequest;
   candlesPath: string;
+  btcDailyCandlesPath?: string;
 }
 
 process.on("disconnect", () => process.exit(0));
 process.once("message", (message: WorkerInput) => {
   try {
     const candles = JSON.parse(fs.readFileSync(message.candlesPath, "utf8")) as CryptoCandle[];
+    const btcDailyCandles = message.btcDailyCandlesPath
+      ? (JSON.parse(fs.readFileSync(message.btcDailyCandlesPath, "utf8")) as CryptoCandle[])
+      : undefined;
     const strategy = latestCryptoStrategyVersion(message.request.strategyId);
-    const result = strategy.runBacktest(message.request, candles);
+    const result = strategy.runBacktest(message.request, candles, { btcDailyCandles });
     if (process.connected) {
       process.send!({ status: "COMPLETED", result }, () => process.disconnect());
     }

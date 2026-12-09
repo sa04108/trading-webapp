@@ -249,6 +249,11 @@ export class CryptoBacktestService {
       warmupFromMs,
       endExclusiveMs,
     );
+    if (request.parameters.btcRegimeEmaDays > 0) {
+      const regimeFromMs = startMs - (request.parameters.btcRegimeEmaDays + 10) * DAY_MS;
+      const daily = await this.candleStore.ensureDailyRange("KRW-BTC", regimeFromMs, endExclusiveMs);
+      return `${sha256}:${daily.sha256}`;
+    }
     return sha256;
   }
 
@@ -407,17 +412,32 @@ export class CryptoBacktestService {
         );
         if (abort.signal.aborted || this.stopped) continue;
 
+        let btcDailyCandles: CryptoCandle[] | undefined;
+        let combinedHash = sha256;
+        if (request.parameters.btcRegimeEmaDays > 0) {
+          const regimeFromMs = startMs - (request.parameters.btcRegimeEmaDays + 10) * DAY_MS;
+          const daily = await this.candleStore.ensureDailyRange(
+            "KRW-BTC",
+            regimeFromMs,
+            endExclusiveMs,
+            abort.signal,
+          );
+          if (abort.signal.aborted || this.stopped) continue;
+          btcDailyCandles = daily.candles;
+          combinedHash = `${sha256}:${daily.sha256}`;
+        }
+
         const updated = this.db
           .prepare(
             `UPDATE crypto_runs SET status='RUNNING', dataset_hash=?, updated_at_ms=?
              WHERE id=? AND status IN ('COLLECTING', 'QUEUED')`,
           )
-          .run(sha256, this.now(), row.id);
+          .run(combinedHash, this.now(), row.id);
         if (updated.changes === 0) continue;
 
         const result = this.inlineExecute
-          ? strategy.runBacktest(request, candles)
-          : await this.executeInChild(request, candles, abort.signal);
+          ? strategy.runBacktest(request, candles, { btcDailyCandles })
+          : await this.executeInChild(request, candles, abort.signal, btcDailyCandles);
         if (abort.signal.aborted || this.stopped) continue;
 
         const validated = cryptoBacktestResultSchema.parse(result);
@@ -470,10 +490,16 @@ export class CryptoBacktestService {
     request: CryptoBacktestRequest,
     candles: readonly CryptoCandle[],
     signal: AbortSignal,
+    btcDailyCandles?: readonly CryptoCandle[],
   ): Promise<CryptoBacktestResult> {
     fs.mkdirSync(this.tempRoot, { recursive: true });
     const candlesPath = path.join(this.tempRoot, `crypto-candles-${randomUUID()}.json`);
     fs.writeFileSync(candlesPath, JSON.stringify(candles));
+    let btcDailyCandlesPath: string | undefined;
+    if (btcDailyCandles) {
+      btcDailyCandlesPath = path.join(this.tempRoot, `crypto-btc-daily-${randomUUID()}.json`);
+      fs.writeFileSync(btcDailyCandlesPath, JSON.stringify(btcDailyCandles));
+    }
 
     const ts = import.meta.url.endsWith(".ts");
     const workerUrl = new URL(`../../../workers/crypto-backtest-child.${ts ? "ts" : "js"}`, import.meta.url);
@@ -498,6 +524,7 @@ export class CryptoBacktestService {
         clearTimeout(timer);
         signal.removeEventListener("abort", onAbort);
         fs.rmSync(candlesPath, { force: true });
+        if (btcDailyCandlesPath) fs.rmSync(btcDailyCandlesPath, { force: true });
       };
       const finish = (err?: Error, value?: CryptoBacktestResult) => {
         if (settled) return;
@@ -533,7 +560,7 @@ export class CryptoBacktestService {
           finish(new Error("코인 백테스트 워커가 결과를 반환하기 전에 종료되었습니다."));
         }
       });
-      child.send({ request, candlesPath }, (error) => {
+      child.send({ request, candlesPath, btcDailyCandlesPath }, (error) => {
         if (error) {
           child.kill("SIGKILL");
           finish(error);

@@ -5,9 +5,15 @@ import { LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 import {
   cryptoBacktestRequestSchema,
+  cryptoBlockEvaluationRequestSchema,
   CRYPTO_MAX_BACKTEST_DAYS,
+  CRYPTO_MAX_BLOCK_EVALUATION_DAYS,
   CRYPTO_TIMEFRAMES,
+  splitCryptoDateBlocks,
   type CryptoBacktestRequest,
+  type CryptoBlockEvaluationDetail,
+  type CryptoBlockEvaluationRequest,
+  type CryptoBlockEvaluationSummary,
   type CryptoRunDetail,
   type CryptoRunSummary,
   type CryptoStrategyId,
@@ -49,7 +55,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { TableCell, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { BacktestBreadcrumbs } from "../backtests/backtest-breadcrumbs";
 import { BacktestHeader, NewBacktestButton } from "../backtests/backtest-header";
 import { BacktestProgressCard } from "../backtests/backtest-progress-card";
@@ -449,6 +455,7 @@ export function CryptoBacktestsPage() {
           );
         })}
       </HistoryLayout>
+      <CryptoRecentBlockEvaluations />
       <details className="space-y-3">
         <summary className="cursor-pointer font-semibold">코인 전략 소개</summary>
         <section aria-label="코인 전략" className="space-y-3">
@@ -538,12 +545,21 @@ function CryptoNewEditor({
   const navigate = useNavigate();
   const client = useQueryClient();
   const [request, setRequest] = useState<CryptoBacktestRequest>(initialRequest);
+  const [evaluationMode, setEvaluationMode] = useState<"single" | "blocks">("single");
+  const [blockDays, setBlockDays] = useState<number>(CRYPTO_MAX_BACKTEST_DAYS);
   const [marketSearch, setMarketSearch] = useState("");
   const [validation, setValidation] = useState("");
   const { query: marketsQuery, byMarket } = useCryptoMarketMap();
 
   const strategy = getCryptoStrategy(request.strategyId);
   const selectedMarketInfo = byMarket.get(request.market);
+  const plannedBlocks = useMemo(
+    () =>
+      evaluationMode === "blocks"
+        ? splitCryptoDateBlocks(request.startDate, request.endDate, Math.max(30, blockDays || 180))
+        : [],
+    [evaluationMode, request.startDate, request.endDate, blockDays],
+  );
 
   const submit = useMutation({
     mutationFn: (body: CryptoBacktestRequest) =>
@@ -552,6 +568,15 @@ function CryptoNewEditor({
       void client.invalidateQueries({ queryKey: ["crypto", "backtests"] });
       void client.invalidateQueries({ queryKey: ["jobs"] });
       void navigate(`/backtests/crypto/${encodeURIComponent(id)}`);
+    },
+  });
+
+  const submitBlocks = useMutation({
+    mutationFn: (body: CryptoBlockEvaluationRequest) =>
+      postJson<{ id: string }>("/crypto/block-evaluations", body),
+    onSuccess: ({ id }) => {
+      void client.invalidateQueries({ queryKey: ["crypto", "block-evaluations"] });
+      void navigate(`/backtests/crypto/blocks/${encodeURIComponent(id)}`);
     },
   });
 
@@ -837,9 +862,78 @@ function CryptoNewEditor({
         </CardContent>
       </Card>
 
+      <Card>
+        <CardContent className="space-y-3 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-semibold">실행 방식</h3>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={evaluationMode === "single" ? "default" : "outline"}
+                onClick={() => {
+                  setEvaluationMode("single");
+                  setValidation("");
+                }}
+              >
+                단일 백테스트 (최대 {CRYPTO_MAX_BACKTEST_DAYS}일)
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={evaluationMode === "blocks" ? "default" : "outline"}
+                onClick={() => {
+                  setEvaluationMode("blocks");
+                  setValidation("");
+                }}
+              >
+                다중 블록 평가 (최대 {CRYPTO_MAX_BLOCK_EVALUATION_DAYS}일)
+              </Button>
+            </div>
+          </div>
+          {evaluationMode === "blocks" ? (
+            <div className="grid gap-3 sm:grid-cols-3">
+              {numberField(
+                "블록 길이 (일)",
+                blockDays,
+                (n) => setBlockDays(n),
+                "30",
+                { min: 30, max: CRYPTO_MAX_BACKTEST_DAYS },
+              )}
+              <div className="sm:col-span-2 flex items-end text-sm text-muted-foreground">
+                {plannedBlocks.length > 0
+                  ? `${request.startDate} ~ ${request.endDate} 구간을 ${plannedBlocks.length}개 블록으로 분할해 평균 수익률·기간 편차(SD)·플러스 블록 수·비용 스트레스를 집계합니다.`
+                  : "유효한 시작일과 종료일을 입력하세요."}
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              단일 백테스트 결과에도 비용 전(Gross) · 기본(Net) · 슬리피지 2배 비교가 함께 표시됩니다.
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
       <Button
-        disabled={submit.isPending}
+        disabled={submit.isPending || submitBlocks.isPending}
         onClick={() => {
+          if (evaluationMode === "blocks") {
+            const parsed = cryptoBlockEvaluationRequestSchema.safeParse({
+              ...request,
+              blockDays,
+            });
+            if (!parsed.success) {
+              setValidation(parsed.error.issues.map((issue) => issue.message).join(" · "));
+              return;
+            }
+            if (parsed.data.endDate > todayUtc()) {
+              setValidation("종료일은 오늘(UTC)을 초과할 수 없습니다.");
+              return;
+            }
+            setValidation("");
+            submitBlocks.mutate(parsed.data);
+            return;
+          }
           const parsed = cryptoBacktestRequestSchema.safeParse(request);
           if (!parsed.success) {
             setValidation(parsed.error.issues.map((issue) => issue.message).join(" · "));
@@ -853,10 +947,14 @@ function CryptoNewEditor({
           submit.mutate(parsed.data);
         }}
       >
-        {submit.isPending ? (
+        {submit.isPending || submitBlocks.isPending ? (
           <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />
         ) : null}
-        {submit.isPending ? "실행 요청 중…" : "백테스트 실행"}
+        {submit.isPending || submitBlocks.isPending
+          ? "실행 요청 중…"
+          : evaluationMode === "blocks"
+            ? "다중 블록 평가 실행"
+            : "백테스트 실행"}
       </Button>
     </div>
   );
@@ -1086,6 +1184,60 @@ function CryptoBacktestDetail({ id }: { id: string }) {
             </Card>
           </section>
 
+          {result.costSensitivity ? (
+            <Card aria-label="비용 민감도 비교">
+              <CardHeader>
+                <CardTitle className="text-base">비용 민감도 비교 (Gross · Net · 슬리피지 2배)</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>시나리오</TableHead>
+                      <TableHead className="text-right">수수료 / 슬리피지</TableHead>
+                      <TableHead className="text-right">수익률</TableHead>
+                      <TableHead className="text-right">MDD</TableHead>
+                      <TableHead className="text-right">Sharpe</TableHead>
+                      <TableHead className="text-right">매도 체결</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {(
+                      [
+                        { label: "비용 전 (Gross)", data: result.costSensitivity.gross },
+                        { label: "기본 가정 (Net)", data: result.costSensitivity.net },
+                        { label: "슬리피지 2배", data: result.costSensitivity.doubleSlippage },
+                      ] as const
+                    ).map(({ label, data }) => {
+                      const retPct = data.totalReturn * 100;
+                      const mddVal = -data.maxDrawdown * 100;
+                      return (
+                        <TableRow key={label}>
+                          <TableCell className="font-medium">{label}</TableCell>
+                          <TableCell className="text-right tabular-nums text-muted-foreground">
+                            {data.feeBps}bp / {data.slippageBps}bp
+                          </TableCell>
+                          <TableCell className={cn("text-right font-semibold tabular-nums", pnlClass(retPct))}>
+                            {formatSignedPct(retPct)}
+                          </TableCell>
+                          <TableCell className={cn("text-right tabular-nums", pnlClass(mddVal))}>
+                            {formatSignedPct(mddVal)}
+                          </TableCell>
+                          <TableCell className={cn("text-right tabular-nums", sharpeClass(data.sharpe))}>
+                            {formatNumber(data.sharpe)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {data.completedTrades}건
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          ) : null}
+
           <ExperimentSummary jobId={id} mode="crypto" />
 
           <EquityChart
@@ -1168,6 +1320,269 @@ function CryptoBacktestDetail({ id }: { id: string }) {
             void navigate("/backtests/crypto");
           }}
         />
+      ) : null}
+    </div>
+  );
+}
+
+function CryptoRecentBlockEvaluations() {
+  const query = useQuery({
+    queryKey: ["crypto", "block-evaluations"],
+    queryFn: ({ signal }) =>
+      api<{ evaluations: CryptoBlockEvaluationSummary[] }>("/crypto/block-evaluations", { signal }),
+  });
+  const items = query.data?.evaluations ?? [];
+  if (items.length === 0) return null;
+
+  return (
+    <Card aria-label="최근 다중 블록 평가">
+      <CardHeader>
+        <CardTitle className="text-base">최근 다중 블록 평가</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>종목 · 주기</TableHead>
+              <TableHead>구간 (블록)</TableHead>
+              <TableHead className="text-right">평균 수익률</TableHead>
+              <TableHead className="text-right">기간 SD</TableHead>
+              <TableHead className="text-right">플러스 블록</TableHead>
+              <TableHead className="text-right">상태</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {items.slice(0, 10).map((item) => (
+              <TableRow key={item.id}>
+                <TableCell>
+                  <Link
+                    to={`/backtests/crypto/blocks/${encodeURIComponent(item.id)}`}
+                    className="font-medium underline-offset-4 hover:underline"
+                  >
+                    {item.request.market} · {timeframeLabel(item.request.timeframe)}
+                  </Link>
+                </TableCell>
+                <TableCell className="text-muted-foreground">
+                  {item.request.startDate} ~ {item.request.endDate} ({item.totalBlocks}×
+                  {item.request.blockDays}일)
+                </TableCell>
+                <TableCell
+                  className={cn(
+                    "text-right tabular-nums",
+                    item.summary ? pnlClass(item.summary.avgReturn * 100) : "",
+                  )}
+                >
+                  {item.summary ? formatSignedPct(item.summary.avgReturn * 100) : "—"}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {item.summary ? `${(item.summary.stdDevReturn * 100).toFixed(2)}%p` : "—"}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {item.summary
+                    ? `${item.summary.positiveBlocks}/${item.summary.blockCount}`
+                    : `${item.completedBlocks}/${item.totalBlocks}`}
+                </TableCell>
+                <TableCell className="text-right text-xs text-muted-foreground">
+                  {statusLabel[item.status] ?? item.status}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+  );
+}
+
+/** 코인 다중 블록 분할 평가(180일×N블록) 상세 화면. */
+export function CryptoBlockEvaluationPage() {
+  const { id = "" } = useParams();
+  const navigate = useNavigate();
+  const client = useQueryClient();
+  const path = `/crypto/block-evaluations/${encodeURIComponent(id)}`;
+
+  const detail = useQuery({
+    queryKey: ["crypto", "block-evaluation", id],
+    queryFn: ({ signal }) => api<CryptoBlockEvaluationDetail>(path, { signal }),
+    refetchInterval: (q) => {
+      const st = q.state.data?.status;
+      return st === "QUEUED" || st === "RUNNING" ? 2000 : false;
+    },
+  });
+
+  const cancel = useMutation({
+    mutationFn: () => postJson<CryptoBlockEvaluationDetail>(`${path}/cancel`, {}),
+    onSuccess: (next) => {
+      client.setQueryData(["crypto", "block-evaluation", id], next);
+      void client.invalidateQueries({ queryKey: ["crypto", "block-evaluations"] });
+    },
+  });
+
+  const remove = useMutation({
+    mutationFn: () => api(path, { method: "DELETE" }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["crypto", "block-evaluations"] });
+      toast.success("다중 블록 평가를 삭제했습니다.");
+      void navigate("/backtests/crypto");
+    },
+  });
+
+  const evaluation = detail.data;
+  const active = evaluation?.status === "QUEUED" || evaluation?.status === "RUNNING";
+  const result = evaluation?.result ?? null;
+
+  return (
+    <div className="space-y-4">
+      <BacktestHeader mode="crypto" title="다중 블록 평가" />
+      <ErrorAlert error={detail.error || cancel.error || remove.error} />
+      {!evaluation && detail.isLoading ? (
+        <Skeleton className="h-32 w-full" />
+      ) : evaluation ? (
+        <>
+          <header className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xl font-semibold">
+                {getCryptoStrategy(evaluation.request.strategyId).name} · 다중 블록 평가
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                {evaluation.request.market} · {timeframeLabel(evaluation.request.timeframe)} ·{" "}
+                {evaluation.request.startDate} ~ {evaluation.request.endDate} (
+                {evaluation.totalBlocks}블록 × {evaluation.request.blockDays}일)
+                {evaluation.request.parameters.btcRegimeEmaDays > 0
+                  ? ` · BTC 일봉 EMA ${evaluation.request.parameters.btcRegimeEmaDays}일 게이트`
+                  : ""}
+              </p>
+            </div>
+            <div className="flex gap-2">
+              {active ? (
+                <Button variant="outline" disabled={cancel.isPending} onClick={() => cancel.mutate()}>
+                  평가 취소
+                </Button>
+              ) : (
+                <Button variant="outline" disabled={remove.isPending} onClick={() => remove.mutate()}>
+                  삭제
+                </Button>
+              )}
+            </div>
+          </header>
+
+          {active ? (
+            <BacktestProgressCard
+              label={`블록 평가 진행 중 (${evaluation.completedBlocks}/${evaluation.totalBlocks})`}
+            >
+              <p className="text-xs text-muted-foreground">
+                각 블록의 확정 캔들과 비용 스트레스(Gross·Net·슬리피지 2배)를 계산하고 있습니다.
+              </p>
+            </BacktestProgressCard>
+          ) : null}
+
+          {evaluation.error ? (
+            <Alert variant="destructive" role="alert">
+              <AlertDescription>{evaluation.error}</AlertDescription>
+            </Alert>
+          ) : null}
+
+          {result ? (
+            <>
+              <section
+                aria-label="다중 블록 요약"
+                className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6"
+              >
+                {[
+                  {
+                    label: "블록 평균 수익률 (Net)",
+                    value: formatSignedPct(result.avgReturn * 100),
+                    className: pnlClass(result.avgReturn * 100),
+                  },
+                  {
+                    label: "기간 편차 (SD)",
+                    value: `${(result.stdDevReturn * 100).toFixed(2)}%p`,
+                    className: "",
+                  },
+                  {
+                    label: "플러스 블록",
+                    value: `${result.positiveBlocks}/${result.blockCount}`,
+                    className: "",
+                  },
+                  {
+                    label: "최악 MDD",
+                    value: formatSignedPct(-result.worstDrawdown * 100),
+                    className: pnlClass(-result.worstDrawdown * 100),
+                  },
+                  {
+                    label: "평균 Gross",
+                    value: formatSignedPct(result.avgGrossReturn * 100),
+                    className: pnlClass(result.avgGrossReturn * 100),
+                  },
+                  {
+                    label: `평균 슬리피지 ${result.doubleSlippageBps}bp`,
+                    value: formatSignedPct(result.avgDoubleSlippageReturn * 100),
+                    className: pnlClass(result.avgDoubleSlippageReturn * 100),
+                  },
+                ].map((card) => (
+                  <Card key={card.label}>
+                    <CardContent className="px-4 py-3">
+                      <p className="text-xs text-muted-foreground">{card.label}</p>
+                      <p className={cn("text-lg font-semibold tabular-nums", card.className)}>
+                        {card.value}
+                      </p>
+                    </CardContent>
+                  </Card>
+                ))}
+              </section>
+
+              <Card aria-label="블록별 상세 성과">
+                <CardHeader>
+                  <CardTitle className="text-base">
+                    블록별 성과 ({result.blockCount}개 블록 · 평균 거래 {result.avgTrades.toFixed(1)}건)
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>블록</TableHead>
+                        <TableHead>기간 (UTC)</TableHead>
+                        <TableHead className="text-right">Net</TableHead>
+                        <TableHead className="text-right">Gross</TableHead>
+                        <TableHead className="text-right">슬리피지 {result.doubleSlippageBps}bp</TableHead>
+                        <TableHead className="text-right">MDD</TableHead>
+                        <TableHead className="text-right">Sharpe</TableHead>
+                        <TableHead className="text-right">거래</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {result.blocks.map((b) => (
+                        <TableRow key={b.index}>
+                          <TableCell className="font-medium">B{String(b.index).padStart(2, "0")}</TableCell>
+                          <TableCell className="text-muted-foreground">
+                            {b.startDate} ~ {b.endDate} ({b.days}일)
+                          </TableCell>
+                          <TableCell className={cn("text-right font-semibold tabular-nums", pnlClass(b.totalReturn * 100))}>
+                            {formatSignedPct(b.totalReturn * 100)}
+                          </TableCell>
+                          <TableCell className={cn("text-right tabular-nums", pnlClass(b.grossReturn * 100))}>
+                            {formatSignedPct(b.grossReturn * 100)}
+                          </TableCell>
+                          <TableCell className={cn("text-right tabular-nums", pnlClass(b.doubleSlippageReturn * 100))}>
+                            {formatSignedPct(b.doubleSlippageReturn * 100)}
+                          </TableCell>
+                          <TableCell className={cn("text-right tabular-nums", pnlClass(-b.maxDrawdown * 100))}>
+                            {formatSignedPct(-b.maxDrawdown * 100)}
+                          </TableCell>
+                          <TableCell className={cn("text-right tabular-nums", sharpeClass(b.sharpe))}>
+                            {formatNumber(b.sharpe)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">{b.completedTrades}건</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </CardContent>
+              </Card>
+            </>
+          ) : null}
+        </>
       ) : null}
     </div>
   );

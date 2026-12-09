@@ -142,3 +142,28 @@ export const cryptoValidationTrials = sqliteTable(
   },
   (t) => [index("crypto_trial_parent").on(t.validationId, t.fold)],
 );
+
+/** 코인 다중 블록 분할 평가(180일×N블록) 실행 이력 및 집계 결과. */
+export const cryptoBlockEvaluations = sqliteTable(
+  "crypto_block_evaluations",
+  {
+    id: text("id").primaryKey(),
+    ownerId: text("owner_id").notNull(),
+    strategyId: text("strategy_id").notNull(),
+    market: text("market").notNull(),
+    timeframe: text("timeframe").notNull(),
+    startDate: text("start_date").notNull(),
+    endDate: text("end_date").notNull(),
+    blockDays: integer("block_days").notNull(),
+    requestJson: text("request_json").notNull(),
+    strategyVersion: text("strategy_version").notNull(),
+    status: text("status").notNull(),
+    completedBlocks: integer("completed_blocks").notNull().default(0),
+    totalBlocks: integer("total_blocks").notNull(),
+    resultJson: text("result_json"),
+    error: text("error"),
+    createdAtMs: integer("created_at_ms").notNull(),
+    updatedAtMs: integer("updated_at_ms").notNull(),
+  },
+  (t) => [index("crypto_block_evaluations_owner_idx").on(t.ownerId, t.createdAtMs)],
+);

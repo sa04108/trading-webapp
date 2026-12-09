@@ -94,6 +94,7 @@ export async function buildServer(
     await stopCryptoValidations?.();
     await container.cryptoPaperService.close();
     await container.cryptoBacktestService.close();
+    await container.cryptoBlockEvaluationService.close();
     await container.intradayService.close();
     await container.tradingService.close();
     await container.submissionValidator?.stop();
@@ -158,7 +159,13 @@ export async function buildServer(
       registerSymbolLibraryRoutes(api, container.symbolLibraryService, requireAuth);
       registerStrategyRoutes(api, container.strategyRegistry, requireAuth);
       registerTradingRoutes(api, container.tradingService, requireAuth);
-      registerCryptoRoutes(api, container.cryptoBacktestService, container.cryptoPaperService, requireAuth);
+      registerCryptoRoutes(
+        api,
+        container.cryptoBacktestService,
+        container.cryptoPaperService,
+        requireAuth,
+        container.cryptoBlockEvaluationService,
+      );
       const cryptoValidations = registerCryptoValidationRoutes(
         api,
         container.database,
@@ -374,6 +381,7 @@ export async function buildServer(
   app.addHook("onReady", async () => {
     container.tradingService.start();
     container.cryptoBacktestService.start();
+    container.cryptoBlockEvaluationService.start();
     container.cryptoPaperService.start();
   });
 

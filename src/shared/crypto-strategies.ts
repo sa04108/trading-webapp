@@ -34,7 +34,7 @@ export interface CryptoStrategyDefinition {
 export const CRYPTO_STRATEGIES: readonly CryptoStrategyDefinition[] = [
   {
     id: "crypto-donchian-breakout",
-    version: "1.1.0",
+    version: "1.2.0",
     name: "돈치안 채널 돌파",
     regime: "추세 돌파 · 변동성 확대",
     defaultTimeframe: "1h",
@@ -60,6 +60,7 @@ export const CRYPTO_STRATEGIES: readonly CryptoStrategyDefinition[] = [
       cooldownMinutes: 30,
       maxHoldingMinutes: 1440,
       dailyLossLimitPct: 4,
+      btcRegimeEmaDays: 0,
     },
     fields: [
       { key: "breakoutBars", label: "돌파 채널 (봉)", min: 5, max: 120 },
@@ -81,6 +82,7 @@ export const CRYPTO_RISK_FIELDS: readonly CryptoParameterField[] = [
   { key: "cooldownMinutes", label: "재진입 대기 (분)", min: 0, max: 1440, step: 5 },
   { key: "maxHoldingMinutes", label: "최대 보유 (분, 0=무제한)", min: 0, max: 10_080, step: 30 },
   { key: "dailyLossLimitPct", label: "일일 손실 한도 (%, 0=끔)", min: 0, max: 50, step: 0.5 },
+  { key: "btcRegimeEmaDays", label: "BTC 일봉 레짐 EMA (일, 0=끔)", min: 0, max: 200, step: 10 },
 ];
 
 export const CRYPTO_MAJOR_MARKETS = ["KRW-BTC", "KRW-ETH", "KRW-SOL", "KRW-XRP"] as const;

@@ -76,6 +76,7 @@ const baseRequest: CryptoBacktestRequest = {
     cooldownMinutes: 0,
     maxHoldingMinutes: 0,
     dailyLossLimitPct: 0,
+    btcRegimeEmaDays: 0,
   },
   execution: {
     feeBps: 5,

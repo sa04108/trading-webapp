@@ -143,7 +143,7 @@ describe("코인 24/7 세션 엔진", () => {
     expect(state.cash).toBeCloseTo(batch.finalEquity, 6);
   });
 
-  it("폐기된 롤링 VWAP·볼린저 전략을 거부하고 돈치안 1.1.0 기본값·1.0.0 호환 버전을 유지한다", async () => {
+  it("폐기된 롤링 VWAP·볼린저 전략을 거부하고 돈치안 1.2.0 기본값·하위 호환 버전을 유지한다", async () => {
     const { CRYPTO_STRATEGIES, getCryptoStrategy } = await import("../../src/shared/crypto-strategies.js");
     const { findCryptoStrategyVersion, latestCryptoStrategyVersion } = await import(
       "../../src/runtime/modules/crypto/domain/strategy-versions.js"
@@ -151,7 +151,7 @@ describe("코인 24/7 세션 엔진", () => {
 
     expect(CRYPTO_STRATEGIES.map((item) => item.id)).toEqual(["crypto-donchian-breakout"]);
     const donchian = getCryptoStrategy("crypto-donchian-breakout");
-    expect(donchian.version).toBe("1.1.0");
+    expect(donchian.version).toBe("1.2.0");
     expect(donchian.defaultTimeframe).toBe("1h");
     expect(donchian.defaults).toMatchObject({
       breakoutBars: 40,
@@ -160,13 +160,19 @@ describe("코인 24/7 세션 엔진", () => {
       volumeBars: 20,
       volumeMultiplier: 2,
       trendEmaBars: 200,
+      btcRegimeEmaDays: 0,
     });
 
     const v100 = findCryptoStrategyVersion("crypto-donchian-breakout@1.0.0");
+    const v110 = findCryptoStrategyVersion("crypto-donchian-breakout@1.1.0");
     const latest = latestCryptoStrategyVersion("crypto-donchian-breakout");
     expect(v100?.version).toBe("crypto-donchian-breakout@1.0.0");
-    expect(latest.version).toBe("crypto-donchian-breakout@1.1.0");
-    expect(latest.compatibleFrom).toContain("crypto-donchian-breakout@1.0.0");
+    expect(v110?.version).toBe("crypto-donchian-breakout@1.1.0");
+    expect(latest.version).toBe("crypto-donchian-breakout@1.2.0");
+    expect(latest.compatibleFrom).toEqual([
+      "crypto-donchian-breakout@1.0.0",
+      "crypto-donchian-breakout@1.1.0",
+    ]);
 
     const parsedDefaults = cryptoBacktestRequestSchema.parse({
       strategyId: "crypto-donchian-breakout",
@@ -181,6 +187,7 @@ describe("코인 24/7 세션 엔진", () => {
       volumeMultiplier: 2,
       trendEmaBars: 200,
       takeProfitPct: 6,
+      btcRegimeEmaDays: 0,
     });
 
     for (const retiredId of ["crypto-rolling-vwap", "crypto-bollinger-rsi"]) {
@@ -195,6 +202,91 @@ describe("코인 24/7 세션 엔진", () => {
         }).success,
       ).toBe(false);
     }
+  });
+
+  it("BTC 일봉 레짐 게이트는 직전 확정 일봉 기준 하락 레짐에서 진입을 차단하고 당일 미확정 일봉을 참조하지 않는다", () => {
+    const dayMs = 86_400_000;
+    const request: CryptoBacktestRequest = cryptoBacktestRequestSchema.parse({
+      mode: "SINGLE",
+      strategyId: "crypto-donchian-breakout",
+      market: "KRW-ETH",
+      timeframe: "15m",
+      startDate: "2026-03-01",
+      endDate: "2026-03-01",
+      initialCash: 10_000_000,
+      parameters: {
+        breakoutBars: 5,
+        exitChannelBars: 3,
+        breakoutBps: 0,
+        volumeBars: 5,
+        volumeMultiplier: 1.0,
+        trendEmaBars: 0,
+        allocationPct: 80,
+        stopLossPct: 5,
+        takeProfitPct: 0,
+        trailingStopPct: 2,
+        cooldownMinutes: 0,
+        maxHoldingMinutes: 0,
+        dailyLossLimitPct: 0,
+        btcRegimeEmaDays: 3,
+      },
+      execution: { feeBps: 5, slippageBps: 5, maxParticipationPct: 50 },
+    });
+
+    const ethPrices = [
+      100_000, 100_000, 100_000, 100_000, 100_000, 100_000,
+      105_000, 110_000, 120_000, 117_000, 116_000,
+    ];
+    const ethCandles = makeCandles(ethPrices, {
+      market: "KRW-ETH",
+      startMs: BASE_MS - 6 * UNIT_15M,
+    });
+
+    const makeDaily = (closes: number[], firstDayStartMs: number): CryptoCandle[] =>
+      closes.map((close, idx) => ({
+        market: "KRW-BTC",
+        startMs: firstDayStartMs + idx * dayMs,
+        endMs: firstDayStartMs + (idx + 1) * dayMs,
+        open: close,
+        high: close,
+        low: close,
+        close,
+        volume: 100,
+        turnover: 100 * close,
+      }));
+
+    // 직전 3일 하락(100 -> 95 -> 90)이지만 당일(2026-03-01) 급등(200): 미래 정보 차단으로 당일 일봉을 보지 않아 진입 차단!
+    const bearishWithSameDaySpike = makeDaily([100_000_000, 95_000_000, 90_000_000, 200_000_000], BASE_MS - 3 * dayMs);
+    const blocked = runCryptoBacktest(request, ethCandles, { btcDailyCandles: bearishWithSameDaySpike });
+    expect(blocked.trades).toHaveLength(0);
+
+    // 직전 3일 상승(90 -> 95 -> 110): 직전 확정 일봉이 EMA 위이므로 진입 허용 + 비용 민감도 비교 산출
+    const bullishPrior = makeDaily([90_000_000, 95_000_000, 110_000_000], BASE_MS - 3 * dayMs);
+    const allowed = runCryptoBacktest(request, ethCandles, { btcDailyCandles: bullishPrior });
+    expect(allowed.trades.map((t) => [t.side, t.reason])).toEqual([
+      ["BUY", "DONCHIAN_BREAKOUT"],
+      ["SELL", "TRAILING_STOP"],
+    ]);
+    expect(allowed.costSensitivity).toBeDefined();
+    expect(allowed.costSensitivity!.gross.feeBps).toBe(0);
+    expect(allowed.costSensitivity!.gross.slippageBps).toBe(0);
+    expect(allowed.costSensitivity!.net.totalReturn).toBeCloseTo(allowed.totalReturn, 10);
+    expect(allowed.costSensitivity!.doubleSlippage.feeBps).toBe(5);
+    expect(allowed.costSensitivity!.doubleSlippage.slippageBps).toBe(10);
+    expect(allowed.costSensitivity!.gross.totalReturn).toBeGreaterThan(allowed.costSensitivity!.net.totalReturn);
+    expect(allowed.costSensitivity!.net.totalReturn).toBeGreaterThan(
+      allowed.costSensitivity!.doubleSlippage.totalReturn,
+    );
+  });
+
+  it("splitCryptoDateBlocks가 장기간을 연속 비중복 블록으로 정확히 분할한다", async () => {
+    const { splitCryptoDateBlocks } = await import("../../src/shared/crypto.js");
+    const blocks = splitCryptoDateBlocks("2025-01-01", "2026-02-04", 180);
+    expect(blocks).toEqual([
+      { index: 1, startDate: "2025-01-01", endDate: "2025-06-29", days: 180 },
+      { index: 2, startDate: "2025-06-30", endDate: "2025-12-26", days: 180 },
+      { index: 3, startDate: "2025-12-27", endDate: "2026-02-04", days: 40 },
+    ]);
   });
 
   it("일일 손실 한도 도달 시 당일 추가 진입을 차단하고 다음 UTC 일자에 해제한다", () => {
