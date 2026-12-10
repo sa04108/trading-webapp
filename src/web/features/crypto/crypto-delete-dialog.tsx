@@ -9,20 +9,27 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import type { StrategySelectionRequest } from "../backtests/history-editing";
 
 /** 선택한 코인 백테스트 기록을 확인 후 원자적으로 삭제한다. */
 export function CryptoDeleteDialog({
   ids,
+  selection,
+  count,
   onClose,
   onDeleted,
 }: {
-  ids: string[];
+  ids?: string[];
+  selection?: StrategySelectionRequest;
+  count?: number;
   onClose: () => void;
   onDeleted: () => void;
 }) {
   const client = useQueryClient();
+  const payload = selection ?? { ids: ids ?? [] };
+  const targetCount = count ?? (ids?.length ?? 0);
   const remove = useMutation({
-    mutationFn: () => postJson<void>("/crypto/history/delete", { ids }),
+    mutationFn: () => postJson<void>("/crypto/history/delete", payload),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ["crypto", "backtests"] });
       void client.invalidateQueries({ queryKey: ["crypto", "backtest"] });
@@ -46,7 +53,7 @@ export function CryptoDeleteDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-1 text-sm">
-          <p>백테스트 결과 {ids.length}개</p>
+          <p>백테스트 결과 {targetCount}개</p>
         </div>
         {remove.isError ? (
           <p role="alert" className="text-sm text-destructive">
@@ -59,7 +66,7 @@ export function CryptoDeleteDialog({
           </Button>
           <Button
             variant="destructive"
-            disabled={ids.length === 0 || remove.isPending}
+            disabled={targetCount === 0 || remove.isPending}
             onClick={() => remove.mutate()}
           >
             삭제

@@ -371,18 +371,24 @@ export function HistoryEditActions({
   onEditingChange,
   total,
   selected,
+  checked,
+  canCompare = false,
   pending,
   selectionDisabled = false,
   onToggleAll,
+  onCompare,
   onRemoveSelected,
 }: {
   editing: boolean;
   onEditingChange: (editing: boolean) => void;
   total: number;
   selected: number;
+  checked?: boolean | "indeterminate";
+  canCompare?: boolean;
   pending: boolean;
   selectionDisabled?: boolean;
-  onToggleAll: () => void;
+  onToggleAll: (checked: boolean | "indeterminate") => void;
+  onCompare?: () => void;
   onRemoveSelected: () => void;
 }) {
   return (
@@ -391,13 +397,18 @@ export function HistoryEditActions({
         <>
           <label className="flex shrink-0 items-center gap-2 whitespace-nowrap text-sm text-muted-foreground">
             <Checkbox
-              checked={selected > 0 && selected < total ? "indeterminate" : total > 0 && selected === total}
+              checked={checked ?? (selected > 0 && selected < total ? "indeterminate" : total > 0 && selected === total)}
               disabled={pending || selectionDisabled || total === 0}
               onCheckedChange={onToggleAll}
               aria-label="전체 선택"
             />
             전체 선택
           </label>
+          {onCompare ? (
+            <Button variant="default" size="sm" disabled={!canCompare || pending || selectionDisabled} onClick={onCompare}>
+              비교
+            </Button>
+          ) : null}
           <Button variant="destructive" size="sm" disabled={!selected || pending || selectionDisabled} onClick={onRemoveSelected}>
             삭제 ({selected})
           </Button>

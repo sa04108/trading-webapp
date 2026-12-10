@@ -59,6 +59,84 @@ describe("백테스트 실험 요약과 결과 경로", () => {
       expect(database.sqlite.prepare(`SELECT id FROM ${mode === "daily" ? "backtest_validations" : "intraday_validations"}`).all()).toHaveLength(0);
       expect(database.sqlite.pragma("foreign_key_check")).toEqual([]);
     });
+
+    it(`${mode} 전략 전체 선택은 해당 전략의 종료된 모든 최상위 결과와 제외 목록을 반영해 삭제한다`, async ({ ctx, cookie, admin }) => {
+      const database = ctx.container.database, db = database.db, f = fixtures(database);
+      const owner = (database.sqlite.prepare("SELECT id FROM users WHERE username=?").get(admin.username) as { id: string }).id;
+      const insert = (id: string, strategyId: string, status: "COMPLETED" | "FAILED" | "RUNNING" = "COMPLETED") =>
+        mode === "daily"
+          ? f.job(id, status === "COMPLETED" ? 10 : null, { strategyId, status })
+          : db.insert(intradayRuns).values({
+              id,
+              ownerId: owner,
+              requestJson: JSON.stringify({ strategyId, symbol: "005930", timeframe: "5m", period: { from: "2026-01-01", to: "2026-02-01" } }),
+              status,
+              createdAtMs: 1,
+              updatedAtMs: 1,
+            }).run();
+
+      insert("a-1", "strategy-a", "COMPLETED");
+      insert("a-2", "strategy-a", "FAILED");
+      insert("a-excluded", "strategy-a", "COMPLETED");
+      insert("a-running", "strategy-a", "RUNNING");
+      insert("b-1", "strategy-b", "COMPLETED");
+
+      const listUrl = mode === "daily" ? "/api/v1/backtests" : "/api/v1/intraday/runs";
+      const listRes = await ctx.app.inject({
+        method: "GET",
+        url: `${listUrl}?strategyId=strategy-a&limit=2&offset=0`,
+        cookies: { session: cookie },
+      });
+      expect(listRes.statusCode).toBe(200);
+      expect(listRes.json()).toMatchObject({ total: 4, deletableCount: 3, selectionCount: 3 });
+
+      const excludedListRes = await ctx.app.inject({
+        method: "POST",
+        url: `${listUrl}/list`,
+        cookies: { session: cookie },
+        payload: { strategyId: "strategy-a", limit: 2, offset: 0, excludeIds: ["a-excluded", "nonexistent"] },
+      });
+      expect(excludedListRes.statusCode).toBe(200);
+      expect(excludedListRes.json()).toMatchObject({ total: 4, deletableCount: 3, selectionCount: 2 });
+
+      const target = { mode, all: true as const, strategyId: "strategy-a", excludeIds: ["a-excluded"] };
+      const preview = await ctx.app.inject({
+        method: "POST",
+        url: "/api/v1/backtests/deletion-preview",
+        cookies: { session: cookie },
+        payload: target,
+      });
+      expect(preview.statusCode).toBe(200);
+      expect(preview.json()).toMatchObject({ backtestCount: 2, configurationSearchCount: 0, periodValidationCount: 0, blockers: [] });
+
+      // 미리보기와 삭제 사이에 같은 전략의 완료 기록이 추가되면 토큰 불일치(409)로 재확인을 요구한다.
+      insert("a-late", "strategy-a", "COMPLETED");
+      const stale = await ctx.app.inject({
+        method: "POST",
+        url: "/api/v1/backtests/delete",
+        cookies: { session: cookie },
+        payload: { ...target, token: preview.json().token },
+      });
+      expect(stale.statusCode).toBe(409);
+
+      const refreshed = await ctx.app.inject({
+        method: "POST",
+        url: "/api/v1/backtests/deletion-preview",
+        cookies: { session: cookie },
+        payload: target,
+      });
+      expect(refreshed.json()).toMatchObject({ backtestCount: 3, blockers: [] });
+      const deleted = await ctx.app.inject({
+        method: "POST",
+        url: "/api/v1/backtests/delete",
+        cookies: { session: cookie },
+        payload: { ...target, token: refreshed.json().token },
+      });
+      expect(deleted.statusCode, deleted.body).toBe(204);
+
+      const remaining = (database.sqlite.prepare(`SELECT id FROM ${mode === "daily" ? "backtest_jobs" : "intraday_runs"} ORDER BY id`).all() as { id: string }[]).map((row) => row.id);
+      expect(remaining).toEqual(["a-excluded", "a-running", "b-1"]);
+    });
   }
 
   it("삭제 범위 변경·활성 후손·다른 소유자·실패는 어떤 결과도 부분 삭제하지 않는다", async ({ ctx, cookie }) => {

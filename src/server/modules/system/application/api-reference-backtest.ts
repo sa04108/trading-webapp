@@ -8,6 +8,7 @@ import { preparationInputSchema } from '../../../../shared/schemas/backtest-prep
 import { benchmarkSelectionSchema } from '../../../../shared/schemas/benchmark.js';
 import { backtestWizardDraftWritePayloadSchemas } from '../../../../shared/schemas/backtest-wizard-draft.js';
 import { backtestDeletionRequestSchema, backtestDeletionConfirmSchema } from '../../../../shared/schemas/backtest-deletion.js';
+import { historyListBodySchema } from '../../../../shared/schemas/backtest-history.js';
 
 const map: Record<string, ApiReferenceMetadata> = {};
 const schema = (zod: z.ZodType) => z.toJSONSchema(zod, { io: 'input' }) as Record<string, unknown>;
@@ -18,7 +19,8 @@ const add = (method: string, path: string, title: string, result: string, option
   map[`${method} /api/v1${path}`] = { title, description: result, ...(input ? { requestBody: input } : {}), ...(params ? { parameters: params } : {}), responses: [{ status, description: result, ...(status === 204 ? {} : { contentType }) }, ...errors.map(code => ({ status: code, description: ({ 400: '요청 형식 또는 값 오류.', 404: '해당 기록 없음.', 409: '현재 상태에서는 처리할 수 없거나 준비가 필요합니다.', 422: '설정 조합이 유효하지 않습니다.', 429: '작업 대기 한도 초과.', 503: '필요한 데이터 공급자를 사용할 수 없습니다.', 507: '사용 가능한 저장 공간 또는 자원이 부족합니다.' } as Record<number, string>)[code] ?? '요청 실패.' }))] };
 };
 add('POST', '/backtests', '일봉 백테스트 제출', '준비된 유니버스와 데이터로 job을 생성하고 warnings를 반환합니다.', { input: body('전략, 유니버스, 기간, 자본 및 실행 설정.', schema(backtestRequestSchema)), params: [query('wizardId', 'string', '완료된 미리보기의 편집 가능한 위저드 ID, 1~128자.')], status: 201, errors: [400, 409, 422, 429, 503, 507] });
-add('GET', '/backtests', '백테스트 이력', 'jobs 배열과 total을 반환합니다. 실험 자식은 최상위 목록에서 제외됩니다.', { params: [query('limit', 'integer', '1~200, 기본 50.'), query('offset', 'integer', '0 이상, 기본 0.'), query('strategyId', 'string', '전략 ID 필터, 1~200자.'), query('sort', 'string', 'createdAt, periodEnd, duration, returnPct, cagrPct 중 하나. 기본 createdAt.'), query('dir', 'string', 'asc 또는 desc. 기본 desc.')], errors: [400] });
+add('GET', '/backtests', '백테스트 이력', 'jobs 배열과 total, deletableCount, selectionCount를 반환합니다. 실험 자식은 최상위 목록에서 제외됩니다.', { params: [query('limit', 'integer', '1~200, 기본 50.'), query('offset', 'integer', '0 이상, 기본 0.'), query('strategyId', 'string', '전략 ID 필터, 1~200자.'), query('sort', 'string', 'createdAt, periodEnd, duration, returnPct, cagrPct 중 하나. 기본 createdAt.'), query('dir', 'string', 'asc 또는 desc. 기본 desc.')], errors: [400] });
+add('POST', '/backtests/list', '제외 항목을 반영한 백테스트 이력', 'GET /backtests와 같은 목록을 조회하며 selectionCount는 삭제 가능한 최상위 이력 중 excludeIds를 제외한 개수입니다.', { input: body('조회 조건(strategyId, sort, dir, limit, offset)과 excludeIds(최대 10000개).', schema(historyListBodySchema)), errors: [400] });
 add('GET', '/backtests/groups', '백테스트 전략별 집계', 'groups 배열을 반환합니다.');
 add('GET', '/backtests/profiles', '비용 프로파일', 'commissionProfiles와 slippageProfiles 배열을 반환합니다.');
 add('GET', '/backtests/:id', '백테스트 상세', 'job, run, metrics, provenancePin과 universeRebalancing을 반환합니다.');
@@ -28,8 +30,8 @@ add('POST', '/backtests/:id/clone', '백테스트 복제', '원본을 복제해 
 add('POST', '/backtests/:id/clone-configured', '설정 변경 복제', '요청 설정으로 복제해 job과 warnings를 반환합니다. 원본 준비 결과를 재사용할 수 없으면 미리보기가 필요합니다.', { input: body('새 일봉 백테스트 설정.', schema(backtestRequestSchema)), params: [query('wizardId', 'string', '완료된 미리보기의 편집 가능한 위저드 ID, 1~128자.')], status: 201, errors: [400, 404, 409, 422, 429, 503, 507] });
 add('GET', '/backtests/:id/clone-draft', '복제 초안', '원본 요청, 전략 정보, blockers와 reusablePreview를 반환합니다.');
 add('DELETE', '/backtests/:id', '백테스트 삭제', '종료된 결과와 연결된 설정 탐색 실험·기간검증·하위 결과를 함께 삭제합니다. 진행 중인 관련 작업이 있으면 전체 삭제를 거부합니다.', { status: 204, errors: [404, 409] });
-add('POST', '/backtests/deletion-preview', '백테스트 삭제 범위 확인', '중복을 제외한 backtestCount, configurationSearchCount, periodValidationCount, blockers와 확인용 token을 반환합니다. 실험의 자식 결과를 선택하면 해당 실험과 형제 결과도 포함됩니다. 일반 복제 결과는 독립적입니다.', { input: body('일봉·분봉 mode와 선택한 ids(1~100개).', schema(backtestDeletionRequestSchema)), errors: [400, 404] });
-add('POST', '/backtests/delete', '백테스트 일괄 삭제', '확인한 결과·실험을 하나의 트랜잭션으로 삭제합니다. 삭제 범위가 바뀌면 409를 반환하므로 미리보기를 다시 확인해야 합니다.', { input: body('미리보기의 mode, ids 및 token.', schema(backtestDeletionConfirmSchema)), status: 204, errors: [400, 404, 409] });
+add('POST', '/backtests/deletion-preview', '백테스트 삭제 범위 확인', '중복을 제외한 backtestCount, configurationSearchCount, periodValidationCount, blockers와 확인용 token을 반환합니다. 실험의 자식 결과를 선택하면 해당 실험과 형제 결과도 포함됩니다. 일반 복제 결과는 독립적입니다.', { input: body('일봉·분봉 mode와 선택한 ids(1~100개) 또는 전략 전체 선택(all=true, strategyId, excludeIds).', schema(backtestDeletionRequestSchema)), errors: [400, 404] });
+add('POST', '/backtests/delete', '백테스트 일괄 삭제', '확인한 결과·실험을 하나의 트랜잭션으로 삭제합니다. 삭제 범위가 바뀌면 409를 반환하므로 미리보기를 다시 확인해야 합니다.', { input: body('미리보기의 mode, ids 또는 전략 전체 선택(all=true, strategyId, excludeIds) 및 token.', schema(backtestDeletionConfirmSchema)), status: 204, errors: [400, 404, 409] });
 add('GET', '/backtests/:id/trades', '거래 목록', 'trades 배열과 필터 기준 total을 반환합니다.', { params: [query('limit', 'integer', '1~500, 기본 100.'), query('offset', 'integer', '0 이상, 기본 0.'), query('symbol', 'string', '종목 코드 필터.'), query('sort', 'string', 'EXIT_TS, ENTRY_TS, QUANTITY, NET_PNL, RETURN_PCT 또는 HOLDING_TIME. 기본 EXIT_TS.'), query('dir', 'string', 'ASC 또는 DESC. 기본 ASC.')], errors: [400, 404] });
 add('GET', '/backtests/:id/series', '백테스트 차트 시계열', 'equity, drawdown, monthly, symbols, totalEquityPoints를 반환합니다.', { errors: [404] });
 add('GET', '/backtests/:id/export', '백테스트 결과 다운로드', 'job과 전체 결과 및 benchmarkIds를 JSON 파일로 반환합니다.');

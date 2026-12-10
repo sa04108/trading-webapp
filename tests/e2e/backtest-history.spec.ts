@@ -51,13 +51,23 @@ async function historyFixture(page: Page) {
   }));
   const deleted: string[] = [];
   const requests: URLSearchParams[] = [];
+  const resolveTargetIds = (body: { ids?: string[]; all?: true; strategyId?: string; excludeIds?: string[] }) => {
+    if (body.all) {
+      const excluded = new Set(body.excludeIds ?? []);
+      return jobs
+        .filter((j) => j.strategyId === body.strategyId && !deleted.includes(j.id) && !excluded.has(j.id))
+        .map((j) => j.id);
+    }
+    return body.ids ?? [];
+  };
   await page.route("**/api/v1/backtests/deletion-preview", (route) => {
-    const { ids } = route.request().postDataJSON() as { ids: string[] };
-    return route.fulfill({ json: { backtestCount: ids.length, configurationSearchCount: 0, periodValidationCount: 3, blockers: [], token: "preview" } });
+    const targetIds = resolveTargetIds(route.request().postDataJSON() as { ids?: string[]; all?: true; strategyId?: string; excludeIds?: string[] });
+    return route.fulfill({ json: { backtestCount: targetIds.length, configurationSearchCount: 0, periodValidationCount: 3, blockers: [], token: "preview" } });
   });
   await page.route("**/api/v1/backtests/delete", (route) => {
-    const { ids, mode, token } = route.request().postDataJSON() as { ids: string[]; mode: string; token: string };
-    expect(mode).toBe("daily"); expect(token).toBe("preview"); deleted.push(...ids);
+    const body = route.request().postDataJSON() as { ids?: string[]; all?: true; strategyId?: string; excludeIds?: string[]; mode: string; token: string };
+    expect(body.mode).toBe("daily"); expect(body.token).toBe("preview");
+    deleted.push(...resolveTargetIds(body));
     return route.fulfill({ status: 204 });
   });
   await page.route("**/api/v1/strategies", (route) =>
@@ -84,27 +94,50 @@ async function historyFixture(page: Page) {
       },
     }),
   );
-  await page.route(/\/api\/v1\/backtests(?:\?|$)/, (route) => {
-    const query = new URL(route.request().url()).searchParams;
-    requests.push(query);
+  const fulfillList = (
+    route: Parameters<Parameters<Page["route"]>[1]>[0],
+    options: { strategyId?: string | null; sort?: string | null; offset: number; limit: number; excludeIds?: string[] },
+  ) => {
     let records = jobs.filter(
       (j) =>
-        (!query.get("strategyId") ||
-          j.strategyId === query.get("strategyId")) &&
+        (!options.strategyId || j.strategyId === options.strategyId) &&
         !deleted.includes(j.id),
     );
     // 응답 순서는 서버 통합 검사에서 검증하므로 여기서는 선택한 조회 조건의 전달만 재현한다.
-    if (query.get("sort") === "returnPct")
+    if (options.sort === "returnPct")
       records = records
         .filter((j) => j.id === "history-10")
         .concat(records.filter((j) => j.id !== "history-10"));
-    const offset = Number(query.get("offset") ?? 0),
-      limit = Number(query.get("limit") ?? 50);
+    const excluded = new Set(options.excludeIds ?? []);
+    const deletableCount = records.length;
+    const selectionCount = records.filter((j) => !excluded.has(j.id)).length;
     return route.fulfill({
       json: {
-        jobs: records.slice(offset, offset + limit),
+        jobs: records.slice(options.offset, options.offset + options.limit),
         total: records.length,
+        deletableCount,
+        selectionCount,
       },
+    });
+  };
+  await page.route("**/api/v1/backtests/list", (route) => {
+    const body = route.request().postDataJSON() as { strategyId?: string; sort?: string; offset?: number; limit?: number; excludeIds?: string[] };
+    return fulfillList(route, {
+      strategyId: body.strategyId,
+      sort: body.sort,
+      offset: body.offset ?? 0,
+      limit: body.limit ?? 50,
+      excludeIds: body.excludeIds,
+    });
+  });
+  await page.route(/\/api\/v1\/backtests(?:\?|$)/, (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    requests.push(query);
+    return fulfillList(route, {
+      strategyId: query.get("strategyId"),
+      sort: query.get("sort"),
+      offset: Number(query.get("offset") ?? 0),
+      limit: Number(query.get("limit") ?? 50),
     });
   });
   await page.route(/\/api\/v1\/backtests\/history-extras(?:\?|$)/, (route) =>
@@ -252,7 +285,7 @@ test("전략별 전체 이력에서 정렬·보기·페이지를 전환하고 �
   }
 });
 
-test("삭제는 펼친 전략의 현재 페이지에 한정하고 빈 마지막 페이지를 보정한다", async ({
+test("전체 선택은 펼친 전략의 모든 백테스트 결과를 선택하고 페이지 이동·제외와 빈 마지막 페이지 보정을 유지한다", async ({
   page,
 }) => {
   await login(page);
@@ -266,20 +299,29 @@ test("삭제는 펼친 전략의 현재 페이지에 한정하고 빈 마지막 
   await expect(group.locator("tbody > tr")).toHaveCount(2);
   await strategyGroup(page).getByRole("button", { name: "편집", exact: true }).click();
   await group.getByRole("checkbox", { name: "전체 선택", exact: true }).check();
-  await group.getByRole("button", { name: "삭제 (2)", exact: true }).click();
+  await expect(group.getByRole("button", { name: "삭제 (12)", exact: true })).toBeEnabled();
+  // 페이지를 넘겨도 전략 전체 선택이 유지되고, 개별 해제로 제외한 항목이 반영된다.
+  await group.getByRole("button", { name: "이전", exact: true }).click();
+  await expect(group.locator("tbody > tr")).toHaveCount(10);
+  await expect(group.getByRole("button", { name: "삭제 (12)", exact: true })).toBeEnabled();
+  await group.getByRole("checkbox", { name: /백테스트 선택$/ }).first().uncheck();
+  await expect(group.getByRole("button", { name: "삭제 (11)", exact: true })).toBeEnabled();
+  await group.getByRole("button", { name: "다음", exact: true }).click();
+  await expect(group.locator("tbody > tr")).toHaveCount(2);
+  await group.getByRole("button", { name: "삭제 (11)", exact: true }).click();
   const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("백테스트 결과 11개");
   await expect(dialog).toContainText("기간검증 3개");
   await expect(dialog).not.toContainText("설정 탐색 실험");
   await dialog.getByRole("button", { name: "취소" }).click();
   expect(deleted).toEqual([]);
-  await group.getByRole("button", { name: "삭제 (2)", exact: true }).click();
+  await group.getByRole("button", { name: "삭제 (11)", exact: true }).click();
   await page.getByRole("dialog").getByRole("button", { name: "삭제", exact: true }).click();
-  await expect.poll(() => deleted.length).toBe(2);
-  expect([...deleted].sort()).toEqual(["history-10", "history-11"]);
-  await expect(group.locator("tbody > tr")).toHaveCount(10);
-  await expect(
-    group.getByRole("button", { name: "다음", exact: true }),
-  ).toBeDisabled();
+  await expect.poll(() => deleted.length).toBe(11);
+  expect(deleted).not.toContain("history-0");
+  expect(deleted).not.toContain("history-12");
+  await expect(group.locator("tbody > tr")).toHaveCount(1);
+  await expect(page).not.toHaveURL(/page\.strategy-a=2/);
 });
 
 // 기존 목록 검사는 사용자 열 선택·드래그 저장과 일봉/분봉 전환 후 복원을 다루지 않는다.
@@ -550,10 +592,9 @@ for (const view of ["table", "cards"] as const) {
     const otherSelection = second.getByRole("checkbox", { name: /백테스트 선택$/ });
     await otherSelection.check();
     await first.getByRole("checkbox", { name: "전체 선택", exact: true }).check();
-    const selectedCount = view === "table" ? 10 : 6;
-    await expect(first.getByRole("button", { name: `삭제 (${selectedCount})`, exact: true })).toBeEnabled();
+    await expect(first.getByRole("button", { name: "삭제 (12)", exact: true })).toBeEnabled();
     await expect(second.getByRole("button", { name: "삭제 (1)", exact: true })).toBeEnabled();
-    const tools = [first.getByRole("checkbox", { name: "전체 선택", exact: true }), first.getByRole("button", { name: `삭제 (${selectedCount})`, exact: true }), first.getByRole("button", { name: "완료", exact: true }), first.getByRole("button", { name: "전략 A 접기", exact: true })];
+    const tools = [first.getByRole("checkbox", { name: "전체 선택", exact: true }), first.getByRole("button", { name: "삭제 (12)", exact: true }), first.getByRole("button", { name: "완료", exact: true }), first.getByRole("button", { name: "전략 A 접기", exact: true })];
     const boxes = await Promise.all(tools.map(tool => tool.boundingBox()));
     for (let i = 1; i < boxes.length; i++) {
       const before = boxes[i - 1]!, after = boxes[i]!;
@@ -561,20 +602,19 @@ for (const view of ["table", "cards"] as const) {
       expect(Math.abs(before.y + before.height / 2 - after.y - after.height / 2)).toBeLessThanOrEqual(1);
     }
     await expect(page.getByRole("checkbox", { name: "현재 페이지 선택", exact: true })).toHaveCount(0);
-    // 전략 A의 페이지 전환과 편집 종료가 전략 B의 선택을 초기화하지 않는다.
+    // 전략 A의 페이지 전환은 전체 선택을 유지하고, 편집 종료가 전략 B의 선택을 초기화하지 않는다.
     await first.getByRole("button", { name: "다음", exact: true }).click();
-    await expect(first.getByRole("button", { name: "삭제 (0)", exact: true })).toBeDisabled();
+    await expect(first.getByRole("button", { name: "삭제 (12)", exact: true })).toBeEnabled();
     await expect(otherSelection).toBeChecked();
     await first.getByRole("button", { name: "완료", exact: true }).click();
     await expect(first.getByRole("checkbox")).toHaveCount(0);
     await expect(otherSelection).toBeChecked();
     await first.getByRole("button", { name: "편집", exact: true }).click();
     await first.getByRole("checkbox", { name: "전체 선택", exact: true }).check();
-    const lastCount = view === "table" ? 2 : 6;
-    await first.getByRole("button", { name: `삭제 (${lastCount})`, exact: true }).click();
+    await first.getByRole("button", { name: "삭제 (12)", exact: true }).click();
     await page.getByRole("dialog").getByRole("button", { name: "삭제", exact: true }).click();
-    await expect.poll(() => [...deleted].sort()).toEqual(view === "table" ? ["history-10", "history-11"] : ["history-10", "history-11", "history-6", "history-7", "history-8", "history-9"]);
-    await expect(first.getByRole("button", { name: "편집", exact: true })).toBeVisible();
+    await expect.poll(() => deleted.length).toBe(12);
+    expect(deleted).not.toContain("history-12");
     await expect(otherSelection).toBeChecked();
     await expect(second.getByRole("button", { name: "삭제 (1)", exact: true })).toBeEnabled();
   });

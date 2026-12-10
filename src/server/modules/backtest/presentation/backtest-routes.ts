@@ -14,7 +14,7 @@ import { strategySourceHash } from "../../../../runtime/modules/strategy/applica
 import { backtestRefreshActionSchema, type BacktestRefreshJob } from "../../../../shared/schemas/backtest-refresh.js";
 import { registerBenchmarkComparisonRoutes } from "./benchmark-comparison-routes.js";
 import { BenchmarkComparisonService } from "../application/benchmark-comparison-service.js";
-import { historyQuerySchema } from "../../../../shared/schemas/backtest-history.js";
+import { historyListBodySchema, historyQuerySchema } from "../../../../shared/schemas/backtest-history.js";
 import { datasetIdentity } from "../../../../runtime/shared/db/database-layout.js";
 import { withDiagnostics, measureAsync } from "../../../../runtime/shared/diagnostics.js";
 import { MAX_BACKTEST_BARS } from "../domain/bar-estimate.js";
@@ -430,15 +430,18 @@ export function registerBacktestRoutes(
   app.post("/backtests/deletion-preview", { preHandler: requireAuth }, (request, reply) => {
     const parsed = backtestDeletionRequestSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "삭제할 백테스트 목록이 올바르지 않습니다." });
-    try { return deletions.preview(request.authUser!.id, parsed.data.mode, parsed.data.ids); }
+    try { return deletions.previewSelection(request.authUser!.id, parsed.data); }
     catch (error) { return deletionError(reply, error); }
   });
   app.post("/backtests/delete", { preHandler: requireAuth }, (request, reply) => {
     const parsed = backtestDeletionConfirmSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "삭제할 백테스트 목록과 확인 정보가 올바르지 않습니다." });
     try {
-      const result = deletions.delete(request.authUser!.id, parsed.data.mode, parsed.data.ids, parsed.data.token);
-      audit.record(request.authUser!.username, "backtest.deleted", { mode: parsed.data.mode, jobIds: parsed.data.ids, ...result });
+      const result = deletions.deleteSelection(request.authUser!.id, parsed.data, parsed.data.token);
+      const target = "all" in parsed.data
+        ? { all: true, strategyId: parsed.data.strategyId, excludeIds: parsed.data.excludeIds }
+        : { jobIds: parsed.data.ids };
+      audit.record(request.authUser!.username, "backtest.deleted", { mode: parsed.data.mode, ...target, ...result });
       return reply.code(204).send();
     } catch (error) { return deletionError(reply, error); }
   });
@@ -925,9 +928,28 @@ export function registerBacktestRoutes(
     }
     const query = parsedQuery.data;
     const jobs = queue.listTopLevelJobs(query.limit, query.offset, query);
+    const counts = queue.countTopLevelSelection(query.strategyId);
     return {
       jobs: jobs.map(serializeJobSummary),
-      total: queue.countTopLevelJobs(query.strategyId),
+      ...counts,
+    };
+  });
+
+  app.post("/backtests/list", { preHandler: requireAuth }, async (request, reply) => {
+    const parsedBody = historyListBodySchema.safeParse(request.body ?? {});
+    if (!parsedBody.success) {
+      return reply
+        .code(400)
+        .send({
+          error: "이력 조회 조건이 올바르지 않습니다 (strategyId/sort/dir/limit/offset/excludeIds)",
+        });
+    }
+    const body = parsedBody.data;
+    const jobs = queue.listTopLevelJobs(body.limit, body.offset, body);
+    const counts = queue.countTopLevelSelection(body.strategyId, body.excludeIds);
+    return {
+      jobs: jobs.map(serializeJobSummary),
+      ...counts,
     };
   });
 

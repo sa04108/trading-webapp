@@ -650,6 +650,31 @@ export class IntradayService {
       .where(this.runHistoryWhere(ownerId, strategyId))
       .get()!.total;
   }
+  /** 전략별 최상위 분봉 백테스트의 전체 건수·삭제 가능 건수·제외 반영 선택 건수를 집계한다. */
+  countRunsSelection(
+    ownerId: string,
+    strategyId?: string,
+    excludeIds: readonly string[] = [],
+  ): { total: number; deletableCount: number; selectionCount: number } {
+    const deletable = sql`${intradayRuns.status} IN ('COMPLETED', 'FAILED', 'CANCELLED')`;
+    const included = excludeIds.length
+      ? sql`${deletable} AND ${intradayRuns.id} NOT IN (SELECT value FROM json_each(${JSON.stringify(excludeIds)}))`
+      : deletable;
+    const row = this.options.db
+      .select({
+        total: count(),
+        deletableCount: sql<number>`coalesce(sum(CASE WHEN ${deletable} THEN 1 ELSE 0 END), 0)`,
+        selectionCount: sql<number>`coalesce(sum(CASE WHEN ${included} THEN 1 ELSE 0 END), 0)`,
+      })
+      .from(intradayRuns)
+      .where(this.runHistoryWhere(ownerId, strategyId))
+      .get();
+    return {
+      total: row?.total ?? 0,
+      deletableCount: row?.deletableCount ?? 0,
+      selectionCount: row?.selectionCount ?? 0,
+    };
+  }
   listRuns(
     ownerId: string,
     query: HistoryQuery = historyQuerySchema.parse({ limit: 100 }),

@@ -69,7 +69,8 @@ import {
   historyPeriod,
   useHistoryControls,
 } from "../backtests/history-controls";
-import { useHistoryEditing } from "../backtests/history-editing";
+import { useHistoryEditing, type StrategySelectionRequest } from "../backtests/history-editing";
+import { comparePath } from "../backtests/backtest-compare-model";
 import { HistoryResultCard, HistoryResultDetails } from "../backtests/history-result-card";
 import { HistoryLayout, HistoryMetricCells, HistoryTable } from "../backtests/history-table";
 import { useHistoryTablePreferences } from "../backtests/history-table-preferences";
@@ -179,11 +180,12 @@ function toMetricsPct(metrics: CryptoRunSummary["metrics"]) {
 
 /** 코인 백테스트 이력 목록 화면 — 주식 일봉/분봉 백테스트 목록과 동일한 구조를 따른다. */
 export function CryptoBacktestsPage() {
+  const navigate = useNavigate();
   const controls = useHistoryControls(true);
   const tablePreferences = useHistoryTablePreferences();
   const columns = tablePreferences.visibleColumns.map((column) => column.id);
   const historyEditing = useHistoryEditing();
-  const [deletion, setDeletion] = useState<{ strategyId: string; ids: string[] } | null>(null);
+  const [deletion, setDeletion] = useState<{ strategyId: string; selection: StrategySelectionRequest; count: number } | null>(null);
   const { byMarket } = useCryptoMarketMap();
 
   const groups = useQuery({
@@ -195,23 +197,44 @@ export function CryptoBacktestsPage() {
   const limit = controls.view === "cards" ? 6 : 10;
   const pages = useHistoryQueries({
     queries: (groups.data?.groups ?? []).map((group) => {
+      const offset = (controls.page(group.strategyId) - 1) * limit;
+      const excludeIds = historyEditing.excludeIds(group.strategyId);
       const params = new URLSearchParams({
         strategyId: group.strategyId,
         sort: controls.sort,
         dir: controls.dir,
         limit: String(limit),
-        offset: String((controls.page(group.strategyId) - 1) * limit),
+        offset: String(offset),
       });
       const scope = new URLSearchParams(params);
       scope.delete("offset");
       return {
         placeholderKey: group.strategyId,
         placeholderScope: scope.toString(),
-        queryKey: ["crypto", "backtests", "history", params.toString()],
+        queryKey: excludeIds.length
+          ? ["crypto", "backtests", "history", params.toString(), excludeIds]
+          : ["crypto", "backtests", "history", params.toString()],
         queryFn: ({ signal }) =>
-          api<{ runs: CryptoRunSummary[]; total: number }>(`/crypto/backtests?${params}`, {
-            signal,
-          }),
+          excludeIds.length
+            ? api<{ runs: CryptoRunSummary[]; total: number; deletableCount?: number; selectionCount?: number }>(
+                "/crypto/backtests/list",
+                {
+                  method: "POST",
+                  body: JSON.stringify({
+                    strategyId: group.strategyId,
+                    sort: controls.sort,
+                    dir: controls.dir,
+                    limit,
+                    offset,
+                    excludeIds,
+                  }),
+                  signal,
+                },
+              )
+            : api<{ runs: CryptoRunSummary[]; total: number; deletableCount?: number; selectionCount?: number }>(
+                `/crypto/backtests?${params}`,
+                { signal },
+              ),
         enabled: !controls.collapsed(group.strategyId),
         refetchInterval: 5_000,
       };
@@ -264,7 +287,8 @@ export function CryptoBacktestsPage() {
       ) : null}
       {deletion ? (
         <CryptoDeleteDialog
-          ids={deletion.ids}
+          selection={deletion.selection}
+          count={deletion.count}
           onClose={() => setDeletion(null)}
           onDeleted={() => {
             historyEditing.setEditing(deletion.strategyId, false);
@@ -275,7 +299,6 @@ export function CryptoBacktestsPage() {
       <HistoryLayout columns={columns} view={controls.view}>
         {(groups.data?.groups ?? []).map((group, index) => {
           const query = pages[index];
-          const { editing, selected } = historyEditing.state(group.strategyId);
           const runs =
             controls.collapsed(group.strategyId) || query?.isPlaceholderData
               ? []
@@ -283,7 +306,11 @@ export function CryptoBacktestsPage() {
           const deletableIds = runs
             .filter((run) => !isActiveRun(run.status))
             .map((run) => run.id);
-          const selectedIds = deletableIds.filter((id) => selected.has(id));
+          const excludeIds = historyEditing.excludeIds(group.strategyId);
+          const deletableTotal = query?.data?.deletableCount ?? deletableIds.length;
+          const selectionCount = query?.data?.selectionCount ?? Math.max(0, deletableTotal - excludeIds.length);
+          const groupSelection = historyEditing.forGroup(group.strategyId, deletableIds, deletableTotal, selectionCount);
+          const { editing } = groupSelection;
           const strategy = CRYPTO_STRATEGIES.find((item) => item.id === group.strategyId);
           const name = strategy?.name ?? group.strategyId;
 
@@ -303,13 +330,24 @@ export function CryptoBacktestsPage() {
                     }
                     historyEditing.setEditing(group.strategyId, value);
                   }}
-                  total={deletableIds.length}
-                  selected={selectedIds.length}
+                  total={deletableTotal}
+                  selected={groupSelection.count}
+                  checked={groupSelection.checked}
+                  canCompare={groupSelection.canCompare}
                   pending={deletion !== null}
                   selectionDisabled={query?.isPlaceholderData}
-                  onToggleAll={() => historyEditing.toggleAll(group.strategyId, deletableIds)}
+                  onToggleAll={(checked) => historyEditing.toggleAll(group.strategyId, checked)}
+                  onCompare={() => {
+                    if (groupSelection.compareIds) {
+                      void navigate(comparePath("crypto", groupSelection.compareIds));
+                    }
+                  }}
                   onRemoveSelected={() =>
-                    setDeletion({ strategyId: group.strategyId, ids: selectedIds })
+                    setDeletion({
+                      strategyId: group.strategyId,
+                      selection: groupSelection.request(),
+                      count: groupSelection.count,
+                    })
                   }
                 />
               }
@@ -330,6 +368,7 @@ export function CryptoBacktestsPage() {
                     const marketLabel = marketInfo
                       ? `${marketInfo.koreanName} (${run.request.market})`
                       : run.request.market;
+                    const runDeletable = !isActiveRun(run.status);
                     return (
                       <div key={run.id} className="min-w-0 max-w-[360px]">
                         <HistoryResultCard
@@ -346,8 +385,8 @@ export function CryptoBacktestsPage() {
                           }
                           summary={extrasById.get(run.id)}
                           editing={editing}
-                          selected={selected.has(run.id)}
-                          deletable={!isActiveRun(run.status)}
+                          selected={runDeletable && groupSelection.isSelected(run.id)}
+                          deletable={runDeletable}
                           selectionDisabled={deletion !== null || query?.isPlaceholderData}
                           onToggle={() => historyEditing.toggleOne(group.strategyId, run.id)}
                           error={run.error}
@@ -365,6 +404,7 @@ export function CryptoBacktestsPage() {
                     const marketInfo = byMarket.get(run.request.market);
                     const pctMetrics =
                       run.status === "COMPLETED" ? toMetricsPct(run.metrics) : undefined;
+                    const runDeletable = !isActiveRun(run.status);
                     return (
                       <TableRow key={run.id}>
                         <TableCell className="sticky left-0 z-10 bg-background py-3 align-top whitespace-normal">
@@ -372,14 +412,14 @@ export function CryptoBacktestsPage() {
                             {editing ? (
                               <>
                                 <Checkbox
-                                  checked={selected.has(run.id)}
+                                  checked={runDeletable && groupSelection.isSelected(run.id)}
                                   disabled={
-                                    isActiveRun(run.status) ||
+                                    !runDeletable ||
                                     deletion !== null ||
                                     query?.isPlaceholderData
                                   }
-                                  onCheckedChange={() =>
-                                    historyEditing.toggleOne(group.strategyId, run.id)
+                                  onCheckedChange={(checked) =>
+                                    historyEditing.toggleOne(group.strategyId, run.id, checked)
                                   }
                                   aria-label={`${formatKstTime(run.createdAtMs)} 백테스트 선택`}
                                 />
@@ -447,7 +487,7 @@ export function CryptoBacktestsPage() {
                   pending={query.isPlaceholderData}
                   onPage={(page) => {
                     controls.setPage(group.strategyId, page);
-                    historyEditing.clear(group.strategyId);
+                    historyEditing.changePage(group.strategyId);
                   }}
                 />
               ) : null}
@@ -864,35 +904,59 @@ function CryptoNewEditor({
 
       <Card>
         <CardContent className="space-y-3 py-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-semibold">실행 방식</h3>
-            <div className="flex gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant={evaluationMode === "single" ? "default" : "outline"}
-                onClick={() => {
-                  setEvaluationMode("single");
-                  setValidation("");
-                }}
-              >
-                단일 백테스트 (최대 {CRYPTO_MAX_BACKTEST_DAYS}일)
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={evaluationMode === "blocks" ? "default" : "outline"}
-                onClick={() => {
-                  setEvaluationMode("blocks");
-                  setValidation("");
-                }}
-              >
-                다중 블록 평가 (최대 {CRYPTO_MAX_BLOCK_EVALUATION_DAYS}일)
-              </Button>
-            </div>
+          <h3 className="font-semibold">실행 방식</h3>
+          <div
+            role="radiogroup"
+            aria-label="실행 방식"
+            className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+          >
+            {(
+              [
+                {
+                  mode: "single" as const,
+                  title: "단일 백테스트",
+                  meta: `최대 ${CRYPTO_MAX_BACKTEST_DAYS}일`,
+                  summary: "자산 곡선·체결 내역과 비용 민감도(Gross · Net · 슬리피지 2배)를 확인합니다.",
+                },
+                {
+                  mode: "blocks" as const,
+                  title: "다중 블록 평가",
+                  meta: `최대 ${CRYPTO_MAX_BLOCK_EVALUATION_DAYS.toLocaleString("ko-KR")}일`,
+                  summary: "장기간을 N일 블록으로 분할해 평균 수익률·기간 편차(SD)·플러스 블록 수를 집계합니다.",
+                },
+              ] as const
+            ).map((option) => {
+              const selected = evaluationMode === option.mode;
+              return (
+                <button
+                  key={option.mode}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => {
+                    setEvaluationMode(option.mode);
+                    setValidation("");
+                  }}
+                  className={cn(
+                    "flex flex-col items-start gap-1 rounded-md border p-3 text-left transition-colors",
+                    selected
+                      ? "border-primary bg-accent ring-1 ring-primary"
+                      : "border-border hover:bg-muted",
+                  )}
+                >
+                  <div className="flex w-full flex-wrap items-center justify-between gap-1">
+                    <span className="text-sm font-semibold">{option.title}</span>
+                    <Badge variant={selected ? "default" : "secondary"} className="text-[11px]">
+                      {option.meta}
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground">{option.summary}</p>
+                </button>
+              );
+            })}
           </div>
           {evaluationMode === "blocks" ? (
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid gap-3 pt-1 sm:grid-cols-3">
               {numberField(
                 "블록 길이 (일)",
                 blockDays,
@@ -900,17 +964,13 @@ function CryptoNewEditor({
                 "30",
                 { min: 30, max: CRYPTO_MAX_BACKTEST_DAYS },
               )}
-              <div className="sm:col-span-2 flex items-end text-sm text-muted-foreground">
+              <div className="flex items-end text-sm text-muted-foreground sm:col-span-2">
                 {plannedBlocks.length > 0
-                  ? `${request.startDate} ~ ${request.endDate} 구간을 ${plannedBlocks.length}개 블록으로 분할해 평균 수익률·기간 편차(SD)·플러스 블록 수·비용 스트레스를 집계합니다.`
+                  ? `${request.startDate} ~ ${request.endDate} 구간을 ${plannedBlocks.length}개 블록으로 분할 실행합니다.`
                   : "유효한 시작일과 종료일을 입력하세요."}
               </div>
             </div>
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              단일 백테스트 결과에도 비용 전(Gross) · 기본(Net) · 슬리피지 2배 비교가 함께 표시됩니다.
-            </p>
-          )}
+          ) : null}
         </CardContent>
       </Card>
 

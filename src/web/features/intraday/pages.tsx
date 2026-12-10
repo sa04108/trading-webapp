@@ -4,7 +4,8 @@ import { BacktestDeleteDialog } from "../backtests/backtest-delete-dialog";
 import { IntradayChartView } from "./intraday-chart";
 export { IntradayDataPage } from "./intraday-data-page";
 import { useHistoryQueries } from "../backtests/use-history-queries";
-import { useHistoryEditing } from "../backtests/history-editing";
+import { useHistoryEditing, type StrategySelectionRequest } from "../backtests/history-editing";
+import { comparePath } from "../backtests/backtest-compare-model";
 import { BacktestBreadcrumbs } from "../backtests/backtest-breadcrumbs";
 import { ResultActions } from "../backtests/result-actions";
 import { IntradayReproductionInfo } from "./intraday-reproduction-info";
@@ -256,11 +257,12 @@ function RangeFields({
   );
 }
 export function IntradayListPage() {
+  const navigate = useNavigate();
   const controls = useHistoryControls(true);
   const tablePreferences = useHistoryTablePreferences();
   const columns = tablePreferences.visibleColumns.map((column) => column.id);
   const historyEditing = useHistoryEditing();
-  const [deletion, setDeletion] = useState<{ strategyId: string; ids: string[] } | null>(null);
+  const [deletion, setDeletion] = useState<{ strategyId: string; selection: StrategySelectionRequest } | null>(null);
   const groups = useQuery({
     queryKey: ["intraday-runs", "groups"],
     queryFn: () => api<{ groups: HistoryGroup[] }>("/intraday/runs/groups"),
@@ -269,23 +271,39 @@ export function IntradayListPage() {
   const limit = controls.view === "cards" ? 6 : 10;
   const pages = useHistoryQueries({
     queries: (groups.data?.groups ?? []).map((group) => {
+      const offset = (controls.page(group.strategyId) - 1) * limit;
+      const excludeIds = historyEditing.excludeIds(group.strategyId);
       const params = new URLSearchParams({
         strategyId: group.strategyId,
         sort: controls.sort,
         dir: controls.dir,
         limit: String(limit),
-        offset: String((controls.page(group.strategyId) - 1) * limit),
+        offset: String(offset),
       });
       const scope = new URLSearchParams(params);
       scope.delete("offset");
       return {
         placeholderKey: group.strategyId,
         placeholderScope: scope.toString(),
-        queryKey: ["intraday-runs", "history", params.toString()],
+        queryKey: excludeIds.length
+          ? ["intraday-runs", "history", params.toString(), excludeIds]
+          : ["intraday-runs", "history", params.toString()],
         queryFn: () =>
-          api<{ runs: IntradayRunSummary[]; total: number }>(
-            `/intraday/runs?${params}`,
-          ),
+          excludeIds.length
+            ? postJson<{ runs: IntradayRunSummary[]; total: number; deletableCount?: number; selectionCount?: number }>(
+                "/intraday/runs/list",
+                {
+                  strategyId: group.strategyId,
+                  sort: controls.sort,
+                  dir: controls.dir,
+                  limit,
+                  offset,
+                  excludeIds,
+                },
+              )
+            : api<{ runs: IntradayRunSummary[]; total: number; deletableCount?: number; selectionCount?: number }>(
+                `/intraday/runs?${params}`,
+              ),
         enabled: !controls.collapsed(group.strategyId),
         refetchInterval: 5_000,
       };
@@ -337,14 +355,17 @@ export function IntradayListPage() {
         </p>
       ) : null}
       {groups.data?.groups.length === 0 ? <p>백테스트가 없습니다.</p> : null}
-      {deletion ? <BacktestDeleteDialog mode="intraday" ids={deletion.ids} onClose={() => setDeletion(null)} onDeleted={() => { historyEditing.setEditing(deletion.strategyId, false); setDeletion(null); }} /> : null}
+      {deletion ? <BacktestDeleteDialog mode="intraday" selection={deletion.selection} onClose={() => setDeletion(null)} onDeleted={() => { historyEditing.setEditing(deletion.strategyId, false); setDeletion(null); }} /> : null}
       <HistoryLayout columns={columns} view={controls.view}>
         {(groups.data?.groups ?? []).map((group, index) => {
           const query = pages[index];
-          const { editing, selected } = historyEditing.state(group.strategyId);
           const runs = controls.collapsed(group.strategyId) || query?.isPlaceholderData ? [] : (query?.data?.runs ?? []);
           const deletableIds = runs.filter((run) => !active(run.status)).map((run) => run.id);
-          const selectedIds = deletableIds.filter((id) => selected.has(id));
+          const excludeIds = historyEditing.excludeIds(group.strategyId);
+          const deletableTotal = query?.data?.deletableCount ?? deletableIds.length;
+          const selectionCount = query?.data?.selectionCount ?? Math.max(0, deletableTotal - excludeIds.length);
+          const groupSelection = historyEditing.forGroup(group.strategyId, deletableIds, deletableTotal, selectionCount);
+          const { editing } = groupSelection;
           const strategy = INTRADAY_STRATEGIES.find(
             (s) => s.id === group.strategyId,
           );
@@ -362,12 +383,17 @@ export function IntradayListPage() {
                   if (value && controls.collapsed(group.strategyId)) controls.toggle(group.strategyId);
                   historyEditing.setEditing(group.strategyId, value);
                 }}
-                total={deletableIds.length}
-                selected={selectedIds.length}
+                total={deletableTotal}
+                selected={groupSelection.count}
+                checked={groupSelection.checked}
+                canCompare={groupSelection.canCompare}
                 pending={deletion !== null}
                 selectionDisabled={query?.isPlaceholderData}
-                onToggleAll={() => historyEditing.toggleAll(group.strategyId, deletableIds)}
-                onRemoveSelected={() => setDeletion({ strategyId: group.strategyId, ids: selectedIds })}
+                onToggleAll={(checked) => historyEditing.toggleAll(group.strategyId, checked)}
+                onCompare={() => {
+                  if (groupSelection.compareIds) void navigate(comparePath("intraday", groupSelection.compareIds));
+                }}
+                onRemoveSelected={() => setDeletion({ strategyId: group.strategyId, selection: groupSelection.request() })}
               />}
               onToggle={() => {
                 controls.toggle(group.strategyId);
@@ -379,6 +405,7 @@ export function IntradayListPage() {
                 <div data-pagination-content aria-busy={query?.isPlaceholderData} className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr))]">
                   {query?.data?.runs.map((run) => {
                     const summary = extrasById.get(run.id);
+                    const runDeletable = !active(run.status);
                     return (
                       <div key={run.id} className="min-w-0 max-w-[360px]">
                         <HistoryResultCard
@@ -391,8 +418,8 @@ export function IntradayListPage() {
                           status={run.status === "COMPLETED" ? null : <IntradayStatusBadge status={run.status} />}
                           summary={summary}
                           editing={editing}
-                          selected={selected.has(run.id)}
-                          deletable={!active(run.status)}
+                          selected={runDeletable && groupSelection.isSelected(run.id)}
+                          deletable={runDeletable}
                           selectionDisabled={deletion !== null || query?.isPlaceholderData}
                           onToggle={() => historyEditing.toggleOne(group.strategyId, run.id)}
                           error={run.error}
@@ -406,16 +433,18 @@ export function IntradayListPage() {
                 </div>
               ) : (
                 <HistoryTable columns={columns} busy={query?.isPlaceholderData}>
-                    {query?.data?.runs.map((run) => (
+                    {query?.data?.runs.map((run) => {
+                      const runDeletable = !active(run.status);
+                      return (
                       <TableRow key={run.id}>
                         <TableCell className="sticky left-0 z-10 bg-background py-3 align-top whitespace-normal">
                           <div className="flex items-center gap-1 whitespace-nowrap">
                             {editing ? (
                               <>
                                 <Checkbox
-                                  checked={selected.has(run.id)}
-                                  disabled={active(run.status) || deletion !== null || query?.isPlaceholderData}
-                                  onCheckedChange={() => historyEditing.toggleOne(group.strategyId, run.id)}
+                                  checked={runDeletable && groupSelection.isSelected(run.id)}
+                                  disabled={!runDeletable || deletion !== null || query?.isPlaceholderData}
+                                  onCheckedChange={(checked) => historyEditing.toggleOne(group.strategyId, run.id, checked)}
                                   aria-label={`${time(run.createdAtMs)} 백테스트 선택`}
                                 />
                                 <span className="whitespace-nowrap">
@@ -455,7 +484,8 @@ export function IntradayListPage() {
                           validation: extrasById.has(run.id) ? { count: extrasById.get(run.id)!.validation.experimentCount, stddev: extrasById.get(run.id)!.validation.returns.sampleStdDev } : undefined,
                         }} />
                       </TableRow>
-                    ))}
+                      );
+                    })}
                 </HistoryTable>
               )}
               {query?.data ? (
@@ -467,7 +497,7 @@ export function IntradayListPage() {
                   pending={query.isPlaceholderData}
                   onPage={(page) => {
                     controls.setPage(group.strategyId, page);
-                    historyEditing.clear(group.strategyId);
+                    historyEditing.changePage(group.strategyId);
                   }}
                 />
               ) : null}

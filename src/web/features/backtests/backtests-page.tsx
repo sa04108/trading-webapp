@@ -1,19 +1,20 @@
 import { HistoryResultCard, HistoryResultDetails } from "./history-result-card";
 import { BacktestDeleteDialog } from "./backtest-delete-dialog";
 import { useHistoryQueries } from "./use-history-queries";
-import { useHistoryEditing } from "./history-editing";
+import { useHistoryEditing, type StrategySelectionRequest } from "./history-editing";
 import {
   useQuery,
 } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
+import { comparePath } from "./backtest-compare-model";
 import { Checkbox } from "@/components/ui/checkbox";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { HistoryLayout, HistoryMetricCells, HistoryTable } from "./history-table";
 import { useHistoryTablePreferences } from "./history-table-preferences";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api } from "@/lib/api-client";
+import { api, postJson } from "@/lib/api-client";
 import { useStrategies } from "./api";
 import { useBacktestHistoryExtras } from "./experiment-api";
 import {
@@ -104,12 +105,13 @@ export function BacktestJobCard({
 }
 
 export function BacktestsPage() {
+  const navigate = useNavigate();
   const controls = useHistoryControls();
   const tablePreferences = useHistoryTablePreferences();
   const columns = tablePreferences.visibleColumns.map((column) => column.id);
   const strategies = useStrategies();
   const edit = useHistoryEditing();
-  const [deletion, setDeletion] = useState<{ strategyId: string; ids: string[] } | null>(null);
+  const [deletion, setDeletion] = useState<{ strategyId: string; selection: StrategySelectionRequest } | null>(null);
   const groups = useQuery({
     queryKey: ["backtests", "groups"],
     queryFn: () => api<{ groups: HistoryGroup[] }>("/backtests/groups"),
@@ -118,21 +120,39 @@ export function BacktestsPage() {
   const limit = controls.view === "cards" ? 6 : 10;
   const pages = useHistoryQueries({
     queries: (groups.data?.groups ?? []).map((group) => {
+      const offset = (controls.page(group.strategyId) - 1) * limit;
+      const excludeIds = edit.excludeIds(group.strategyId);
       const params = new URLSearchParams({
         strategyId: group.strategyId,
         sort: controls.sort,
         dir: controls.dir,
         limit: String(limit),
-        offset: String((controls.page(group.strategyId) - 1) * limit),
+        offset: String(offset),
       });
       const scope = new URLSearchParams(params);
       scope.delete("offset");
       return {
         placeholderKey: group.strategyId,
         placeholderScope: scope.toString(),
-        queryKey: ["backtests", "history", params.toString()],
+        queryKey: excludeIds.length
+          ? ["backtests", "history", params.toString(), excludeIds]
+          : ["backtests", "history", params.toString()],
         queryFn: () =>
-          api<{ jobs: JobSummary[]; total: number }>(`/backtests?${params}`),
+          excludeIds.length
+            ? postJson<{ jobs: JobSummary[]; total: number; deletableCount?: number; selectionCount?: number }>(
+                "/backtests/list",
+                {
+                  strategyId: group.strategyId,
+                  sort: controls.sort,
+                  dir: controls.dir,
+                  limit,
+                  offset,
+                  excludeIds,
+                },
+              )
+            : api<{ jobs: JobSummary[]; total: number; deletableCount?: number; selectionCount?: number }>(
+                `/backtests?${params}`,
+              ),
         enabled: !controls.collapsed(group.strategyId),
         refetchInterval: 5_000,
       };
@@ -186,7 +206,7 @@ export function BacktestsPage() {
       {groups.data?.groups.length === 0 ? (
         <p>백테스트가 없습니다. 새 백테스트를 실행해 보세요.</p>
       ) : null}
-      {deletion ? <BacktestDeleteDialog mode="daily" ids={deletion.ids} onClose={() => setDeletion(null)} onDeleted={() => { edit.setEditing(deletion.strategyId, false); setDeletion(null); }} /> : null}
+      {deletion ? <BacktestDeleteDialog mode="daily" selection={deletion.selection} onClose={() => setDeletion(null)} onDeleted={() => { edit.setEditing(deletion.strategyId, false); setDeletion(null); }} /> : null}
       <HistoryLayout columns={columns} view={controls.view}>
         {(groups.data?.groups ?? []).map((group, index) => {
           const query = pages[index];
@@ -194,12 +214,14 @@ export function BacktestsPage() {
             (s) => s.id === group.strategyId,
           );
           const name = strategy?.name ?? group.strategyId;
-          const { editing, selected } = edit.state(group.strategyId);
-          const jobs = query?.data?.jobs ?? [];
+          const jobs = controls.collapsed(group.strategyId) || query?.isPlaceholderData ? [] : (query?.data?.jobs ?? []);
           const groupDeletableIds = jobs.filter((job) => deletableIds.includes(job.id)).map((job) => job.id);
-          const selectedIds = jobs.filter((job) => selected.has(job.id)).map((job) => job.id);
-          const selectionTotal = new Set([...groupDeletableIds, ...selectedIds]).size;
-          const selectionDisabled = query?.isPlaceholderData || selectedIds.some((id) => !groupDeletableIds.includes(id));
+          const excludeIds = edit.excludeIds(group.strategyId);
+          const deletableTotal = query?.data?.deletableCount ?? groupDeletableIds.length;
+          const selectionCount = query?.data?.selectionCount ?? Math.max(0, deletableTotal - excludeIds.length);
+          const groupSelection = edit.forGroup(group.strategyId, groupDeletableIds, deletableTotal, selectionCount);
+          const { editing } = groupSelection;
+          const selectionDisabled = Boolean(query?.isPlaceholderData);
           return (
             <HistoryStrategyGroup
               key={group.strategyId}
@@ -217,12 +239,17 @@ export function BacktestsPage() {
                   if (value && controls.collapsed(group.strategyId)) controls.toggle(group.strategyId);
                   edit.setEditing(group.strategyId, value);
                 }}
-                total={selectionTotal}
-                selected={selectedIds.length}
+                total={deletableTotal}
+                selected={groupSelection.count}
+                checked={groupSelection.checked}
+                canCompare={groupSelection.canCompare}
                 pending={deletion !== null}
                 selectionDisabled={selectionDisabled}
-                onToggleAll={() => edit.toggleAll(group.strategyId, groupDeletableIds)}
-                onRemoveSelected={() => setDeletion({ strategyId: group.strategyId, ids: selectedIds })}
+                onToggleAll={(checked) => edit.toggleAll(group.strategyId, checked)}
+                onCompare={() => {
+                  if (groupSelection.compareIds) void navigate(comparePath("daily", groupSelection.compareIds));
+                }}
+                onRemoveSelected={() => setDeletion({ strategyId: group.strategyId, selection: groupSelection.request() })}
               />}
             >
               {query?.isError ? (
@@ -233,32 +260,39 @@ export function BacktestsPage() {
               {query?.isLoading ? <Skeleton className="h-24 w-full" /> : null}
               {controls.view === "cards" ? (
                 <div data-pagination-content aria-busy={query?.isPlaceholderData} className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr))]">
-                  {query?.data?.jobs.map((job) => (
+                  {query?.data?.jobs.map((job) => {
+                    const jobDeletable = deletableIds.includes(job.id);
+                    const jobSelected = jobDeletable && groupSelection.isSelected(job.id);
+                    return (
                     <div key={job.id} className="min-w-0 max-w-[360px] space-y-2">
                       <BacktestJobCard
                         job={job}
                         summary={extrasBySource.get(job.id)}
                         timeframe={resolveJobTimeframe(job)}
                         editing={editing}
-                        selected={selected.has(job.id)}
-                        deletable={deletableIds.includes(job.id) || selected.has(job.id)}
-                        selectionDisabled={!selected.has(job.id) && selectionDisabled}
+                        selected={jobSelected}
+                        deletable={jobDeletable}
+                        selectionDisabled={selectionDisabled}
                         onToggle={() => edit.toggleOne(group.strategyId, job.id)}
                       />
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <HistoryTable columns={columns} busy={query?.isPlaceholderData}>
-                    {query?.data?.jobs.map((job) => (
+                    {query?.data?.jobs.map((job) => {
+                      const jobDeletable = deletableIds.includes(job.id);
+                      const jobSelected = jobDeletable && groupSelection.isSelected(job.id);
+                      return (
                       <TableRow key={job.id}>
                           <TableCell className="sticky left-0 z-10 bg-background py-3 align-top whitespace-normal">
                             <div className="flex items-center gap-1 whitespace-nowrap">
-                              {editing && (deletableIds.includes(job.id) || selected.has(job.id)) ? (
+                              {editing && jobDeletable ? (
                                 <Checkbox
-                                  checked={selected.has(job.id)}
-                                  disabled={!selected.has(job.id) && selectionDisabled}
-                                  onCheckedChange={() => edit.toggleOne(group.strategyId, job.id)}
+                                  checked={jobSelected}
+                                  disabled={selectionDisabled}
+                                  onCheckedChange={(checked) => edit.toggleOne(group.strategyId, job.id, checked)}
                                   aria-label={`${formatDateTime(job.createdAtMs)} 백테스트 선택`}
                                 />
                               ) : null}
@@ -324,7 +358,8 @@ export function BacktestsPage() {
                             } : undefined,
                           }} />
                         </TableRow>
-                    ))}
+                      );
+                    })}
                 </HistoryTable>
               )}
               {query?.data ? (
@@ -336,7 +371,7 @@ export function BacktestsPage() {
                   pending={query.isPlaceholderData}
                   onPage={(page) => {
                     controls.setPage(group.strategyId, page);
-                    edit.clear(group.strategyId);
+                    edit.changePage(group.strategyId);
                   }}
                 />
               ) : null}
