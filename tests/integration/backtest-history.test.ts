@@ -147,10 +147,14 @@ describe("백테스트 전체 이력 조회", () => {
     expect((await get(`${query}&offset=100`)).json()).toEqual({
       jobs: [],
       total: 52,
+      deletableCount: 52,
+      selectionCount: 52,
     });
     expect((await get("?strategyId=missing")).json()).toEqual({
       jobs: [],
       total: 0,
+      deletableCount: 0,
+      selectionCount: 0,
     });
     for (const invalid of [
       "sort=anything",

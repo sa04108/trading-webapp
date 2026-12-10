@@ -323,7 +323,12 @@ describe("분봉 준비부터 격리 계산과 저장까지", () => {
       const tail = (await get(`?strategyId=intraday-ema&sort=returnPct&dir=${dir}&limit=2&offset=100`)).json();
       expect(tail.runs).toEqual([expect.objectContaining({ id: "history-100", metrics: null })]);
     }
-    expect((await get("?offset=200")).json()).toEqual({ runs: [], total: 102 });
+    expect((await get("?offset=200")).json()).toEqual({
+      runs: [],
+      total: 102,
+      deletableCount: 102,
+      selectionCount: 102,
+    });
     expect((await get("?sort=cagrPct")).statusCode).toBe(400);
     expect((await get("?limit=201")).statusCode).toBe(400);
     expect((await app.inject({ method: "GET", url: "/intraday/runs/groups" })).statusCode).toBe(401);
