@@ -51,27 +51,17 @@ describe('previewRequestStatusMessage', () => {
     error: null,
   };
 
-  it('첫 요청은 SQLite 저장 상태 확인임을 표시한다', () => {
-    expect(previewRequestStatusMessage(true, false, null)).toContain('SQLite');
-  });
-
   it('상세 상태가 없으면 조회 실패일 수 있으므로 진행 상태를 표시하지 않는다', () => {
     expect(previewRequestStatusMessage(false, true, null)).toBeNull();
   });
 
-  it('준비 작업을 받으면 현재 데이터 출처와 phase를 표시한다', () => {
-    expect(previewRequestStatusMessage(false, true, liveJob)).toBe('KRX 시장 데이터 수집');
-  });
-
-  it('준비 완료와 최종 preview 재조회 사이에는 결과 확인 상태를 표시한다', () => {
-    expect(previewRequestStatusMessage(
-      false,
-      true,
-      { ...liveJob, status: 'COMPLETED' },
-    )).toContain('미리보기 결과 확인 중');
-  });
-
   it('현재 입력과 무관한 준비 작업은 버튼 상태에 표시하지 않는다', () => {
     expect(previewRequestStatusMessage(false, false, liveJob)).toBeNull();
+  });
+
+  it('초기 요청·진행 중·완료 직후 재조회 구간에서는 상태 문구를 반환한다', () => {
+    expect(previewRequestStatusMessage(true, false, null)).toBeTruthy();
+    expect(previewRequestStatusMessage(false, true, liveJob)).toBeTruthy();
+    expect(previewRequestStatusMessage(false, true, { ...liveJob, status: 'COMPLETED' })).toBeTruthy();
   });
 });

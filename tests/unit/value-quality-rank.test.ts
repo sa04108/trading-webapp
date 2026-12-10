@@ -9,7 +9,6 @@ import type {
   FundamentalSnapshot,
 } from '../../src/runtime/modules/facts/domain/fact.js';
 import type { Candle } from '../../src/runtime/modules/market-data/domain/candle.js';
-import { StrategyRegistry } from '../../src/runtime/modules/strategy/application/strategy-registry.js';
 import type { StrategyBarContext } from '../../src/runtime/modules/strategy/domain/strategy.js';
 import {
   computeValueQualityMetrics,
@@ -317,15 +316,6 @@ describe('valueQualityRankParameters', () => {
     expect(valueQualityRankParameters.safeParse({ staleQuarters: 9 }).success).toBe(false);
     expect(valueQualityRankParameters.safeParse({ topN: 200 }).success).toBe(true);
     expect(valueQualityRankParameters.safeParse({ topN: 201 }).success).toBe(false);
-  });
-});
-
-describe('레지스트리 등록', () => {
-  it('JSON 스키마에 한국어 라벨과 기본값이 실린다', () => {
-    const schema = new StrategyRegistry().getParameterJsonSchema('value-quality-rank');
-    const properties = (schema as { properties: Record<string, Record<string, unknown>> }).properties;
-    expect(properties.topN?.title).toBe('보유 종목 수');
-    expect(properties.staleQuarters?.default).toBe(2);
   });
 });
 

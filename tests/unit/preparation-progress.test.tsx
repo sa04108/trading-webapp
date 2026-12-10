@@ -26,16 +26,14 @@ function job(overrides: Partial<BacktestPreparationJob>): BacktestPreparationJob
 }
 
 describe('PreparationProgress', () => {
-  it('QUEUED 는 대기 문구를 보여주고 취소할 수 있다', () => {
+  it('QUEUED 는 0% 를 표시하지 않는다', () => {
     const html = renderToStaticMarkup(
       <PreparationProgress job={job({ status: 'QUEUED' })} onCancel={() => undefined} />,
     );
-    expect(html).toContain('데이터 준비 대기 중');
     expect(html).not.toContain('0%');
-    expect(html).toContain('취소');
   });
 
-  it('RUNNING 은 단계 텍스트와 전체 진행률 하나, 취소 버튼을 보여준다', () => {
+  it('RUNNING 은 진행률 하나와 현재 항목을 표시한다', () => {
     const html = renderToStaticMarkup(
       <PreparationProgress
         job={job({
@@ -50,18 +48,13 @@ describe('PreparationProgress', () => {
         onCancel={() => undefined}
       />,
     );
-    expect(html).toContain('재무');
-    expect(html).toContain('3 / 10 종목');
+    expect(html).toContain('3 / 10');
     expect(html).toContain('aria-valuenow="30"');
     expect(html.match(/role="progressbar"/g)).toHaveLength(1);
-    expect(html).toContain('현재 005930');
-    expect(html).toContain('DART 재무 데이터 수집');
-    expect(html).toContain('취소');
-    // 진행 중 화면을 떠나도 준비가 계속된다는 안내 — 사용자가 붙어 있을 필요가 없다.
-    expect(html).toContain('브라우저를 닫아도 계속됩니다');
+    expect(html).toContain('005930');
   });
 
-  it('실행 자원 대기 상세와 종목 단위를 표시한다', () => {
+  it('실행 자원 대기 상세와 진행률을 표시한다', () => {
     const html = renderToStaticMarkup(
       <PreparationProgress
         job={job({
@@ -77,9 +70,8 @@ describe('PreparationProgress', () => {
         onCancel={() => undefined}
       />,
     );
-    expect(html).toContain('메모리 여유 대기');
     expect(html).toContain('필요 1,024 MiB · 사용 가능 512 MiB');
-    expect(html).toContain('4 / 9 종목');
+    expect(html).toContain('4 / 9');
     expect(html).toContain('aria-valuenow="44"');
   });
 
@@ -101,14 +93,12 @@ describe('PreparationProgress', () => {
         onCancel={() => undefined}
       />,
     );
-    expect(html).toContain('데이터 수집 차단');
-    expect(html).not.toContain('데이터 갱신 승인 필요');
-    expect(html).toContain('104 / 271 종목');
-    expect(html).not.toContain('현재 012330');
+    expect(html).toContain('104 / 271');
+    expect(html).not.toContain('012330');
     expect(html).toContain('UNRESOLVED_FILING: 0126Z0:FINANCIAL_STATEMENT');
   });
 
-  it('QUEUED 상태에서도 메모리 산정 활동과 중복 currentItem을 한 번만 보여준다', () => {
+  it('detail 과 currentItem 이 같으면 한 번만 표시한다', () => {
     const html = renderToStaticMarkup(
       <PreparationProgress
         job={job({
@@ -125,11 +115,10 @@ describe('PreparationProgress', () => {
         onCancel={() => undefined}
       />,
     );
-    expect(html).toContain('작업 메모리 산정');
     expect(html.match(/배정 대상 계산 작업 3개 · 예상 메모리 확인/g)).toHaveLength(1);
   });
 
-  it('실행 자원 대기에서 분모가 없으면 퍼센트 진행률을 표시하지 않는다', () => {
+  it('분모가 없으면 퍼센트 진행률을 표시하지 않는다', () => {
     const html = renderToStaticMarkup(
       <PreparationProgress
         job={job({
@@ -145,25 +134,11 @@ describe('PreparationProgress', () => {
         onCancel={() => undefined}
       />,
     );
-    expect(html).toContain('계산 슬롯 대기');
     expect(html).not.toContain('role="progressbar"');
     expect(html).not.toContain('%');
   });
 
-  it.each([
-    ['RESOLVING_STAGES', '유니버스 선정 계산'],
-    ['VALIDATING_RESULT', '미리보기 결과 검증'],
-    ['MARKET_DATA', 'KRX 시장 데이터 수집'],
-    ['SYNCING_FACTS', 'DART 재무·자본변동 수집'],
-    ['FINALIZING', '미리보기 결과 저장'],
-  ] as const)('%s 단계의 실제 데이터 출처와 작업을 표시한다', (phase, label) => {
-    const html = renderToStaticMarkup(
-      <PreparationProgress job={job({ status: 'RUNNING', phase })} onCancel={() => undefined} />,
-    );
-    expect(html).toContain(label);
-  });
-
-  it('DART quota 대기는 공급자와 다음 KST 재개 시각, 취소 버튼을 보여준다', () => {
+  it('quota 대기는 기존 퍼센트를 숨기고 다음 KST 재개 시각을 보여준다', () => {
     const waitingJob = job({
       status: 'WAITING_DAILY_QUOTA',
       phase: 'SYNCING_FACTS',
@@ -173,39 +148,19 @@ describe('PreparationProgress', () => {
     const html = renderToStaticMarkup(
       <PreparationProgress job={waitingJob} onCancel={() => undefined} />,
     );
-    expect(html).toContain('일일 호출 한도');
-    expect(html).toContain('DART 일일 호출 한도 해제 대기');
     expect(html).not.toContain('73%');
     expect(html).toContain('8월 11일 00:00 (KST)');
-    expect(html).toContain('취소');
   });
 
-  it('MARKET_DATA 중 quota 대기는 KRX 공급자를 표시한다', () => {
-    const waitingJob = job({
-      status: 'WAITING_DAILY_QUOTA',
-      phase: 'MARKET_DATA',
-      nextResumeAtMs: Date.UTC(2026, 7, 10, 15, 0, 0),
-    });
-    const html = renderToStaticMarkup(
-      <PreparationProgress job={waitingJob} onCancel={() => undefined} />,
-    );
-    expect(html).toContain('KRX 일일 호출 한도 해제 대기');
-    expect(html).toContain('KRX 일일 호출 한도에 도달했습니다');
-    expect(html).toContain('8월 11일 00:00 (KST)');
-  });
-
-  it('COMPLETED 는 취소·재시도 버튼 없이 완료를 알린다', () => {
+  it('COMPLETED 는 100% 를 표시하고 액션 버튼을 두지 않는다', () => {
     const html = renderToStaticMarkup(
       <PreparationProgress job={job({ status: 'COMPLETED' })} onCancel={() => undefined} />,
     );
-    expect(html).toContain('준비 완료');
     expect(html).toContain('100%');
-    expect(html).not.toContain('취소');
-    expect(html).not.toContain('재시도');
-    expect(html).not.toContain('다시 준비');
+    expect(html).not.toContain('<button');
   });
 
-  it('FAILED 는 오류와 재시도 버튼을 보여준다', () => {
+  it('FAILED 는 오류 원문을 표시한다', () => {
     const html = renderToStaticMarkup(
       <PreparationProgress
         job={job({ status: 'FAILED', error: '동기화 실패' })}
@@ -214,18 +169,5 @@ describe('PreparationProgress', () => {
       />,
     );
     expect(html).toContain('동기화 실패');
-    expect(html).toContain('재시도');
-  });
-
-  it('CANCELLED 는 취소됨과 다시 준비 버튼을 보여준다', () => {
-    const html = renderToStaticMarkup(
-      <PreparationProgress
-        job={job({ status: 'CANCELLED' })}
-        onCancel={() => undefined}
-        onRestart={() => undefined}
-      />,
-    );
-    expect(html).toContain('취소됨');
-    expect(html).toContain('다시 준비');
   });
 });

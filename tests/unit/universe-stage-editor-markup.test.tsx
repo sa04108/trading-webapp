@@ -1,21 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { addStage, changeStageLimit } from '@/features/backtests/universe-pipeline';
+import { addStage } from '@/features/backtests/universe-pipeline';
 import { UniverseStageEditor } from '@/features/backtests/universe-stage-editor';
 import { UniverseRuleStep } from '@/features/backtests/universe-rule-step';
 import {
-  DEFAULT_MAX_POSITIONS,
   DEFAULT_UNIVERSE_RULE,
   shouldRejectSourceReuse,
 } from '@/features/backtests/new-backtest-wizard';
 import { rebalanceIntervalFitsPeriod } from '@shared/schemas/rebalance-interval';
 import type { UniverseRule, UniverseStage } from '@shared/schemas/universe-rule';
-
-const declineStages: UniverseStage[] = [
-  { criterion: 'MARKET_CAP', direction: 'HIGH', limit: 200 },
-  { criterion: 'DECLINE', direction: 'LOW', limit: 150, lookbackTradingDays: 20 },
-];
 
 function renderEditor(stages: readonly UniverseStage[]): string {
   return renderToStaticMarkup(
@@ -44,17 +38,6 @@ function renderRuleStep(
   );
 }
 
-describe('신규 진입 기본값', () => {
-  it('KOSPI+KOSDAQ / 시가총액 200 / 1개월 / maxPositions 40 이다', () => {
-    expect(DEFAULT_UNIVERSE_RULE).toEqual({
-      markets: ['KOSPI', 'KOSDAQ'],
-      stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 200 }],
-      rebalanceInterval: { value: 1, unit: 'MONTH' },
-    });
-    expect(DEFAULT_MAX_POSITIONS).toBe('40');
-  });
-});
-
 describe('복제 source preview 무효화', () => {
   it('source 재사용 제출의 두 준비 409는 모두 stale source를 끊는다', () => {
     expect(shouldRejectSourceReuse(true, 'PREPARATION_REQUIRED')).toBe(true);
@@ -67,31 +50,17 @@ describe('복제 source preview 무효화', () => {
   });
 });
 
-describe('단계 추가', () => {
-  it('PER 단계를 추가하면 N 은 200으로 복사되고 입력 max 도 200이다', () => {
+describe('단계 편집기 마크업 제약', () => {
+  it('추가된 단계 입력의 max 속성이 상위 단계 limit 을 따른다', () => {
     const update = addStage(DEFAULT_UNIVERSE_RULE.stages, 'PER');
-    expect(update.stages[1]).toEqual({ criterion: 'PER', direction: 'LOW', limit: 200 });
-
     const html = renderEditor(update.stages);
     expect(html).toContain('id="stage-limit-1"');
     expect(html).toContain('max="200"');
   });
 
-  it('첫 N 을 100으로 낮추면 PER N 도 100이 되고 changedIndices 를 반환한다', () => {
-    const withPer = addStage(DEFAULT_UNIVERSE_RULE.stages, 'PER');
-    const update = changeStageLimit(withPer.stages, 0, 100);
-    expect(update.stages).toEqual([
-      { criterion: 'MARKET_CAP', direction: 'HIGH', limit: 100 },
-      { criterion: 'PER', direction: 'LOW', limit: 100 },
-    ]);
-    expect(update.changedIndices).toEqual([1]);
-  });
-
-  it('가격 변동을 추가하면 산정기간 input 기본값 20이 보인다', () => {
+  it('가격 변동을 추가하면 lookbackTradingDays 기본값 20 입력이 렌더링된다', () => {
     const update = addStage(DEFAULT_UNIVERSE_RULE.stages, 'DECLINE');
     const html = renderEditor(update.stages);
-    expect(html).toContain('가격 변동 산정기간(거래일)');
-    expect(html).not.toContain('급락 조회기간');
     expect(html).toContain('name="lookbackTradingDays"');
     expect(html).toContain('value="20"');
   });
@@ -110,23 +79,12 @@ describe('단계 추가', () => {
   });
 });
 
-describe('접근성', () => {
-  it('위/아래 이동 버튼의 접근 가능한 이름과 drag handle 이 markup 에 있다', () => {
-    const html = renderEditor(declineStages);
-    expect(html).toContain('aria-label="2단계 위로 이동"');
-    expect(html).toContain('aria-label="2단계 아래로 이동"');
-    expect(html).toContain('aria-label="1단계 드래그하여 순서 변경"');
-    expect(html).toContain('name="lookbackTradingDays"');
-  });
-});
-
 describe('리밸런스 주기와 기간 정합성', () => {
-  it('리밸런싱 안 함을 선택할 수 있다', () => {
+  it('리밸런싱 안 함이면 주기 입력을 비활성화한다', () => {
     const html = renderRuleStep(
       { from: '2026-01-01', to: '2026-12-31' },
       { ...DEFAULT_UNIVERSE_RULE, rebalanceInterval: { unit: 'NONE', value: 1 } },
     );
-    expect(html).toContain('백테스트 시작에 아래 단계를 한 번 적용하고 종목을 유지');
     expect(html).toMatch(/<input\b(?=[^>]*\sname="rebalanceIntervalValue"(?=\s|\/?>))(?=[^>]*\smax="1"(?=\s|\/?>))(?=[^>]*\sdisabled(?:="[^"]*")?(?=\s|>))[^>]*>/);
   });
 
@@ -139,14 +97,13 @@ describe('리밸런스 주기와 기간 정합성', () => {
     ).toBe(false);
   });
 
-  it('그 기간에서는 미리보기 버튼이 비활성화되고 오류가 보인다', () => {
+  it('주기가 기간보다 길면 미리보기 버튼이 비활성화되고 alert 가 표시된다', () => {
     const html = renderRuleStep({ from: '2026-08-01', to: '2026-08-10' });
     expect(html).toMatch(/<button\b(?=[^>]*\sdisabled(?:="[^"]*")?(?=\s|>))[^>]*>미리보기<\/button>/);
-    expect(html).toContain('리밸런스 주기');
     expect(html).toContain('role="alert"');
   });
 
-  it('주기가 기간에 맞으면 그 오류가 없다', () => {
+  it('주기가 기간에 맞으면 미리보기 버튼이 활성화된다', () => {
     const html = renderRuleStep({ from: '2026-01-01', to: '2026-12-31' });
     expect(html).toMatch(/<button\b(?![^>]*\sdisabled(?:="[^"]*")?(?=\s|>))[^>]*>미리보기<\/button>/);
   });

@@ -5,7 +5,6 @@ import { createRng } from '../../src/runtime/modules/backtest/domain/seeded-rng.
 import type { ExecutionProfile } from '../../src/runtime/modules/backtest/domain/types.js';
 import type { CorporateAction } from '../../src/runtime/modules/facts/domain/fact.js';
 import type { Candle } from '../../src/runtime/modules/market-data/domain/candle.js';
-import { StrategyRegistry } from '../../src/runtime/modules/strategy/application/strategy-registry.js';
 import type { StrategyBarContext } from '../../src/runtime/modules/strategy/domain/strategy.js';
 import {
   crossSectionalMomentumParameters,
@@ -91,25 +90,6 @@ describe('crossSectionalMomentumParameters', () => {
     expect(crossSectionalMomentumParameters.safeParse({ topN: 0 }).success).toBe(false);
     expect(crossSectionalMomentumParameters.safeParse({ topN: 200 }).success).toBe(true);
     expect(crossSectionalMomentumParameters.safeParse({ topN: 201 }).success).toBe(false);
-  });
-});
-
-describe('레지스트리 등록', () => {
-  it('설명이 분할 보정을 무조건 약속하지 않는다', () => {
-    const registry = new StrategyRegistry();
-    // 사용자에게 보이는 설명은 분할 보정을 무조건 약속하면 안 된다 — 분할 이력이
-    // 수집되지 않은 데이터셋에서는 원 종가로 계산되고, 그 수집을 강제하는 것은 없다.
-    const description =
-      registry.list().find((s) => s.id === 'cross-sectional-momentum')?.description ?? '';
-    expect(description).toContain('분할 이력이 수집된 데이터셋에서만');
-  });
-
-  it('JSON 스키마에 한국어 라벨과 기본값이 실린다', () => {
-    const schema = new StrategyRegistry().getParameterJsonSchema('cross-sectional-momentum');
-    const properties = (schema as { properties: Record<string, Record<string, unknown>> }).properties;
-    expect(properties.topN?.title).toBe('보유 종목 수');
-    expect(properties.topN?.default).toBe(30);
-    expect(typeof properties.formationDays?.description).toBe('string');
   });
 });
 

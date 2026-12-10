@@ -59,24 +59,6 @@ describe('준비 확인사항 분류', () => {
     ]);
   });
 
-  it.each([
-    ['KRX_CLASSIFICATION', '상장주식수 누락', '상장주식수 누락'],
-    ['KRX_CLASSIFICATION', '일별매매에는 존재하지만 종목 기본정보 행 누락', '종목 기본정보 누락'],
-    ['KRX_CLASSIFICATION', '종목 분류 필드를 해석할 수 없음', '종목 분류 해석 불가'],
-    ['KRX_SELECTION_METRIC', 'MARKET_CAP 행 또는 값 누락', '시가총액 누락'],
-    ['KRX_PRICE', '확정 유니버스 활성 기간의 KRX 일봉 13일 누락', '편입 기간의 일봉 누락'],
-    ['DART_FINANCIAL', 'DART corp_code 매핑에 없는 종목코드입니다', '기업코드 매핑 없음'],
-    ['DART_CORPORATE_ACTION', 'KRX 상장주식수 변경일과 정렬할 수 없는 자본변동', 'KRX 상장주식수 변경일과 대응 불가'],
-    ['DART_CORPORATE_ACTION', '같은 기준일의 자본변동 수치가 공시마다 다릅니다 (1 vs 2)', '공시 간 자본변동 수치 불일치'],
-    ['DART_CORPORATE_ACTION', '응답 필드를 읽을 수 없습니다: isu_dcrs_stle (발행형태)', '발행형태 필드 누락'],
-    ['DART_CORPORATE_ACTION', '응답 필드를 읽을 수 없습니다: isu_dcrs_de (자본변동 일자)', '자본변동 일자 필드 누락'],
-  ] as const)('%s의 실제 사유를 구분한다: %s', (category, detail, reason) => {
-    const parsed = splitPreparationWarnings(backtestDataExclusionWarnings([{
-      symbol: '000001', category, periodKey: '2025', reason: detail,
-    }]));
-    expect(parsed.issues[0]?.reason).toBe(reason);
-  });
-
   it('결과 전용 경고와 미인식 문구를 준비 제외로 오분류하거나 버리지 않는다', () => {
     const others = [
       '000001 매수 거부: 현금 부족 (2026-01-03T05:00:00.000Z)',

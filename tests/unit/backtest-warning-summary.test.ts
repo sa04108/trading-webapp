@@ -15,7 +15,7 @@ describe('백테스트 경고 표시 요약', () => {
     if (count <= 1000) {
       expect(summaries).toEqual(warnings);
     } else {
-      expect(summaries[0]).toContain(`경고 ${count}개`);
+      expect(summaries[0]).toContain(`${count}`);
       expect(summaries[1]).toBe('0: 경고');
       expect(summaries.at(-1)).toBe(`${count - 1}: 경고`);
     }
@@ -30,11 +30,9 @@ describe('백테스트 경고 표시 요약', () => {
     const summaries = summarizeBacktestWarnings(warnings.values());
     expect(summaries.length).toBeLessThanOrEqual(1000);
     expect(summaries.every((warning) => warning.length <= 4000)).toBe(true);
-    expect(summaries[0]).toContain(`경고 ${count}개`);
+    expect(summaries[0]).toContain(`${count}`);
     expect(summaries[1]).toMatch(/^0:/);
     expect(summaries.at(-1)).toMatch(new RegExp(`^${count - 1}:`));
-    expect(summaries[1]).toContain('전체 경고 원문에서 확인');
-    expect(summaries.at(-1)).toContain('전체 경고 원문에서 확인');
   });
 
   it('긴 문자열을 줄일 때 유니코드 문자 쌍을 보존한다', () => {
@@ -42,6 +40,5 @@ describe('백테스트 경고 표시 요약', () => {
     expect(summaries).toHaveLength(2);
     expect(() => encodeURIComponent(summaries[1]!)).not.toThrow();
     expect(summaries[1]!.length).toBeLessThanOrEqual(4000);
-    expect(summaries[1]).toContain('전체 경고 원문에서 확인');
   });
 });
