@@ -6,7 +6,8 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
+import { comparePath } from "./backtest-compare-model";
 import { Checkbox } from "@/components/ui/checkbox";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { HistoryLayout, HistoryMetricCells, HistoryTable } from "./history-table";
@@ -104,6 +105,7 @@ export function BacktestJobCard({
 }
 
 export function BacktestsPage() {
+  const navigate = useNavigate();
   const controls = useHistoryControls();
   const tablePreferences = useHistoryTablePreferences();
   const columns = tablePreferences.visibleColumns.map((column) => column.id);
@@ -240,9 +242,13 @@ export function BacktestsPage() {
                 total={deletableTotal}
                 selected={groupSelection.count}
                 checked={groupSelection.checked}
+                canCompare={groupSelection.canCompare}
                 pending={deletion !== null}
                 selectionDisabled={selectionDisabled}
                 onToggleAll={(checked) => edit.toggleAll(group.strategyId, checked)}
+                onCompare={() => {
+                  if (groupSelection.compareIds) void navigate(comparePath("daily", groupSelection.compareIds));
+                }}
                 onRemoveSelected={() => setDeletion({ strategyId: group.strategyId, selection: groupSelection.request() })}
               />}
             >

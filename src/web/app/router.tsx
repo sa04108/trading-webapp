@@ -15,6 +15,7 @@ import {
   IntradayNewPage,
 } from "../features/intraday/pages";
 import { LoginPage } from "../features/auth/login-page";
+import { BacktestComparePage } from "../features/backtests/backtest-compare-page";
 import { BacktestDetailPage } from "../features/backtests/backtest-detail-page";
 import { BacktestsPage } from "../features/backtests/backtests-page";
 import { NewBacktestEntry } from "../features/backtests/new-backtest-entry";
@@ -48,13 +49,16 @@ export const router = createBrowserRouter([
           { path: "trading", element: <TradingPage /> },
           { path: "trading/crypto", element: <CryptoPaperPage /> },
           { path: "backtests", element: <BacktestsPage /> },
+          { path: "backtests/compare", element: <BacktestComparePage mode="daily" /> },
           { path: "backtests/crypto", element: <CryptoBacktestsPage /> },
+          { path: "backtests/crypto/compare", element: <BacktestComparePage mode="crypto" /> },
           { path: "backtests/crypto/new", element: <CryptoNewPage /> },
           { path: "backtests/crypto/blocks/:id", element: <CryptoBlockEvaluationPage /> },
           { path: "backtests/crypto/:id/validations", element: <PeriodValidationPage mode="crypto" /> },
           { path: "backtests/crypto/validations/:validationId", element: <PeriodValidationDetailPage mode="crypto" /> },
           { path: "backtests/crypto/:id", element: <CryptoBacktestDetailPage /> },
           { path: "backtests/intraday", element: <IntradayListPage /> },
+          { path: "backtests/intraday/compare", element: <BacktestComparePage mode="intraday" /> },
           { path: "backtests/intraday/new", element: <IntradayNewPage /> },
           { path: "backtests/intraday/:id", element: <IntradayDetailPage /> },
           { path: "backtests/intraday/:id/search", element: <ConfigurationSearchPage mode="intraday" /> },

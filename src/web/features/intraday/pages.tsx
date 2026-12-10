@@ -5,6 +5,7 @@ import { IntradayChartView } from "./intraday-chart";
 export { IntradayDataPage } from "./intraday-data-page";
 import { useHistoryQueries } from "../backtests/use-history-queries";
 import { useHistoryEditing, type StrategySelectionRequest } from "../backtests/history-editing";
+import { comparePath } from "../backtests/backtest-compare-model";
 import { BacktestBreadcrumbs } from "../backtests/backtest-breadcrumbs";
 import { ResultActions } from "../backtests/result-actions";
 import { IntradayReproductionInfo } from "./intraday-reproduction-info";
@@ -256,6 +257,7 @@ function RangeFields({
   );
 }
 export function IntradayListPage() {
+  const navigate = useNavigate();
   const controls = useHistoryControls(true);
   const tablePreferences = useHistoryTablePreferences();
   const columns = tablePreferences.visibleColumns.map((column) => column.id);
@@ -384,9 +386,13 @@ export function IntradayListPage() {
                 total={deletableTotal}
                 selected={groupSelection.count}
                 checked={groupSelection.checked}
+                canCompare={groupSelection.canCompare}
                 pending={deletion !== null}
                 selectionDisabled={query?.isPlaceholderData}
                 onToggleAll={(checked) => historyEditing.toggleAll(group.strategyId, checked)}
+                onCompare={() => {
+                  if (groupSelection.compareIds) void navigate(comparePath("intraday", groupSelection.compareIds));
+                }}
                 onRemoveSelected={() => setDeletion({ strategyId: group.strategyId, selection: groupSelection.request() })}
               />}
               onToggle={() => {

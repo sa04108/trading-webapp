@@ -11,6 +11,7 @@ import {
   BacktestJobCard,
   deletableBacktestIds,
 } from '../../src/web/features/backtests/backtests-page.js';
+import { HistoryEditActions } from '../../src/web/features/backtests/history-controls.js';
 import { resolveHistoryGroupSelection } from '../../src/web/features/backtests/history-editing.js';
 import type {
   BacktestMetrics,
@@ -200,7 +201,63 @@ describe('백테스트 목록', () => {
     );
     expect(partial.count).toBe(1);
     expect(partial.checked).toBe('indeterminate');
+    expect(partial.canCompare).toBe(false);
     expect(partial.request()).toEqual({ ids: ['completed'] });
+
+    // 다른 페이지에서 체크한 항목도 유지되며 2~5개일 때만 비교가 가능하다.
+    const crossPage = resolveHistoryGroupSelection(
+      'range-breakout',
+      { editing: true, all: false, ids: new Set(['completed', 'page-2-job']) },
+      ids,
+      12,
+      12,
+    );
+    expect(crossPage.count).toBe(2);
+    expect(crossPage.canCompare).toBe(true);
+    expect(crossPage.compareIds).toEqual(['completed', 'page-2-job']);
+    expect(crossPage.request()).toEqual({ ids: ['completed', 'page-2-job'] });
+
+    const overLimit = resolveHistoryGroupSelection(
+      'range-breakout',
+      { editing: true, all: false, ids: new Set(['a', 'b', 'c', 'd', 'e', 'f']) },
+      ids,
+      12,
+      12,
+    );
+    expect(overLimit.count).toBe(6);
+    expect(overLimit.canCompare).toBe(false);
+    expect(overLimit.compareIds).toBeNull();
+
+    const idleHtml = renderToStaticMarkup(
+      <HistoryEditActions
+        editing={false}
+        onEditingChange={() => {}}
+        total={3}
+        selected={0}
+        canCompare={false}
+        pending={false}
+        onToggleAll={() => {}}
+        onCompare={() => {}}
+        onRemoveSelected={() => {}}
+      />,
+    );
+    expect(idleHtml).not.toContain('>비교<');
+
+    const editingHtml = renderToStaticMarkup(
+      <HistoryEditActions
+        editing
+        onEditingChange={() => {}}
+        total={3}
+        selected={2}
+        canCompare
+        pending={false}
+        onToggleAll={() => {}}
+        onCompare={() => {}}
+        onRemoveSelected={() => {}}
+      />,
+    );
+    expect(editingHtml).toContain('>비교<');
+    expect(editingHtml).not.toContain('비교 (');
   });
 
   it('목록에서 원본과 기록된 실험 화면으로 이동한다', () => {

@@ -372,9 +372,11 @@ export function HistoryEditActions({
   total,
   selected,
   checked,
+  canCompare = false,
   pending,
   selectionDisabled = false,
   onToggleAll,
+  onCompare,
   onRemoveSelected,
 }: {
   editing: boolean;
@@ -382,9 +384,11 @@ export function HistoryEditActions({
   total: number;
   selected: number;
   checked?: boolean | "indeterminate";
+  canCompare?: boolean;
   pending: boolean;
   selectionDisabled?: boolean;
   onToggleAll: (checked: boolean | "indeterminate") => void;
+  onCompare?: () => void;
   onRemoveSelected: () => void;
 }) {
   return (
@@ -400,6 +404,11 @@ export function HistoryEditActions({
             />
             전체 선택
           </label>
+          {onCompare ? (
+            <Button variant="default" size="sm" disabled={!canCompare || pending || selectionDisabled} onClick={onCompare}>
+              비교
+            </Button>
+          ) : null}
           <Button variant="destructive" size="sm" disabled={!selected || pending || selectionDisabled} onClick={onRemoveSelected}>
             삭제 ({selected})
           </Button>

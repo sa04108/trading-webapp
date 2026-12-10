@@ -70,6 +70,7 @@ import {
   useHistoryControls,
 } from "../backtests/history-controls";
 import { useHistoryEditing, type StrategySelectionRequest } from "../backtests/history-editing";
+import { comparePath } from "../backtests/backtest-compare-model";
 import { HistoryResultCard, HistoryResultDetails } from "../backtests/history-result-card";
 import { HistoryLayout, HistoryMetricCells, HistoryTable } from "../backtests/history-table";
 import { useHistoryTablePreferences } from "../backtests/history-table-preferences";
@@ -179,6 +180,7 @@ function toMetricsPct(metrics: CryptoRunSummary["metrics"]) {
 
 /** 코인 백테스트 이력 목록 화면 — 주식 일봉/분봉 백테스트 목록과 동일한 구조를 따른다. */
 export function CryptoBacktestsPage() {
+  const navigate = useNavigate();
   const controls = useHistoryControls(true);
   const tablePreferences = useHistoryTablePreferences();
   const columns = tablePreferences.visibleColumns.map((column) => column.id);
@@ -331,9 +333,15 @@ export function CryptoBacktestsPage() {
                   total={deletableTotal}
                   selected={groupSelection.count}
                   checked={groupSelection.checked}
+                  canCompare={groupSelection.canCompare}
                   pending={deletion !== null}
                   selectionDisabled={query?.isPlaceholderData}
                   onToggleAll={(checked) => historyEditing.toggleAll(group.strategyId, checked)}
+                  onCompare={() => {
+                    if (groupSelection.compareIds) {
+                      void navigate(comparePath("crypto", groupSelection.compareIds));
+                    }
+                  }}
                   onRemoveSelected={() =>
                     setDeletion({
                       strategyId: group.strategyId,

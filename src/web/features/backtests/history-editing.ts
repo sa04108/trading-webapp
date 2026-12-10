@@ -4,6 +4,9 @@ export type StrategySelectionRequest =
   | { ids: string[] }
   | { all: true; strategyId: string; excludeIds: string[] };
 
+export const MIN_COMPARE_COUNT = 2;
+export const MAX_COMPARE_COUNT = 5;
+
 export interface HistoryEditState {
   editing: boolean;
   all: boolean;
@@ -19,7 +22,8 @@ export function resolveHistoryGroupSelection(
   deletableTotal: number,
   selectionCount: number,
 ) {
-  const selectedIds = state.all ? [] : pageDeletableIds.filter((id) => state.ids.has(id));
+  // 개별 선택은 페이지를 이동해도 유지되므로 현재 페이지 항목으로 잘라내지 않는다.
+  const selectedIds = state.all ? [] : [...state.ids];
   const count = state.all ? selectionCount : selectedIds.length;
   const checked =
     deletableTotal > 0 && count === deletableTotal
@@ -27,11 +31,25 @@ export function resolveHistoryGroupSelection(
       : count > 0
         ? ("indeterminate" as const)
         : false;
+  let compareIds: string[] | null = null;
+  if (count >= MIN_COMPARE_COUNT && count <= MAX_COMPARE_COUNT) {
+    if (!state.all) {
+      compareIds = selectedIds;
+    } else {
+      // 전체 선택 상태에서 모든 대상이 현재 페이지에 로드된 경우에만 비교 ID를 확정한다.
+      const visibleSelected = pageDeletableIds.filter((id) => !state.ids.has(id));
+      if (visibleSelected.length === count) {
+        compareIds = visibleSelected;
+      }
+    }
+  }
   return {
     editing: state.editing,
     all: state.all,
     count,
     checked,
+    compareIds,
+    canCompare: compareIds !== null,
     isSelected: (id: string) => state.all !== state.ids.has(id),
     request: (): StrategySelectionRequest =>
       state.all
@@ -62,8 +80,8 @@ export function useHistoryEditing() {
       if (id !== undefined) update(id, (state) => ({ ...state, all: false, ids: new Set() }));
       else setGroups((previous) => Object.fromEntries(Object.entries(previous).map(([key, state]) => [key, { ...state, all: false, ids: new Set<string>() }])));
     },
-    /** 페이지를 넘기면 개별 선택은 해제하고 전략 전체 선택과 제외 항목은 유지한다. */
-    changePage: (id: string) => update(id, (state) => (state.all ? state : { ...state, all: false, ids: new Set() })),
+    /** 페이지를 앞뒤로 이동해도 편집 중인 체크 기록을 유지한다. */
+    changePage: (_id: string) => {},
     toggleOne: (groupId: string, id: string, checked?: boolean | "indeterminate") => update(groupId, (state) => {
       const ids = new Set(state.ids);
       if (checked === undefined) {
