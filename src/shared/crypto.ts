@@ -21,8 +21,22 @@ export const CRYPTO_TIMEFRAME_MS: Readonly<Record<CryptoTimeframe, number>> = {
   "1d": 1440 * 60_000,
 };
 
-/** 1단계 최대 백테스트 기간(일). 5분봉 기준 약 51,840봉 이내로 제한한다. */
-export const CRYPTO_MAX_BACKTEST_DAYS = 180;
+/**
+ * 봉 주기별 최대 백테스트 기간(일).
+ * 5분봉·1시간봉 모두 약 52,000봉 이내로 유지하면서 1시간봉 이상은 최대 6년(2,200일)까지 지원한다.
+ */
+export const CRYPTO_MAX_BACKTEST_DAYS_BY_TIMEFRAME: Readonly<Record<CryptoTimeframe, number>> = {
+  "5m": 180,
+  "15m": 365,
+  "1h": 2200,
+  "4h": 2200,
+  "1d": 2200,
+};
+
+/** 지정된 봉 주기의 최대 백테스트 기간(일)을 반환한다. */
+export function cryptoMaxBacktestDays(timeframe: CryptoTimeframe): number {
+  return CRYPTO_MAX_BACKTEST_DAYS_BY_TIMEFRAME[timeframe];
+}
 
 export const CRYPTO_STRATEGY_IDS = [
   "crypto-donchian-breakout",
@@ -204,11 +218,12 @@ export const cryptoBacktestRequestSchema = rawCryptoBacktestRequestSchema.superR
   const days =
     Math.floor((Date.parse(`${input.endDate}T00:00:00Z`) - Date.parse(`${input.startDate}T00:00:00Z`)) / 86_400_000) +
     1;
-  if (days > CRYPTO_MAX_BACKTEST_DAYS) {
+  const maxDays = cryptoMaxBacktestDays(input.timeframe);
+  if (days > maxDays) {
     ctx.addIssue({
       code: "custom",
       path: ["endDate"],
-      message: `백테스트 기간은 최대 ${CRYPTO_MAX_BACKTEST_DAYS}일입니다`,
+      message: `${input.timeframe} 백테스트 기간은 최대 ${maxDays.toLocaleString("ko-KR")}일입니다`,
     });
   }
   validateCryptoStrategyInvariants(input, ctx);
@@ -315,163 +330,6 @@ export const cryptoBacktestResultSchema = z.object({
   costSensitivity: cryptoCostSensitivitySchema.optional(),
 });
 export type CryptoBacktestResult = z.infer<typeof cryptoBacktestResultSchema>;
-
-/** 다중 블록 분할 평가 최대 기간(일, 약 6년). */
-export const CRYPTO_MAX_BLOCK_EVALUATION_DAYS = 2200;
-
-const blockDaysField = z
-  .number()
-  .int()
-  .min(30)
-  .max(CRYPTO_MAX_BACKTEST_DAYS)
-  .default(CRYPTO_MAX_BACKTEST_DAYS);
-
-export const cryptoBlockEvaluationRequestSchema = z
-  .discriminatedUnion("strategyId", [
-    z.object({
-      ...baseRequestFields,
-      strategyId: z.literal("crypto-donchian-breakout"),
-      parameters: cryptoDonchianParamsSchema,
-      /** 블록 1개당 기간(일). 기본 180일. */
-      blockDays: blockDaysField,
-    }),
-    z.object({
-      ...baseRequestFields,
-      strategyId: z.literal("crypto-vol-target-trend"),
-      parameters: cryptoVolTargetTrendParamsSchema,
-      blockDays: blockDaysField,
-    }),
-    z.object({
-      ...baseRequestFields,
-      strategyId: z.literal("crypto-squeeze-breakout"),
-      parameters: cryptoSqueezeBreakoutParamsSchema,
-      blockDays: blockDaysField,
-    }),
-    z.object({
-      ...baseRequestFields,
-      strategyId: z.literal("crypto-btc-rs-breakout"),
-      parameters: cryptoBtcRsBreakoutParamsSchema,
-      blockDays: blockDaysField,
-    }),
-  ])
-  .superRefine((input, ctx) => {
-    if (input.startDate > input.endDate) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["endDate"],
-        message: "종료일은 시작일보다 빠를 수 없습니다",
-      });
-    }
-    const days =
-      Math.floor((Date.parse(`${input.endDate}T00:00:00Z`) - Date.parse(`${input.startDate}T00:00:00Z`)) / 86_400_000) +
-      1;
-    if (days > CRYPTO_MAX_BLOCK_EVALUATION_DAYS) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["endDate"],
-        message: `다중 블록 평가 기간은 최대 ${CRYPTO_MAX_BLOCK_EVALUATION_DAYS}일입니다`,
-      });
-    }
-    validateCryptoStrategyInvariants(input, ctx);
-  });
-export type CryptoBlockEvaluationRequest = z.infer<typeof cryptoBlockEvaluationRequestSchema>;
-
-export interface CryptoDateBlock {
-  index: number;
-  startDate: string;
-  endDate: string;
-  days: number;
-}
-
-/** [startDate, endDate] 구간을 연속된 비중복 블록(최대 blockDays일)으로 분할한다. */
-export function splitCryptoDateBlocks(
-  startDate: string,
-  endDate: string,
-  blockDays = CRYPTO_MAX_BACKTEST_DAYS,
-): CryptoDateBlock[] {
-  const dayMs = 86_400_000;
-  const startMs = Date.parse(`${startDate}T00:00:00Z`);
-  const endMs = Date.parse(`${endDate}T00:00:00Z`);
-  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs > endMs || blockDays < 1) {
-    return [];
-  }
-  const blocks: CryptoDateBlock[] = [];
-  let cursor = startMs;
-  let index = 1;
-  while (cursor <= endMs) {
-    const blockEnd = Math.min(endMs, cursor + (blockDays - 1) * dayMs);
-    const days = Math.floor((blockEnd - cursor) / dayMs) + 1;
-    blocks.push({
-      index,
-      startDate: new Date(cursor).toISOString().slice(0, 10),
-      endDate: new Date(blockEnd).toISOString().slice(0, 10),
-      days,
-    });
-    cursor = blockEnd + dayMs;
-    index++;
-  }
-  return blocks;
-}
-
-export const cryptoBlockItemSchema = z.object({
-  index: z.number().int().positive(),
-  startDate: isoDateSchema,
-  endDate: isoDateSchema,
-  days: z.number().int().positive(),
-  totalReturn: z.number().finite(),
-  grossReturn: z.number().finite(),
-  doubleSlippageReturn: z.number().finite(),
-  maxDrawdown: z.number().finite().min(0).max(1),
-  sharpe: z.number().finite().nullable(),
-  completedTrades: z.number().int().nonnegative(),
-  winRate: z.number().finite().min(0).max(1),
-  totalFees: z.number().finite().nonnegative(),
-  processedBars: z.number().int().nonnegative(),
-  evaluatedDays: z.number().int().nonnegative(),
-});
-export type CryptoBlockItem = z.infer<typeof cryptoBlockItemSchema>;
-
-export const cryptoBlockEvaluationResultSchema = z.object({
-  blocks: z.array(cryptoBlockItemSchema).min(1),
-  blockCount: z.number().int().positive(),
-  avgReturn: z.number().finite(),
-  stdDevReturn: z.number().finite().nonnegative(),
-  positiveBlocks: z.number().int().nonnegative(),
-  worstDrawdown: z.number().finite().min(0).max(1),
-  avgTrades: z.number().finite().nonnegative(),
-  avgGrossReturn: z.number().finite(),
-  avgDoubleSlippageReturn: z.number().finite(),
-  doubleSlippageBps: z.number().finite().min(0),
-});
-export type CryptoBlockEvaluationResult = z.infer<typeof cryptoBlockEvaluationResultSchema>;
-
-export type CryptoBlockEvaluationStatus = "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
-
-export interface CryptoBlockEvaluationSummary {
-  id: string;
-  request: CryptoBlockEvaluationRequest;
-  strategyVersion: string;
-  status: CryptoBlockEvaluationStatus;
-  completedBlocks: number;
-  totalBlocks: number;
-  createdAtMs: number;
-  updatedAtMs: number;
-  error: string | null;
-  summary: {
-    blockCount: number;
-    avgReturn: number;
-    stdDevReturn: number;
-    positiveBlocks: number;
-    worstDrawdown: number;
-    avgTrades: number;
-    avgGrossReturn: number;
-    avgDoubleSlippageReturn: number;
-  } | null;
-}
-
-export interface CryptoBlockEvaluationDetail extends CryptoBlockEvaluationSummary {
-  result: CryptoBlockEvaluationResult | null;
-}
 
 export type CryptoRunStatus = "COLLECTING" | "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
 

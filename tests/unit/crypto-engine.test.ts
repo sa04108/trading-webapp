@@ -582,14 +582,88 @@ describe("코인 24/7 세션 엔진", () => {
     );
   });
 
-  it("splitCryptoDateBlocks가 장기간을 연속 비중복 블록으로 정확히 분할한다", async () => {
-    const { splitCryptoDateBlocks } = await import("../../src/shared/crypto.js");
-    const blocks = splitCryptoDateBlocks("2025-01-01", "2026-02-04", 180);
-    expect(blocks).toEqual([
-      { index: 1, startDate: "2025-01-01", endDate: "2025-06-29", days: 180 },
-      { index: 2, startDate: "2025-06-30", endDate: "2025-12-26", days: 180 },
-      { index: 3, startDate: "2025-12-27", endDate: "2026-02-04", days: 40 },
-    ]);
+  it("봉 주기별 최대 백테스트 기간 상한과 장기 워크포워드 기간검증 계획을 올바르게 적용한다", () => {
+    const base = {
+      mode: "SINGLE" as const,
+      strategyId: "crypto-donchian-breakout" as const,
+      market: "KRW-BTC",
+      initialCash: 10_000_000,
+      parameters: {},
+      execution: { feeBps: 5, slippageBps: 5, maxParticipationPct: 10 },
+    };
+
+    // 5m: 최대 180일 허용, 181일 거부
+    expect(
+      cryptoBacktestRequestSchema.safeParse({
+        ...base,
+        timeframe: "5m",
+        startDate: "2025-01-01",
+        endDate: "2025-06-29", // 180일
+      }).success,
+    ).toBe(true);
+    expect(
+      cryptoBacktestRequestSchema.safeParse({
+        ...base,
+        timeframe: "5m",
+        startDate: "2025-01-01",
+        endDate: "2025-06-30", // 181일
+      }).success,
+    ).toBe(false);
+
+    // 15m: 최대 365일 허용, 366일 거부
+    expect(
+      cryptoBacktestRequestSchema.safeParse({
+        ...base,
+        timeframe: "15m",
+        startDate: "2025-01-01",
+        endDate: "2025-12-31", // 365일
+      }).success,
+    ).toBe(true);
+    expect(
+      cryptoBacktestRequestSchema.safeParse({
+        ...base,
+        timeframe: "15m",
+        startDate: "2025-01-01",
+        endDate: "2026-01-01", // 366일
+      }).success,
+    ).toBe(false);
+
+    // 1h / 4h / 1d: 최대 2,200일 허용, 2,201일 거부
+    for (const timeframe of ["1h", "4h", "1d"] as const) {
+      expect(
+        cryptoBacktestRequestSchema.safeParse({
+          ...base,
+          timeframe,
+          startDate: "2020-01-01",
+          endDate: "2026-01-08", // 2,200일
+        }).success,
+      ).toBe(true);
+      expect(
+        cryptoBacktestRequestSchema.safeParse({
+          ...base,
+          timeframe,
+          startDate: "2020-01-01",
+          endDate: "2026-01-09", // 2,201일
+        }).success,
+      ).toBe(false);
+    }
+
+    // 3년 1h 백테스트에 대해 최적화 꺼짐 워크포워드(학습 365일 · 평가 180일 · 공백 1일) 계획 생성 확인
+    const longRequest = cryptoBacktestRequestSchema.parse({
+      ...base,
+      timeframe: "1h",
+      startDate: "2023-01-01",
+      endDate: "2025-12-31",
+    });
+    const wfConfig = periodValidationConfigSchema.parse({
+      mode: "WALK_FORWARD",
+      trainDays: 365,
+      testDays: 180,
+      embargoDays: 1,
+    });
+    const plan = buildPeriodValidationPlan(longRequest, wfConfig);
+    expect(plan.folds.length).toBeGreaterThanOrEqual(4);
+    expect(plan.candidates).toHaveLength(1);
   });
 
   it("일일 손실 한도 도달 시 당일 추가 진입을 차단하고 다음 UTC 일자에 해제한다", () => {

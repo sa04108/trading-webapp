@@ -498,11 +498,17 @@ export function PeriodValidationSection({
   const [trainMonths, setTrainMonths] = useState(intraday ? "3" : "36");
   const [testMonths, setTestMonths] = useState(intraday ? "1" : "6");
   const [trainDays, setTrainDays] = useState(() => {
+    if (totalSpanDays > 180) {
+      const testDefault = Math.max(30, Math.min(180, Math.floor(totalSpanDays / 5)));
+      return String(Math.max(30, Math.min(365, totalSpanDays - 2 * testDefault)));
+    }
     const testDefault = Math.max(2, Math.min(14, Math.floor(totalSpanDays / 4)));
     return String(Math.max(2, Math.min(30, totalSpanDays - 2 * testDefault)));
   });
   const [testDays, setTestDays] = useState(() =>
-    String(Math.max(2, Math.min(14, Math.floor(totalSpanDays / 4)))),
+    totalSpanDays > 180
+      ? String(Math.max(30, Math.min(180, Math.floor(totalSpanDays / 5))))
+      : String(Math.max(2, Math.min(14, Math.floor(totalSpanDays / 4)))),
   );
   const [embargoDays, setEmbargoDays] = useState(() =>
     crypto && totalSpanDays >= 14 ? "1" : "0",
@@ -667,7 +673,7 @@ export function PeriodValidationSection({
                       id="validation-train-days"
                       type="number"
                       min={2}
-                      max={180}
+                      max={730}
                       value={trainDays}
                       onChange={(event) => setTrainDays(event.target.value)}
                     />
@@ -678,7 +684,7 @@ export function PeriodValidationSection({
                       id="validation-test-days"
                       type="number"
                       min={2}
-                      max={90}
+                      max={365}
                       value={testDays}
                       onChange={(event) => setTestDays(event.target.value)}
                     />

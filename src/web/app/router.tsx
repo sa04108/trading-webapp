@@ -2,7 +2,6 @@ import { CryptoPaperPage } from "../features/crypto/paper-page";
 import {
   CryptoBacktestDetailPage,
   CryptoBacktestsPage,
-  CryptoBlockEvaluationPage,
   CryptoNewPage,
 } from "../features/crypto/pages";
 import { ConfigurationSearchPage, ConfigurationSearchDetailPage } from "../features/backtests/configuration-search-page";
@@ -53,7 +52,6 @@ export const router = createBrowserRouter([
           { path: "backtests/crypto", element: <CryptoBacktestsPage /> },
           { path: "backtests/crypto/compare", element: <BacktestComparePage mode="crypto" /> },
           { path: "backtests/crypto/new", element: <CryptoNewPage /> },
-          { path: "backtests/crypto/blocks/:id", element: <CryptoBlockEvaluationPage /> },
           { path: "backtests/crypto/:id/validations", element: <PeriodValidationPage mode="crypto" /> },
           { path: "backtests/crypto/validations/:validationId", element: <PeriodValidationDetailPage mode="crypto" /> },
           { path: "backtests/crypto/:id", element: <CryptoBacktestDetailPage /> },
