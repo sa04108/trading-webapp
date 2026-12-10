@@ -81,7 +81,7 @@ describe("코인 백테스트·다중 모의투자 통합 흐름", () => {
     let now = BASE_MS + 10 * UNIT_15M;
     let fetchCalls = 0;
 
-    const fetcher = async (_market: string, _tf: "5m" | "15m" | "1h", fromMs: number, toMs: number) => {
+    const fetcher = async (_market: string, _tf: string, fromMs: number, toMs: number) => {
       fetchCalls++;
       return candles.filter((c) => c.startMs >= fromMs && c.endMs <= toMs);
     };

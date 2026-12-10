@@ -3,6 +3,7 @@ import type Database from "better-sqlite3";
 import type { Logger } from "pino";
 import {
   CRYPTO_TIMEFRAME_MS,
+  cryptoBacktestRequestSchema,
   cryptoBlockEvaluationRequestSchema,
   cryptoBlockEvaluationResultSchema,
   splitCryptoDateBlocks,
@@ -291,7 +292,7 @@ export class CryptoBlockEvaluationService {
         for (let i = 0; i < blocks.length; i++) {
           if (abort.signal.aborted || this.stopped) break;
           const block = blocks[i]!;
-          const blockRequest = {
+          const blockRequest = cryptoBacktestRequestSchema.parse({
             mode: request.mode,
             strategyId: request.strategyId,
             market: request.market,
@@ -301,7 +302,7 @@ export class CryptoBlockEvaluationService {
             initialCash: request.initialCash,
             parameters: request.parameters,
             execution: request.execution,
-          };
+          });
           const blockStartMs = Date.parse(`${block.startDate}T00:00:00.000Z`);
           const blockEndExclusiveMs = Date.parse(`${block.endDate}T00:00:00.000Z`) + DAY_MS;
           const warmupFromMs = blockStartMs - strategy.warmupBars(blockRequest) * unitMs;
@@ -315,8 +316,22 @@ export class CryptoBlockEvaluationService {
           );
           if (abort.signal.aborted || this.stopped) break;
 
+          let btcCandles: CryptoCandle[] | undefined;
+          if (blockRequest.strategyId === "crypto-btc-rs-breakout") {
+            const btc = await this.candleStore.ensureRange(
+              "KRW-BTC",
+              request.timeframe,
+              warmupFromMs,
+              blockEndExclusiveMs,
+              abort.signal,
+            );
+            if (abort.signal.aborted || this.stopped) break;
+            btcCandles = btc.candles;
+          }
+
           const runResult = strategy.runBacktest(blockRequest, candles, {
             btcDailyCandles,
+            btcCandles,
             includeCostSensitivity: true,
           });
           const sensitivity = runResult.costSensitivity;

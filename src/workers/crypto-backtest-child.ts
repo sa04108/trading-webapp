@@ -6,6 +6,7 @@ interface WorkerInput {
   request: CryptoBacktestRequest;
   candlesPath: string;
   btcDailyCandlesPath?: string;
+  btcCandlesPath?: string;
 }
 
 process.on("disconnect", () => process.exit(0));
@@ -15,8 +16,11 @@ process.once("message", (message: WorkerInput) => {
     const btcDailyCandles = message.btcDailyCandlesPath
       ? (JSON.parse(fs.readFileSync(message.btcDailyCandlesPath, "utf8")) as CryptoCandle[])
       : undefined;
+    const btcCandles = message.btcCandlesPath
+      ? (JSON.parse(fs.readFileSync(message.btcCandlesPath, "utf8")) as CryptoCandle[])
+      : undefined;
     const strategy = latestCryptoStrategyVersion(message.request.strategyId);
-    const result = strategy.runBacktest(message.request, candles, { btcDailyCandles });
+    const result = strategy.runBacktest(message.request, candles, { btcDailyCandles, btcCandles });
     if (process.connected) {
       process.send!({ status: "COMPLETED", result }, () => process.disconnect());
     }

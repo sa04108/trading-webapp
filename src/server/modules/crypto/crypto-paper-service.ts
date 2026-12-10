@@ -527,6 +527,7 @@ export class CryptoPaperService {
       // 그룹 내 모든 계좌가 요구하는 가장 이른 시작 시각을 계산한다.
       let earliestFromMs = Number.POSITIVE_INFINITY;
       let maxBtcRegimeDays = 0;
+      let btcRsFromMs = Number.POSITIVE_INFINITY;
       let anyNeedsFetch = false;
       for (const row of group.rows) {
         if (row.last_bar_ms !== null && row.last_bar_ms >= latestFinalEndMs) continue;
@@ -540,6 +541,11 @@ export class CryptoPaperService {
             : (row.active_from_ms ?? now) - warmup * unitMs;
         earliestFromMs = Math.min(earliestFromMs, neededFrom);
         maxBtcRegimeDays = Math.max(maxBtcRegimeDays, request.parameters.btcRegimeEmaDays);
+        if (request.strategyId === "crypto-btc-rs-breakout") {
+          const state = JSON.parse(row.checkpoint_json) as CryptoSessionState;
+          const replayStart = state.recentCandles[0]?.startMs ?? neededFrom;
+          btcRsFromMs = Math.min(btcRsFromMs, neededFrom, replayStart);
+        }
       }
       if (!anyNeedsFetch || !Number.isFinite(earliestFromMs) || latestFinalEndMs < earliestFromMs + unitMs) {
         continue;
@@ -547,6 +553,7 @@ export class CryptoPaperService {
 
       let sharedCandles: CryptoCandle[];
       let btcDailyCandles: CryptoCandle[] | undefined;
+      let btcCandles: CryptoCandle[] | undefined;
       try {
         const loaded = await this.candleStore.ensureRange(
           group.market,
@@ -556,6 +563,16 @@ export class CryptoPaperService {
           this.abort.signal,
         );
         sharedCandles = loaded.candles;
+        if (Number.isFinite(btcRsFromMs)) {
+          const btc = await this.candleStore.ensureRange(
+            "KRW-BTC",
+            group.timeframe,
+            btcRsFromMs,
+            latestFinalEndMs,
+            this.abort.signal,
+          );
+          btcCandles = btc.candles;
+        }
         if (maxBtcRegimeDays > 0) {
           const dayMs = 86_400_000;
           const daily = await this.candleStore.ensureDailyRange(
@@ -581,7 +598,7 @@ export class CryptoPaperService {
 
       for (const row of group.rows) {
         if (this.abort.signal.aborted) return;
-        this.processAccount(row, sharedCandles, latestFinalEndMs, btcDailyCandles);
+        this.processAccount(row, sharedCandles, latestFinalEndMs, btcDailyCandles, btcCandles);
       }
     }
 
@@ -596,6 +613,7 @@ export class CryptoPaperService {
     sharedCandles: readonly CryptoCandle[],
     throughMs: number,
     btcDailyCandles?: readonly CryptoCandle[],
+    btcCandles?: readonly CryptoCandle[],
   ): void {
     try {
       const request = cryptoBacktestRequestSchema.parse(JSON.parse(row.request_json));
@@ -619,6 +637,7 @@ export class CryptoPaperService {
         signalAfterMs: row.active_from_ms ?? this.now(),
         recordEquityCurve: false,
         btcDailyCandles: request.parameters.btcRegimeEmaDays > 0 ? btcDailyCandles : undefined,
+        btcCandles: request.strategyId === "crypto-btc-rs-breakout" ? btcCandles : undefined,
       });
 
       const observed = this.now();

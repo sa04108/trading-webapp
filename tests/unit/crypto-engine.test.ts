@@ -143,16 +143,22 @@ describe("코인 24/7 세션 엔진", () => {
     expect(state.cash).toBeCloseTo(batch.finalEquity, 6);
   });
 
-  it("폐기된 롤링 VWAP·볼린저 전략을 거부하고 돈치안 1.2.0 기본값·하위 호환 버전을 유지한다", async () => {
+  it("폐기된 롤링 VWAP·볼린저 전략을 거부하고 코인 전략 4종 기본값·제약·하위 호환 버전을 유지한다", async () => {
     const { CRYPTO_STRATEGIES, getCryptoStrategy } = await import("../../src/shared/crypto-strategies.js");
     const { findCryptoStrategyVersion, latestCryptoStrategyVersion } = await import(
       "../../src/runtime/modules/crypto/domain/strategy-versions.js"
     );
 
-    expect(CRYPTO_STRATEGIES.map((item) => item.id)).toEqual(["crypto-donchian-breakout"]);
+    expect(CRYPTO_STRATEGIES.map((item) => item.id)).toEqual([
+      "crypto-donchian-breakout",
+      "crypto-vol-target-trend",
+      "crypto-squeeze-breakout",
+      "crypto-btc-rs-breakout",
+    ]);
     const donchian = getCryptoStrategy("crypto-donchian-breakout");
     expect(donchian.version).toBe("1.2.0");
     expect(donchian.defaultTimeframe).toBe("1h");
+    expect(donchian.timeframes).toEqual(["5m", "15m", "1h", "4h", "1d"]);
     expect(donchian.defaults).toMatchObject({
       breakoutBars: 40,
       exitChannelBars: 10,
@@ -162,6 +168,9 @@ describe("코인 24/7 세션 엔진", () => {
       trendEmaBars: 200,
       btcRegimeEmaDays: 0,
     });
+    expect(getCryptoStrategy("crypto-vol-target-trend").defaultTimeframe).toBe("4h");
+    expect(getCryptoStrategy("crypto-squeeze-breakout").defaultTimeframe).toBe("1h");
+    expect(getCryptoStrategy("crypto-btc-rs-breakout").defaultTimeframe).toBe("1h");
 
     const v100 = findCryptoStrategyVersion("crypto-donchian-breakout@1.0.0");
     const v110 = findCryptoStrategyVersion("crypto-donchian-breakout@1.1.0");
@@ -173,6 +182,15 @@ describe("코인 24/7 세션 엔진", () => {
       "crypto-donchian-breakout@1.0.0",
       "crypto-donchian-breakout@1.1.0",
     ]);
+    expect(latestCryptoStrategyVersion("crypto-vol-target-trend").version).toBe(
+      "crypto-vol-target-trend@1.0.0",
+    );
+    expect(latestCryptoStrategyVersion("crypto-squeeze-breakout").version).toBe(
+      "crypto-squeeze-breakout@1.0.0",
+    );
+    expect(latestCryptoStrategyVersion("crypto-btc-rs-breakout").version).toBe(
+      "crypto-btc-rs-breakout@1.0.0",
+    );
 
     const parsedDefaults = cryptoBacktestRequestSchema.parse({
       strategyId: "crypto-donchian-breakout",
@@ -190,6 +208,48 @@ describe("코인 24/7 세션 엔진", () => {
       btcRegimeEmaDays: 0,
     });
 
+    // 신규 전략 교차 제약 위반 검증
+    expect(
+      cryptoBacktestRequestSchema.safeParse({
+        strategyId: "crypto-vol-target-trend",
+        market: "KRW-BTC",
+        timeframe: "4h",
+        startDate: "2026-03-01",
+        endDate: "2026-03-10",
+        parameters: { fastEmaBars: 20, slowEmaBars: 20 },
+      }).success,
+    ).toBe(false);
+    expect(
+      cryptoBacktestRequestSchema.safeParse({
+        strategyId: "crypto-vol-target-trend",
+        market: "KRW-BTC",
+        timeframe: "4h",
+        startDate: "2026-03-01",
+        endDate: "2026-03-10",
+        parameters: { allocationPct: 40, minAllocationPct: 50 },
+      }).success,
+    ).toBe(false);
+    expect(
+      cryptoBacktestRequestSchema.safeParse({
+        strategyId: "crypto-btc-rs-breakout",
+        market: "KRW-BTC",
+        timeframe: "1h",
+        startDate: "2026-03-01",
+        endDate: "2026-03-10",
+        parameters: {},
+      }).success,
+    ).toBe(false);
+    expect(
+      cryptoBacktestRequestSchema.safeParse({
+        strategyId: "crypto-btc-rs-breakout",
+        market: "KRW-ETH",
+        timeframe: "1h",
+        startDate: "2026-03-01",
+        endDate: "2026-03-10",
+        parameters: { rsBreakoutBars: 12, rsExitBars: 12 },
+      }).success,
+    ).toBe(false);
+
     for (const retiredId of ["crypto-rolling-vwap", "crypto-bollinger-rsi"]) {
       expect(
         cryptoBacktestRequestSchema.safeParse({
@@ -202,6 +262,249 @@ describe("코인 24/7 세션 엔진", () => {
         }).success,
       ).toBe(false);
     }
+  });
+
+  it("변동성 타깃 추세추종(4h)이 ATR 변동성에 반비례해 투입 비중을 조절하고 일괄·증분 결과가 일치한다", () => {
+    const unit4h = CRYPTO_TIMEFRAME_MS["4h"];
+    const request: CryptoBacktestRequest = cryptoBacktestRequestSchema.parse({
+      mode: "SINGLE",
+      strategyId: "crypto-vol-target-trend",
+      market: "KRW-BTC",
+      timeframe: "4h",
+      startDate: "2026-03-01",
+      endDate: "2026-03-05",
+      initialCash: 10_000_000,
+      parameters: {
+        fastEmaBars: 3,
+        slowEmaBars: 10,
+        atrBars: 5,
+        targetDailyVolPct: 2,
+        minAllocationPct: 20,
+        allocationPct: 90,
+        stopLossPct: 20,
+        takeProfitPct: 0,
+        trailingStopPct: 0,
+        cooldownMinutes: 0,
+        maxHoldingMinutes: 0,
+        dailyLossLimitPct: 0,
+        btcRegimeEmaDays: 0,
+      },
+      execution: { feeBps: 5, slippageBps: 5, maxParticipationPct: 100 },
+    });
+
+    // 워밍업 12봉 횡보 → 상승 전환(진입) → 하락 이탈(청산)
+    const prices = [
+      100_000, 100_000, 100_000, 100_000, 100_000, 100_000,
+      100_000, 100_000, 100_000, 100_000, 100_000, 100_000,
+      104_000, 108_000, 112_000, 115_000, 100_000, 95_000, 94_000, 94_000,
+    ];
+    const buildWithRange = (spreadPct: number) =>
+      makeCandles(prices, {
+        startMs: BASE_MS - 12 * unit4h,
+        unitMs: unit4h,
+        ohlcAt: (_i, p) => ({
+          open: p,
+          high: p * (1 + spreadPct),
+          low: p * (1 - spreadPct),
+          close: p,
+        }),
+      });
+
+    const calmResult = runCryptoBacktest(request, buildWithRange(0.002));
+    const wildResult = runCryptoBacktest(request, buildWithRange(0.04));
+
+    expect(calmResult.trades.map((t) => [t.side, t.reason])).toEqual([
+      ["BUY", "TREND_EMA_ENTRY"],
+      ["SELL", "TREND_EMA_EXIT"],
+    ]);
+    expect(wildResult.trades.map((t) => [t.side, t.reason])).toEqual([
+      ["BUY", "TREND_EMA_ENTRY"],
+      ["SELL", "TREND_EMA_EXIT"],
+    ]);
+    // 고변동성(±4%) 구간은 저변동성(±0.2%) 대비 투입 수량이 크게 축소되어야 한다.
+    const calmBuyNotional = calmResult.trades[0]!.quantity * calmResult.trades[0]!.price;
+    const wildBuyNotional = wildResult.trades[0]!.quantity * wildResult.trades[0]!.price;
+    expect(wildBuyNotional).toBeLessThan(calmBuyNotional * 0.5);
+    expect(wildBuyNotional).toBeGreaterThanOrEqual(request.initialCash * 0.19);
+    expect(calmResult.costSensitivity).toBeDefined();
+    expect(calmResult.costSensitivity!.gross.totalReturn).toBeGreaterThan(
+      calmResult.costSensitivity!.net.totalReturn,
+    );
+
+    // 1봉 증분 실행과의 동등성 검증
+    const wildCandles = buildWithRange(0.04);
+    let state = initialCryptoSessionState(request);
+    const incTrades = [];
+    for (const bar of wildCandles) {
+      const step = advanceCryptoSession(request, state, [bar], {
+        throughMs: bar.endMs,
+        signalAfterMs: BASE_MS,
+      });
+      state = step.state;
+      incTrades.push(...step.trades);
+    }
+    expect(incTrades).toEqual(wildResult.trades);
+  });
+
+  it("변동성 스퀴즈 돌파는 압축 후 상향 이탈만 진입하고 고변동 횡보 돌파는 차단한다", () => {
+    const unit1h = CRYPTO_TIMEFRAME_MS["1h"];
+    const request: CryptoBacktestRequest = cryptoBacktestRequestSchema.parse({
+      mode: "SINGLE",
+      strategyId: "crypto-squeeze-breakout",
+      market: "KRW-BTC",
+      timeframe: "1h",
+      startDate: "2026-03-01",
+      endDate: "2026-03-02",
+      initialCash: 10_000_000,
+      parameters: {
+        bandBars: 10,
+        bbStdDev: 2,
+        kcAtrMult: 1.5,
+        squeezeLookbackBars: 4,
+        volumeBars: 10,
+        volumeMultiplier: 1.5,
+        trendEmaBars: 0,
+        allocationPct: 80,
+        stopLossPct: 20,
+        takeProfitPct: 0,
+        trailingStopPct: 0,
+        cooldownMinutes: 0,
+        maxHoldingMinutes: 0,
+        dailyLossLimitPct: 0,
+        btcRegimeEmaDays: 0,
+      },
+      execution: { feeBps: 5, slippageBps: 5, maxParticipationPct: 100 },
+    });
+
+    // 스퀴즈(좁은 가격 변동 + 적정 일중 범위로 BB < KC) 후 상향 돌파(108,000) → 중심선 이탈(101,000)
+    const squeezedPrices = [
+      100_000, 100_100, 99_900, 100_000, 100_050, 99_950, 100_000, 100_050, 99_950, 100_000,
+      100_000, 100_050, 108_000, 110_000, 101_000, 101_000,
+    ];
+    const squeezedCandles = makeCandles(squeezedPrices, {
+      startMs: BASE_MS - 12 * unit1h,
+      unitMs: unit1h,
+      ohlcAt: (_i, p) => ({ open: p, high: p * 1.005, low: p * 0.995, close: p }),
+      turnoverAt: (i) => (i === 12 ? 3_000_000_000 : 1_000_000_000),
+    });
+
+    const squeezedResult = runCryptoBacktest(request, squeezedCandles);
+    expect(squeezedResult.trades.map((t) => [t.side, t.reason])).toEqual([
+      ["BUY", "SQUEEZE_BREAKOUT"],
+      ["SELL", "SQUEEZE_EXIT"],
+    ]);
+    expect(squeezedResult.costSensitivity).toBeDefined();
+
+    // 스퀴즈 없는 비압축(다봉 큰 추세 이동으로 BB 2σ가 KC 1.5×ATR을 크게 초과) 구간에서 상향 돌파해도 진입 차단
+    const noisyPrices = [
+      90_000, 90_000, 90_000, 90_000, 90_000, 115_000, 115_000, 115_000, 115_000, 115_000,
+      115_000, 115_000, 145_000, 147_000, 145_000,
+    ];
+    const noisyCandles = makeCandles(noisyPrices, {
+      startMs: BASE_MS - 12 * unit1h,
+      unitMs: unit1h,
+      turnoverAt: (i) => (i === 12 ? 3_000_000_000 : 1_000_000_000),
+    });
+    const noisyResult = runCryptoBacktest(request, noisyCandles);
+    expect(noisyResult.trades).toHaveLength(0);
+
+    // 1봉 증분 실행 동등성 검증
+    let state = initialCryptoSessionState(request);
+    const incTrades = [];
+    for (const bar of squeezedCandles) {
+      const step = advanceCryptoSession(request, state, [bar], {
+        throughMs: bar.endMs,
+        signalAfterMs: BASE_MS,
+      });
+      state = step.state;
+      incTrades.push(...step.trades);
+    }
+    expect(incTrades).toEqual(squeezedResult.trades);
+  });
+
+  it("BTC 상대강도 돌파(ALT/BTC)는 BTC 상승 추세에서 상대비율 돌파 시 진입하고 일괄·증분 결과가 일치한다", () => {
+    const unit1h = CRYPTO_TIMEFRAME_MS["1h"];
+    const request: CryptoBacktestRequest = cryptoBacktestRequestSchema.parse({
+      mode: "SINGLE",
+      strategyId: "crypto-btc-rs-breakout",
+      market: "KRW-ETH",
+      timeframe: "1h",
+      startDate: "2026-03-01",
+      endDate: "2026-03-02",
+      initialCash: 10_000_000,
+      parameters: {
+        rsBreakoutBars: 6,
+        rsExitBars: 3,
+        rsBreakoutBps: 20,
+        btcTrendEmaBars: 5,
+        volumeBars: 6,
+        volumeMultiplier: 1.5,
+        allocationPct: 70,
+        stopLossPct: 20,
+        takeProfitPct: 0,
+        trailingStopPct: 0,
+        cooldownMinutes: 0,
+        maxHoldingMinutes: 0,
+        dailyLossLimitPct: 0,
+        btcRegimeEmaDays: 0,
+      },
+      execution: { feeBps: 5, slippageBps: 5, maxParticipationPct: 100 },
+    });
+
+    // BTC 완만한 상승(100M -> 106M), ETH는 초반 횡보(RS 유지) 후 급등(RS 돌파) → 상대 약화(RS 이탈)
+    const btcUpPrices = [
+      100_000_000, 100_500_000, 101_000_000, 101_500_000, 102_000_000, 102_500_000, 103_000_000, 103_500_000,
+      104_000_000, 104_500_000, 105_000_000, 105_500_000, 106_000_000,
+    ];
+    const ethPrices = [
+      3_000_000, 3_015_000, 3_030_000, 3_045_000, 3_060_000, 3_075_000, 3_090_000, 3_105_000,
+      3_400_000, 3_500_000, 3_600_000, 3_250_000, 3_250_000,
+    ];
+    const ethCandles = makeCandles(ethPrices, {
+      market: "KRW-ETH",
+      startMs: BASE_MS - 8 * unit1h,
+      unitMs: unit1h,
+      turnoverAt: (i) => (i === 8 ? 3_000_000_000 : 1_000_000_000),
+    });
+    const btcUpCandles = makeCandles(btcUpPrices, {
+      market: "KRW-BTC",
+      startMs: BASE_MS - 8 * unit1h,
+      unitMs: unit1h,
+    });
+
+    const result = runCryptoBacktest(request, ethCandles, { btcCandles: btcUpCandles });
+    expect(result.trades.map((t) => [t.side, t.reason])).toEqual([
+      ["BUY", "BTC_RS_BREAKOUT"],
+      ["SELL", "BTC_RS_EXIT"],
+    ]);
+    expect(result.costSensitivity).toBeDefined();
+    expect(result.costSensitivity!.gross.totalReturn).toBeGreaterThan(
+      result.costSensitivity!.doubleSlippage.totalReturn,
+    );
+
+    // BTC 하락 추세에서는 ALT/BTC가 돌파해도 진입 차단
+    const btcDownPrices = btcUpPrices.map((_, i) => 108_000_000 - i * 1_000_000);
+    const btcDownCandles = makeCandles(btcDownPrices, {
+      market: "KRW-BTC",
+      startMs: BASE_MS - 8 * unit1h,
+      unitMs: unit1h,
+    });
+    const blocked = runCryptoBacktest(request, ethCandles, { btcCandles: btcDownCandles });
+    expect(blocked.trades).toHaveLength(0);
+
+    // 1봉 증분 실행 동등성 검증
+    let state = initialCryptoSessionState(request);
+    const incTrades = [];
+    for (const bar of ethCandles) {
+      const step = advanceCryptoSession(request, state, [bar], {
+        throughMs: bar.endMs,
+        signalAfterMs: BASE_MS,
+        btcCandles: btcUpCandles,
+      });
+      state = step.state;
+      incTrades.push(...step.trades);
+    }
+    expect(incTrades).toEqual(result.trades);
   });
 
   it("BTC 일봉 레짐 게이트는 직전 확정 일봉 기준 하락 레짐에서 진입을 차단하고 당일 미확정 일봉을 참조하지 않는다", () => {

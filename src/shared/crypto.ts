@@ -1,26 +1,35 @@
 import { z } from "zod";
 import { isoDateSchema } from "./schemas/backtest-request.js";
 
-/** 코인 트레이딩 지원 캔들 주기(분 단위). */
-export const CRYPTO_TIMEFRAMES = ["5m", "15m", "1h"] as const;
+/** 코인 트레이딩 지원 캔들 주기. */
+export const CRYPTO_TIMEFRAMES = ["5m", "15m", "1h", "4h", "1d"] as const;
 export type CryptoTimeframe = (typeof CRYPTO_TIMEFRAMES)[number];
 
 export const CRYPTO_TIMEFRAME_MINUTES: Readonly<Record<CryptoTimeframe, number>> = {
   "5m": 5,
   "15m": 15,
   "1h": 60,
+  "4h": 240,
+  "1d": 1440,
 };
 
 export const CRYPTO_TIMEFRAME_MS: Readonly<Record<CryptoTimeframe, number>> = {
   "5m": 5 * 60_000,
   "15m": 15 * 60_000,
   "1h": 60 * 60_000,
+  "4h": 240 * 60_000,
+  "1d": 1440 * 60_000,
 };
 
 /** 1단계 최대 백테스트 기간(일). 5분봉 기준 약 51,840봉 이내로 제한한다. */
 export const CRYPTO_MAX_BACKTEST_DAYS = 180;
 
-export const CRYPTO_STRATEGY_IDS = ["crypto-donchian-breakout"] as const;
+export const CRYPTO_STRATEGY_IDS = [
+  "crypto-donchian-breakout",
+  "crypto-vol-target-trend",
+  "crypto-squeeze-breakout",
+  "crypto-btc-rs-breakout",
+] as const;
 export type CryptoStrategyId = (typeof CRYPTO_STRATEGY_IDS)[number];
 
 export const cryptoMarketSchema = z
@@ -32,7 +41,7 @@ export const cryptoTimeframeSchema = z.enum(CRYPTO_TIMEFRAMES);
 
 /** 24/7 전략 공통 거래 제어·리스크 파라미터. */
 const cryptoCommonRiskSchema = z.object({
-  /** 회당 매수 자금 비중(%). */
+  /** 회당 매수 자금 비중(%). 변동성 타깃 전략에서는 최대 투입 비중 상한으로 사용한다. */
   allocationPct: z.number().finite().min(10).max(100).default(80),
   /** 진입가 대비 손절 기준(%). */
   stopLossPct: z.number().finite().min(0.2).max(30).default(2),
@@ -59,6 +68,37 @@ export const cryptoDonchianParamsSchema = cryptoCommonRiskSchema.extend({
   trendEmaBars: z.number().int().min(0).max(240).default(200),
 });
 
+export const cryptoVolTargetTrendParamsSchema = cryptoCommonRiskSchema.extend({
+  fastEmaBars: z.number().int().min(3).max(60).default(12),
+  slowEmaBars: z.number().int().min(10).max(200).default(36),
+  atrBars: z.number().int().min(5).max(60).default(14),
+  /** 목표 일일 변동성(%). 최근 ATR 변동성이 커질수록 투입 비중을 낮춘다. */
+  targetDailyVolPct: z.number().finite().min(0.5).max(10).default(2),
+  /** 변동성 급등 시에도 유지할 최소 매수 비중(%). */
+  minAllocationPct: z.number().finite().min(5).max(100).default(20),
+});
+
+export const cryptoSqueezeBreakoutParamsSchema = cryptoCommonRiskSchema.extend({
+  bandBars: z.number().int().min(10).max(60).default(20),
+  bbStdDev: z.number().finite().min(1).max(3.5).default(2),
+  kcAtrMult: z.number().finite().min(0.5).max(3.5).default(1.5),
+  /** 돌파 직전 몇 봉 이내에 변동성 압축(스퀴즈)이 발생했는지 확인한다. */
+  squeezeLookbackBars: z.number().int().min(1).max(24).default(6),
+  volumeBars: z.number().int().min(5).max(120).default(20),
+  volumeMultiplier: z.number().finite().min(0.5).max(10).default(1.8),
+  trendEmaBars: z.number().int().min(0).max(240).default(100),
+});
+
+export const cryptoBtcRsBreakoutParamsSchema = cryptoCommonRiskSchema.extend({
+  rsBreakoutBars: z.number().int().min(5).max(120).default(36),
+  rsExitBars: z.number().int().min(3).max(60).default(12),
+  rsBreakoutBps: z.number().finite().min(0).max(200).default(20),
+  /** 동일 타임프레임 KRW-BTC 추세 확인 EMA(봉). 0이면 비활성. */
+  btcTrendEmaBars: z.number().int().min(0).max(240).default(50),
+  volumeBars: z.number().int().min(5).max(120).default(20),
+  volumeMultiplier: z.number().finite().min(0.5).max(10).default(1.8),
+});
+
 export const cryptoExecutionSchema = z.object({
   /** 업비트 KRW 마켓 기본 수수료 5bps (0.05%). */
   feeBps: z.number().finite().min(0).max(500).default(5),
@@ -83,11 +123,75 @@ const baseRequestFields = {
   }),
 };
 
-const rawCryptoBacktestRequestSchema = z.object({
-  ...baseRequestFields,
-  strategyId: z.literal("crypto-donchian-breakout"),
-  parameters: cryptoDonchianParamsSchema,
-});
+const rawCryptoBacktestRequestSchema = z.discriminatedUnion("strategyId", [
+  z.object({
+    ...baseRequestFields,
+    strategyId: z.literal("crypto-donchian-breakout"),
+    parameters: cryptoDonchianParamsSchema,
+  }),
+  z.object({
+    ...baseRequestFields,
+    strategyId: z.literal("crypto-vol-target-trend"),
+    parameters: cryptoVolTargetTrendParamsSchema,
+  }),
+  z.object({
+    ...baseRequestFields,
+    strategyId: z.literal("crypto-squeeze-breakout"),
+    parameters: cryptoSqueezeBreakoutParamsSchema,
+  }),
+  z.object({
+    ...baseRequestFields,
+    strategyId: z.literal("crypto-btc-rs-breakout"),
+    parameters: cryptoBtcRsBreakoutParamsSchema,
+  }),
+]);
+
+type RawCryptoBacktestInput = z.infer<typeof rawCryptoBacktestRequestSchema>;
+
+function validateCryptoStrategyInvariants(input: RawCryptoBacktestInput, ctx: z.RefinementCtx): void {
+  if (
+    input.strategyId === "crypto-donchian-breakout" &&
+    input.parameters.exitChannelBars >= input.parameters.breakoutBars
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["parameters", "exitChannelBars"],
+      message: "청산 채널 기간은 돌파 채널 기간보다 짧아야 합니다",
+    });
+  }
+  if (input.strategyId === "crypto-vol-target-trend") {
+    if (input.parameters.fastEmaBars >= input.parameters.slowEmaBars) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["parameters", "fastEmaBars"],
+        message: "단기 EMA 기간은 장기 EMA 기간보다 짧아야 합니다",
+      });
+    }
+    if (input.parameters.minAllocationPct > input.parameters.allocationPct) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["parameters", "minAllocationPct"],
+        message: "최소 매수 비중은 회당 매수 비중 상한보다 클 수 없습니다",
+      });
+    }
+  }
+  if (input.strategyId === "crypto-btc-rs-breakout") {
+    if (input.market === "KRW-BTC") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["market"],
+        message: "BTC 상대강도 돌파 전략은 KRW-BTC 외의 알트코인 마켓에서 사용할 수 있습니다",
+      });
+    }
+    if (input.parameters.rsExitBars >= input.parameters.rsBreakoutBars) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["parameters", "rsExitBars"],
+        message: "상대강도 청산 채널 기간은 돌파 채널 기간보다 짧아야 합니다",
+      });
+    }
+  }
+}
 
 export const cryptoBacktestRequestSchema = rawCryptoBacktestRequestSchema.superRefine((input, ctx) => {
   if (input.startDate > input.endDate) {
@@ -107,17 +211,14 @@ export const cryptoBacktestRequestSchema = rawCryptoBacktestRequestSchema.superR
       message: `백테스트 기간은 최대 ${CRYPTO_MAX_BACKTEST_DAYS}일입니다`,
     });
   }
-  if (input.parameters.exitChannelBars >= input.parameters.breakoutBars) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["parameters", "exitChannelBars"],
-      message: "청산 채널 기간은 돌파 채널 기간보다 짧아야 합니다",
-    });
-  }
+  validateCryptoStrategyInvariants(input, ctx);
 });
 
 export type CryptoBacktestRequest = z.infer<typeof cryptoBacktestRequestSchema>;
 export type CryptoDonchianParams = z.infer<typeof cryptoDonchianParamsSchema>;
+export type CryptoVolTargetTrendParams = z.infer<typeof cryptoVolTargetTrendParamsSchema>;
+export type CryptoSqueezeBreakoutParams = z.infer<typeof cryptoSqueezeBreakoutParamsSchema>;
+export type CryptoBtcRsBreakoutParams = z.infer<typeof cryptoBtcRsBreakoutParamsSchema>;
 
 /** 업비트 원화 마켓 종목 정보. */
 export interface UpbitKrwMarket {
@@ -144,6 +245,12 @@ export type CryptoCandle = z.infer<typeof cryptoCandleSchema>;
 export const CRYPTO_SIGNAL_REASONS = [
   "DONCHIAN_BREAKOUT",
   "DONCHIAN_EXIT",
+  "TREND_EMA_ENTRY",
+  "TREND_EMA_EXIT",
+  "SQUEEZE_BREAKOUT",
+  "SQUEEZE_EXIT",
+  "BTC_RS_BREAKOUT",
+  "BTC_RS_EXIT",
   "STOP_LOSS",
   "TRAILING_STOP",
   "TAKE_PROFIT",
@@ -212,14 +319,41 @@ export type CryptoBacktestResult = z.infer<typeof cryptoBacktestResultSchema>;
 /** 다중 블록 분할 평가 최대 기간(일, 약 6년). */
 export const CRYPTO_MAX_BLOCK_EVALUATION_DAYS = 2200;
 
+const blockDaysField = z
+  .number()
+  .int()
+  .min(30)
+  .max(CRYPTO_MAX_BACKTEST_DAYS)
+  .default(CRYPTO_MAX_BACKTEST_DAYS);
+
 export const cryptoBlockEvaluationRequestSchema = z
-  .object({
-    ...baseRequestFields,
-    strategyId: z.literal("crypto-donchian-breakout"),
-    parameters: cryptoDonchianParamsSchema,
-    /** 블록 1개당 기간(일). 기본 180일. */
-    blockDays: z.number().int().min(30).max(CRYPTO_MAX_BACKTEST_DAYS).default(CRYPTO_MAX_BACKTEST_DAYS),
-  })
+  .discriminatedUnion("strategyId", [
+    z.object({
+      ...baseRequestFields,
+      strategyId: z.literal("crypto-donchian-breakout"),
+      parameters: cryptoDonchianParamsSchema,
+      /** 블록 1개당 기간(일). 기본 180일. */
+      blockDays: blockDaysField,
+    }),
+    z.object({
+      ...baseRequestFields,
+      strategyId: z.literal("crypto-vol-target-trend"),
+      parameters: cryptoVolTargetTrendParamsSchema,
+      blockDays: blockDaysField,
+    }),
+    z.object({
+      ...baseRequestFields,
+      strategyId: z.literal("crypto-squeeze-breakout"),
+      parameters: cryptoSqueezeBreakoutParamsSchema,
+      blockDays: blockDaysField,
+    }),
+    z.object({
+      ...baseRequestFields,
+      strategyId: z.literal("crypto-btc-rs-breakout"),
+      parameters: cryptoBtcRsBreakoutParamsSchema,
+      blockDays: blockDaysField,
+    }),
+  ])
   .superRefine((input, ctx) => {
     if (input.startDate > input.endDate) {
       ctx.addIssue({
@@ -238,13 +372,7 @@ export const cryptoBlockEvaluationRequestSchema = z
         message: `다중 블록 평가 기간은 최대 ${CRYPTO_MAX_BLOCK_EVALUATION_DAYS}일입니다`,
       });
     }
-    if (input.parameters.exitChannelBars >= input.parameters.breakoutBars) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["parameters", "exitChannelBars"],
-        message: "청산 채널 기간은 돌파 채널 기간보다 짧아야 합니다",
-      });
-    }
+    validateCryptoStrategyInvariants(input, ctx);
   });
 export type CryptoBlockEvaluationRequest = z.infer<typeof cryptoBlockEvaluationRequestSchema>;
 

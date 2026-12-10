@@ -8,7 +8,6 @@ import {
   cryptoBlockEvaluationRequestSchema,
   CRYPTO_MAX_BACKTEST_DAYS,
   CRYPTO_MAX_BLOCK_EVALUATION_DAYS,
-  CRYPTO_TIMEFRAMES,
   splitCryptoDateBlocks,
   type CryptoBacktestRequest,
   type CryptoBlockEvaluationDetail,
@@ -154,7 +153,7 @@ function createInitialForm(
   return cryptoBacktestRequestSchema.parse({
     mode: "SINGLE",
     strategyId,
-    market: "KRW-BTC",
+    market: strategyId === "crypto-btc-rs-breakout" ? "KRW-ETH" : "KRW-BTC",
     timeframe: def.defaultTimeframe,
     startDate: daysAgoUtc(30),
     endDate: todayUtc(),
@@ -505,7 +504,7 @@ export function CryptoBacktestsPage() {
               24시간 업비트 KRW 현물 시장의 서로 다른 국면을 검증할 수 있는 기본 전략입니다.
             </p>
           </div>
-          <div className="grid gap-3 md:grid-cols-3">
+          <div className="grid gap-3 md:grid-cols-2">
             {CRYPTO_STRATEGIES.map((strategy) => (
               <Card key={strategy.id}>
                 <CardContent className="flex h-full flex-col items-start gap-2 py-4">
@@ -785,7 +784,7 @@ function CryptoNewEditor({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {CRYPTO_TIMEFRAMES.map((tf) => (
+              {strategy.timeframes.map((tf) => (
                 <SelectItem key={tf} value={tf}>
                   {timeframeLabel(tf)}
                 </SelectItem>
@@ -798,7 +797,7 @@ function CryptoNewEditor({
         <Alert role="status">
           <AlertDescription>
             {timeframeLabel(request.timeframe)} 주기는 거래 빈도가 높아 수수료·슬리피지 부담이 크게
-            누적됩니다. 1시간봉(1h) 사용을 권장합니다.
+            누적됩니다. 1시간봉(1h) 이상 사용을 권장합니다.
           </AlertDescription>
         </Alert>
       ) : null}
@@ -811,15 +810,18 @@ function CryptoNewEditor({
               onValueChange={(value) => {
                 const next = CRYPTO_STRATEGIES.find((item) => item.id === value);
                 if (!next) return;
-                setRequest((prev) =>
-                  cryptoBacktestRequestSchema.parse({
-                    ...prev,
-                    strategyId: next.id,
-                    timeframe: next.timeframes.includes(prev.timeframe)
-                      ? prev.timeframe
-                      : next.defaultTimeframe,
-                    parameters: { ...next.defaults },
-                  }),
+                setRequest(
+                  (prev) =>
+                    ({
+                      ...prev,
+                      strategyId: next.id,
+                      market:
+                        next.id === "crypto-btc-rs-breakout" && prev.market === "KRW-BTC"
+                          ? "KRW-ETH"
+                          : prev.market,
+                      timeframe: next.defaultTimeframe,
+                      parameters: { ...next.defaults },
+                    }) as CryptoBacktestRequest,
                 );
                 setValidation("");
               }}
@@ -1403,7 +1405,7 @@ function CryptoRecentBlockEvaluations() {
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>종목 · 주기</TableHead>
+              <TableHead>전략 · 종목 · 주기</TableHead>
               <TableHead>구간 (블록)</TableHead>
               <TableHead className="text-right">평균 수익률</TableHead>
               <TableHead className="text-right">기간 SD</TableHead>
@@ -1419,7 +1421,8 @@ function CryptoRecentBlockEvaluations() {
                     to={`/backtests/crypto/blocks/${encodeURIComponent(item.id)}`}
                     className="font-medium underline-offset-4 hover:underline"
                   >
-                    {item.request.market} · {timeframeLabel(item.request.timeframe)}
+                    {getCryptoStrategy(item.request.strategyId).name} · {item.request.market} ·{" "}
+                    {timeframeLabel(item.request.timeframe)}
                   </Link>
                 </TableCell>
                 <TableCell className="text-muted-foreground">
