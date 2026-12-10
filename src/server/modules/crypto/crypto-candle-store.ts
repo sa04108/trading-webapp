@@ -234,6 +234,9 @@ export class CryptoCandleStore {
     toMs: number,
     signal?: AbortSignal,
   ): Promise<{ candles: CryptoCandle[]; sha256: string }> {
+    if (timeframe === "1d") {
+      return this.ensureDailyRange(market, fromMs, toMs, signal);
+    }
     const months = listMonthKeys(fromMs, toMs);
     const collected: CryptoCandle[] = [];
     for (const month of months) {

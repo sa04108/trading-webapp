@@ -25,6 +25,8 @@ export interface CryptoPendingOrder {
   signalAtMs: number;
   /** 직전 확정 봉의 거래대금(KRW). 다음 봉 체결 시 참여율 상한 산정에 참고한다. */
   referenceTurnover: number;
+  /** 변동성 타깃 등 동적 비중 전략이 산출한 매수 비중(%). 생략 시 요청의 allocationPct를 사용한다. */
+  allocationPct?: number;
 }
 
 /**
@@ -89,6 +91,8 @@ export interface AdvanceCryptoOptions {
   recordEquityCurve?: boolean;
   /** BTC 일봉 레짐 게이트(btcRegimeEmaDays > 0) 평가에 사용할 KRW-BTC 확정 일봉 목록. */
   btcDailyCandles?: readonly CryptoCandle[];
+  /** BTC 상대강도 전략(crypto-btc-rs-breakout) 평가에 사용할 동일 타임프레임 KRW-BTC 확정 봉 목록. */
+  btcCandles?: readonly CryptoCandle[];
 }
 
 export interface AdvanceCryptoOutput {
@@ -96,6 +100,35 @@ export interface AdvanceCryptoOutput {
   trades: CryptoTrade[];
   equityCurve: { tsMs: number; equity: number }[];
   warnings: string[];
+}
+
+/**
+ * 대상 봉 종료 시각(barEndMs) 이하로 확정된 가장 최근 KRW-BTC 종가를 이진 탐색으로 반환한다.
+ * 미래 봉을 참조하지 않으며 recentCandles 재생과 신규 봉 처리 양쪽에서 동일하게 동작한다.
+ */
+function buildBtcCloseLookup(
+  btcCandles: readonly CryptoCandle[] | undefined,
+): (barEndMs: number) => number | null {
+  if (!btcCandles || btcCandles.length === 0) return () => null;
+  const sorted = [...btcCandles]
+    .filter((bar) => bar.market === "KRW-BTC")
+    .sort((a, b) => a.endMs - b.endMs);
+  if (sorted.length === 0) return () => null;
+  return (barEndMs: number): number | null => {
+    let lo = 0;
+    let hi = sorted.length - 1;
+    let found = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      if (sorted[mid]!.endMs <= barEndMs) {
+        found = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return found >= 0 ? sorted[found]!.close : null;
+  };
 }
 
 /**
@@ -175,10 +208,12 @@ export function advanceCryptoSession(
     }
   }
 
+  const lookupBtcClose = buildBtcCloseLookup(options.btcCandles);
+
   // 기존 최근 봉으로 롤링 지표 상태를 복원한다.
   const signalModel = createCryptoSignalModel(request);
   for (const prior of state.recentCandles) {
-    signalModel.onCandle(prior, false);
+    signalModel.onCandle(prior, false, { btcClose: lookupBtcClose(prior.endMs) });
   }
   if (state.signalCheckpoint) {
     signalModel.restore(state.signalCheckpoint);
@@ -210,7 +245,8 @@ export function advanceCryptoSession(
       if (order.side === "BUY" && !state.holding) {
         const slipped = bar.open * (1 + slipRate);
         const fillPrice = roundToUpbitTick(slipped, "BUY");
-        const allocBudget = state.cash * (params.allocationPct / 100);
+        const effectiveAllocPct = order.allocationPct ?? params.allocationPct;
+        const allocBudget = state.cash * (effectiveAllocPct / 100);
         const liquidityCap =
           Math.min(order.referenceTurnover, bar.turnover) * maxParticipationRate;
         const maxGross = Math.min(allocBudget / (1 + feeRate), liquidityCap);
@@ -292,7 +328,9 @@ export function advanceCryptoSession(
 
     // 3. 확정 봉 기준 시그널 평가
     const tradingEnabled = bar.endMs > signalAfterMs;
-    const decision = signalModel.onCandle(bar, tradingEnabled);
+    const decision = signalModel.onCandle(bar, tradingEnabled, {
+      btcClose: lookupBtcClose(bar.endMs),
+    });
 
     const equity = state.cash + (state.holding ? state.holding.quantity * bar.close : 0);
     if (
@@ -340,7 +378,8 @@ export function advanceCryptoSession(
         isRegimeBullish(bar.startMs) &&
         (state.lastExitAtMs === null || bar.endMs >= state.lastExitAtMs + params.cooldownMinutes * 60_000)
       ) {
-        const budget = state.cash * (params.allocationPct / 100);
+        const effectiveAllocPct = decision.allocationPctOverride ?? params.allocationPct;
+        const budget = state.cash * (effectiveAllocPct / 100);
         if (budget / (1 + feeRate) >= UPBIT_MIN_ORDER_KRW) {
           state.pending = {
             id: `crypto-order-${++state.nextTradeSeq}`,
@@ -348,6 +387,9 @@ export function advanceCryptoSession(
             reason: decision.entry,
             signalAtMs: bar.endMs,
             referenceTurnover: bar.turnover,
+            ...(decision.allocationPctOverride !== undefined
+              ? { allocationPct: decision.allocationPctOverride }
+              : {}),
           };
         }
       }
@@ -376,6 +418,8 @@ export function advanceCryptoSession(
 export interface RunCryptoBacktestOptions {
   /** BTC 일봉 레짐 게이트(btcRegimeEmaDays > 0) 평가에 사용할 KRW-BTC 확정 일봉 목록. */
   btcDailyCandles?: readonly CryptoCandle[];
+  /** BTC 상대강도 전략(crypto-btc-rs-breakout) 평가에 사용할 동일 타임프레임 KRW-BTC 확정 봉 목록. */
+  btcCandles?: readonly CryptoCandle[];
   /** 비용 전(Gross) · 기본(Net) · 슬리피지 2배 비교 산출 여부. 기본 true. */
   includeCostSensitivity?: boolean;
 }
@@ -423,6 +467,7 @@ export function runCryptoBacktest(
     signalAfterMs: startMs,
     recordEquityCurve: true,
     btcDailyCandles: options.btcDailyCandles,
+    btcCandles: options.btcCandles,
   });
 
   if (output.equityCurve.length === 0) {
@@ -508,6 +553,7 @@ export function runCryptoBacktest(
       ? baseResult
       : runCryptoBacktest({ ...request, execution: grossExecution }, scoped, {
           btcDailyCandles: options.btcDailyCandles,
+          btcCandles: options.btcCandles,
           includeCostSensitivity: false,
         });
   const doubleSlippageResult =
@@ -515,6 +561,7 @@ export function runCryptoBacktest(
       ? baseResult
       : runCryptoBacktest({ ...request, execution: doubleSlippageExecution }, scoped, {
           btcDailyCandles: options.btcDailyCandles,
+          btcCandles: options.btcCandles,
           includeCostSensitivity: false,
         });
 

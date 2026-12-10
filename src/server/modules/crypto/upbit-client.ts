@@ -149,6 +149,9 @@ export async function fetchUpbitMinuteCandles(
   toMs: number,
   options: { signal?: AbortSignal; nowMs?: number } = {},
 ): Promise<CryptoCandle[]> {
+  if (timeframe === "1d") {
+    return fetchUpbitDailyCandles(market, fromMs, toMs, options);
+  }
   if (!MARKET_REGEX.test(market)) throw new Error("원화 마켓 코드가 올바르지 않습니다");
   if (!Number.isSafeInteger(fromMs) || !Number.isSafeInteger(toMs) || fromMs > toMs) {
     throw new Error("업비트 캔들 조회 범위가 올바르지 않습니다");

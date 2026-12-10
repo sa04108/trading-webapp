@@ -96,7 +96,7 @@ describe("코인 홀드아웃·워크포워드 기간검증 통합 흐름", () =
     const now = Date.parse("2026-02-01T00:00:00.000Z");
     let fetchCalls = 0;
 
-    const fetcher = async (_market: string, _tf: "5m" | "15m" | "1h", fromMs: number, toMs: number) => {
+    const fetcher = async (_market: string, _tf: string, fromMs: number, toMs: number) => {
       fetchCalls++;
       return candles.filter((c) => c.startMs >= fromMs && c.endMs <= toMs);
     };

@@ -111,6 +111,7 @@ export function timeframeLabel(timeframe: string): string {
   if (timeframe === "5m") return "5분봉";
   if (timeframe === "15m") return "15분봉";
   if (timeframe === "1h") return "1시간봉";
+  if (timeframe === "4h") return "4시간봉";
   if (timeframe === "1d") return "일봉";
   return timeframe;
 }

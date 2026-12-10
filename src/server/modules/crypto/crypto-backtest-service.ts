@@ -280,12 +280,22 @@ export class CryptoBacktestService {
       warmupFromMs,
       endExclusiveMs,
     );
+    const hashes = [sha256];
+    if (request.strategyId === "crypto-btc-rs-breakout") {
+      const btc = await this.candleStore.ensureRange(
+        "KRW-BTC",
+        request.timeframe,
+        warmupFromMs,
+        endExclusiveMs,
+      );
+      hashes.push(btc.sha256);
+    }
     if (request.parameters.btcRegimeEmaDays > 0) {
       const regimeFromMs = startMs - (request.parameters.btcRegimeEmaDays + 10) * DAY_MS;
       const daily = await this.candleStore.ensureDailyRange("KRW-BTC", regimeFromMs, endExclusiveMs);
-      return `${sha256}:${daily.sha256}`;
+      hashes.push(daily.sha256);
     }
-    return sha256;
+    return hashes.join(":");
   }
 
   /** 종료된 실행 설정을 그대로 복제해 새 코인 백테스트를 제출한다. */
@@ -474,8 +484,21 @@ export class CryptoBacktestService {
         );
         if (abort.signal.aborted || this.stopped) continue;
 
+        let btcCandles: CryptoCandle[] | undefined;
         let btcDailyCandles: CryptoCandle[] | undefined;
-        let combinedHash = sha256;
+        const hashes = [sha256];
+        if (request.strategyId === "crypto-btc-rs-breakout") {
+          const btc = await this.candleStore.ensureRange(
+            "KRW-BTC",
+            request.timeframe,
+            warmupFromMs,
+            endExclusiveMs,
+            abort.signal,
+          );
+          if (abort.signal.aborted || this.stopped) continue;
+          btcCandles = btc.candles;
+          hashes.push(btc.sha256);
+        }
         if (request.parameters.btcRegimeEmaDays > 0) {
           const regimeFromMs = startMs - (request.parameters.btcRegimeEmaDays + 10) * DAY_MS;
           const daily = await this.candleStore.ensureDailyRange(
@@ -486,8 +509,9 @@ export class CryptoBacktestService {
           );
           if (abort.signal.aborted || this.stopped) continue;
           btcDailyCandles = daily.candles;
-          combinedHash = `${sha256}:${daily.sha256}`;
+          hashes.push(daily.sha256);
         }
+        const combinedHash = hashes.join(":");
 
         const updated = this.db
           .prepare(
@@ -498,8 +522,8 @@ export class CryptoBacktestService {
         if (updated.changes === 0) continue;
 
         const result = this.inlineExecute
-          ? strategy.runBacktest(request, candles, { btcDailyCandles })
-          : await this.executeInChild(request, candles, abort.signal, btcDailyCandles);
+          ? strategy.runBacktest(request, candles, { btcDailyCandles, btcCandles })
+          : await this.executeInChild(request, candles, abort.signal, btcDailyCandles, btcCandles);
         if (abort.signal.aborted || this.stopped) continue;
 
         const validated = cryptoBacktestResultSchema.parse(result);
@@ -553,6 +577,7 @@ export class CryptoBacktestService {
     candles: readonly CryptoCandle[],
     signal: AbortSignal,
     btcDailyCandles?: readonly CryptoCandle[],
+    btcCandles?: readonly CryptoCandle[],
   ): Promise<CryptoBacktestResult> {
     fs.mkdirSync(this.tempRoot, { recursive: true });
     const candlesPath = path.join(this.tempRoot, `crypto-candles-${randomUUID()}.json`);
@@ -561,6 +586,11 @@ export class CryptoBacktestService {
     if (btcDailyCandles) {
       btcDailyCandlesPath = path.join(this.tempRoot, `crypto-btc-daily-${randomUUID()}.json`);
       fs.writeFileSync(btcDailyCandlesPath, JSON.stringify(btcDailyCandles));
+    }
+    let btcCandlesPath: string | undefined;
+    if (btcCandles) {
+      btcCandlesPath = path.join(this.tempRoot, `crypto-btc-tf-${randomUUID()}.json`);
+      fs.writeFileSync(btcCandlesPath, JSON.stringify(btcCandles));
     }
 
     const ts = import.meta.url.endsWith(".ts");
@@ -587,6 +617,7 @@ export class CryptoBacktestService {
         signal.removeEventListener("abort", onAbort);
         fs.rmSync(candlesPath, { force: true });
         if (btcDailyCandlesPath) fs.rmSync(btcDailyCandlesPath, { force: true });
+        if (btcCandlesPath) fs.rmSync(btcCandlesPath, { force: true });
       };
       const finish = (err?: Error, value?: CryptoBacktestResult) => {
         if (settled) return;
@@ -622,7 +653,7 @@ export class CryptoBacktestService {
           finish(new Error("코인 백테스트 워커가 결과를 반환하기 전에 종료되었습니다."));
         }
       });
-      child.send({ request, candlesPath, btcDailyCandlesPath }, (error) => {
+      child.send({ request, candlesPath, btcDailyCandlesPath, btcCandlesPath }, (error) => {
         if (error) {
           child.kill("SIGKILL");
           finish(error);

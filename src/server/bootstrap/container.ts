@@ -100,7 +100,6 @@ import { ForkedBacktestResultCompleter } from "../modules/backtest/infrastructur
 import { kstDateOf } from "../../runtime/modules/market-data/domain/kst-date.js";
 import { CryptoCandleStore } from "../modules/crypto/crypto-candle-store.js";
 import { CryptoBacktestService } from "../modules/crypto/crypto-backtest-service.js";
-import { CryptoBlockEvaluationService } from "../modules/crypto/crypto-block-evaluation-service.js";
 import { CryptoPaperService } from "../modules/crypto/crypto-paper-service.js";
 
 export interface SystemStatusProviders {
@@ -138,7 +137,6 @@ export interface Container {
   readonly intradayService: IntradayService;
   readonly cryptoCandleStore: CryptoCandleStore;
   readonly cryptoBacktestService: CryptoBacktestService;
-  readonly cryptoBlockEvaluationService: CryptoBlockEvaluationService;
   readonly cryptoPaperService: CryptoPaperService;
   readonly backtestWizardDraftService: BacktestWizardDraftService;
   readonly backtestWizardService: BacktestWizardService;
@@ -627,12 +625,6 @@ export function createContainer(
       });
     },
   });
-  const cryptoBlockEvaluationService = new CryptoBlockEvaluationService({
-    db: database.sqlite,
-    candleStore: cryptoCandleStore,
-    logger,
-    now: () => clock.now(),
-  });
   const cryptoPaperService = new CryptoPaperService({
     db: database.sqlite,
     candleStore: cryptoCandleStore,
@@ -678,7 +670,6 @@ export function createContainer(
     intradayService,
     cryptoCandleStore,
     cryptoBacktestService,
-    cryptoBlockEvaluationService,
     cryptoPaperService,
     backtestWizardDraftService,
     backtestWizardService,
@@ -713,14 +704,12 @@ export function createContainer(
         const tradingClosing = tradingService.close();
         const cryptoPaperClosing = cryptoPaperService.close();
         const cryptoBacktestClosing = cryptoBacktestService.close();
-        const cryptoBlockEvalClosing = cryptoBlockEvaluationService.close();
         tossClient?.close();
         await Promise.all([
           intradayClosing,
           tradingClosing,
           cryptoPaperClosing,
           cryptoBacktestClosing,
-          cryptoBlockEvalClosing,
         ]);
         clearInterval(pruneTimer);
         await collection.filingDiscovery.stop();
