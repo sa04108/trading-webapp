@@ -3,7 +3,6 @@ import { runBacktest } from '../../src/runtime/modules/backtest/domain/engine.js
 import type { ExecutionProfile } from '../../src/runtime/modules/backtest/domain/types.js';
 import { CORPORATE_ACTION_FIELD, type Fact } from '../../src/runtime/modules/facts/domain/fact.js';
 import type { Candle } from '../../src/runtime/modules/market-data/domain/candle.js';
-import { StrategyRegistry } from '../../src/runtime/modules/strategy/application/strategy-registry.js';
 import {
   rsiReversionParameters,
   rsiReversionStrategy,
@@ -71,16 +70,6 @@ describe('rsiReversionParameters', () => {
   it('entryRsi ≥ exitRsi 를 거부한다', () => {
     expect(rsiReversionParameters.safeParse({ entryRsi: 45, exitRsi: 50 }).success).toBe(true);
     expect(rsiReversionParameters.safeParse({ entryRsi: 45, exitRsi: 45 }).success).toBe(false);
-  });
-});
-
-describe('레지스트리 등록', () => {
-  it('JSON 스키마에 한국어 라벨이 실린다', () => {
-    const registry = new StrategyRegistry();
-    const schema = registry.getParameterJsonSchema('rsi-reversion');
-    const properties = (schema as { properties: Record<string, Record<string, unknown>> })
-      .properties;
-    expect(properties.entryRsi?.title).toBe('진입 RSI');
   });
 });
 

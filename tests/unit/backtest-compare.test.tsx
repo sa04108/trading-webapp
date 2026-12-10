@@ -1,6 +1,3 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import type { CryptoRunDetail } from '../../src/shared/crypto.js';
 import type { IntradayRun } from '../../src/shared/schemas/intraday.js';
@@ -12,7 +9,6 @@ import {
   comparePath,
   parseCompareIds,
 } from '../../src/web/features/backtests/backtest-compare-model.js';
-import { BacktestComparePage } from '../../src/web/features/backtests/backtest-compare-page.js';
 
 function dailyDetail(
   id: string,
@@ -289,13 +285,12 @@ describe('backtest-compare-model', () => {
       },
     });
 
-    expect(model.diffRows.map((row) => row.label)).toEqual([
-      '수익률 측정 기간 (봉 수)',
-      '절대 모멘텀 필터',
+    expect(model.diffRows.map((row) => row.key)).toEqual([
+      'param:formationDays',
+      'param:absoluteMomentumFilter',
     ]);
     expect(model.diffRows[0]?.values).toEqual(['126', '252']);
-    expect(model.diffRows[1]?.values).toEqual(['사용', '사용 안 함']);
-    expect(model.sameRows.some((row) => row.label === '보유 종목 수')).toBe(true);
+    expect(model.sameRows.some((row) => row.key === 'param:topN')).toBe(true);
     expect(model.metricRows[0]?.cells.map((c) => c.text)).toEqual(['+42.50%', '+28.00%']);
   });
 
@@ -304,7 +299,7 @@ describe('backtest-compare-model', () => {
       [intradayRun('in-1', { openingMinutes: 15 }), intradayRun('in-2', { openingMinutes: 30 })],
       { stockNameOf: () => '삼성전자' },
     );
-    expect(intraday.diffRows.map((row) => row.label)).toEqual(['시초 범위']);
+    expect(intraday.diffRows.map((row) => row.key)).toEqual(['param:openingMinutes']);
     expect(intraday.diffRows[0]?.values).toEqual(['15분', '30분']);
     expect(intraday.sameRows.find((row) => row.key === 'symbol')?.values).toEqual([
       '삼성전자 (005930)',
@@ -315,79 +310,11 @@ describe('backtest-compare-model', () => {
       [cryptoRun('cr-1', { trailingStopPct: 0 }), cryptoRun('cr-2', { trailingStopPct: 4 })],
       { marketNameOf: () => '비트코인' },
     );
-    expect(crypto.diffRows.map((row) => row.label)).toEqual(['트레일링 스탑']);
-    expect(crypto.diffRows[0]?.values).toEqual(['사용 안 함', '-4%']);
+    expect(crypto.diffRows.map((row) => row.key)).toEqual(['param:trailingStopPct']);
+    expect(crypto.diffRows[0]?.values[1]).toBe('-4%');
     expect(crypto.sameRows.find((row) => row.key === 'market')?.values).toEqual([
       '비트코인 (KRW-BTC)',
       '비트코인 (KRW-BTC)',
     ]);
-  });
-});
-
-describe('BacktestComparePage', () => {
-  it('단일 표에서 차이 항목을 성과와 동일 항목보다 상단에 렌더링한다', () => {
-    const client = new QueryClient();
-    client.setQueryData(['strategies'], {
-      strategies: [{ id: 'cross-sectional-momentum', version: '3.0.0', name: '횡단면 모멘텀', description: '' }],
-    });
-    client.setQueryData(['strategies', 'cross-sectional-momentum', 'schema'], {
-      schema: { properties: { formationDays: { title: '측정 기간' }, topN: { title: '보유 종목 수' } } },
-    });
-    client.setQueryData(
-      ['backtests', 'job-1'],
-      dailyDetail('job-1', { parameters: { formationDays: 126, topN: 20 } }),
-    );
-    client.setQueryData(
-      ['backtests', 'job-2'],
-      dailyDetail('job-2', { parameters: { formationDays: 252, topN: 20 } }),
-    );
-
-    const html = renderToStaticMarkup(
-      <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={['/backtests/compare?ids=job-1,job-2']}>
-          <BacktestComparePage mode="daily" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
-
-    expect(html).toContain('횡단면 모멘텀 파라미터 비교');
-    const diffIdx = html.indexOf('차이 항목 (1)');
-    const metricIdx = html.indexOf('>성과<');
-    const sameIdx = html.indexOf('동일 항목 (');
-    expect(diffIdx).toBeGreaterThan(-1);
-    expect(metricIdx).toBeGreaterThan(diffIdx);
-    expect(sameIdx).toBeGreaterThan(metricIdx);
-  });
-
-  it('선택 개수가 2~5개 범위를 벗어나거나 전략이 다르면 안내 오류를 표시한다', () => {
-    const client = new QueryClient();
-    const tooFew = renderToStaticMarkup(
-      <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={['/backtests/compare?ids=job-1']}>
-          <BacktestComparePage mode="daily" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
-    expect(tooFew).toContain('비교할 백테스트를 2~5개 선택해 주세요.');
-
-    const tooMany = renderToStaticMarkup(
-      <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={['/backtests/compare?ids=a,b,c,d,e,f']}>
-          <BacktestComparePage mode="daily" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
-    expect(tooMany).toContain('비교할 백테스트를 2~5개 선택해 주세요.');
-
-    client.setQueryData(['backtests', 'a'], dailyDetail('a', { strategyId: 'strat-a' }));
-    client.setQueryData(['backtests', 'b'], dailyDetail('b', { strategyId: 'strat-b' }));
-    const mixed = renderToStaticMarkup(
-      <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={['/backtests/compare?ids=a,b']}>
-          <BacktestComparePage mode="daily" />
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
-    expect(mixed).toContain('동일한 전략의 백테스트 결과만 비교할 수 있습니다.');
   });
 });

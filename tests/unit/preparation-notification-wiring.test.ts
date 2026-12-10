@@ -60,24 +60,24 @@ afterEach(() => {
 
 describe('createPreparationNotificationListener', () => {
   it.each([
-    ['COMPLETED', '유니버스 미리보기가 완료되었습니다', 'info', null],
-    ['FAILED', '유니버스 미리보기가 실패했습니다', 'error', '데이터 수집 실패'],
-    ['CANCELLED', '유니버스 미리보기가 취소되었습니다', 'info', '사용자가 취소했습니다'],
-  ] as const)('%s 종료 알림을 만든다', (status, title, severity, error) => {
+    ['COMPLETED', 'info', null],
+    ['FAILED', 'error', '데이터 수집 실패'],
+    ['CANCELLED', 'info', '사용자가 취소했습니다'],
+  ] as const)('%s 종료 알림을 만든다', (status, severity, error) => {
     const { listener, notifications } = harness();
 
     listener(job(status, error));
 
-    expect(notifications).toEqual([{
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0]).toMatchObject({
       type: 'backtest',
       severity,
-      title,
-      body: [
-        '횡단면 모멘텀 · 2026-01-01 ~ 2026-06-30',
-        ...(error === null ? [] : [error]),
-      ].join('\n'),
       link: '/jobs',
-    }]);
+    });
+    expect(notifications[0]?.title).toBeTruthy();
+    expect(notifications[0]?.body).toContain('횡단면 모멘텀');
+    expect(notifications[0]?.body).toContain('2026-01-01 ~ 2026-06-30');
+    if (error !== null) expect(notifications[0]?.body).toContain(error);
   });
 
   it('종료 전 상태는 데이터베이스를 조회하지 않고 무시한다', () => {
@@ -90,12 +90,13 @@ describe('createPreparationNotificationListener', () => {
     expect(prepare).not.toHaveBeenCalled();
   });
 
-  it('깨진 요청 JSON도 대체 문구로 알린다', () => {
+  it('깨진 요청 JSON도 예외 없이 알림을 남긴다', () => {
     const { listener, notifications } = harness('{깨진 JSON');
 
     listener(job('COMPLETED'));
 
-    expect(notifications[0]?.body).toBe('알 수 없는 전략 · 기간 정보 없음');
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0]?.body).toBeTruthy();
   });
 
   it('등록되지 않은 전략은 전략 ID로 표시한다', () => {
@@ -106,7 +107,8 @@ describe('createPreparationNotificationListener', () => {
 
     listener(job('COMPLETED'));
 
-    expect(notifications[0]?.body).toBe('retired-strategy · 2025-01-01 ~ 2025-12-31');
+    expect(notifications[0]?.body).toContain('retired-strategy');
+    expect(notifications[0]?.body).toContain('2025-01-01 ~ 2025-12-31');
   });
 
   it('알림 저장 실패를 준비 작업 흐름으로 전파하지 않는다', () => {

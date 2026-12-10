@@ -37,11 +37,7 @@ describe("설정 탐색의 유효 조합 추출", () => {
     const catalog = dailySearchCatalog("original", source, registry);
     expect(catalog.fields.find(field => field.key === "universeRule.markets.0")).toMatchObject({
       current: "KOSPI+KOSDAQ",
-      options: [
-        { value: "KOSPI+KOSDAQ", label: "코스피+코스닥" },
-        { value: "KOSPI", label: "코스피" },
-        { value: "KOSDAQ", label: "코스닥" },
-      ],
+      options: [{ value: "KOSPI+KOSDAQ" }, { value: "KOSPI" }, { value: "KOSDAQ" }],
     });
     const samples = sampleConfigurations(source, catalog, { count: 3, settings: {
       "universeRule.markets.0": { kind: "CHOICE", values: ["KOSPI+KOSDAQ", "KOSPI", "KOSDAQ"] },

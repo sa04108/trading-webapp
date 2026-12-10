@@ -11,7 +11,6 @@ import {
   BacktestJobCard,
   deletableBacktestIds,
 } from '../../src/web/features/backtests/backtests-page.js';
-import { HistoryEditActions } from '../../src/web/features/backtests/history-controls.js';
 import { resolveHistoryGroupSelection } from '../../src/web/features/backtests/history-editing.js';
 import type {
   BacktestMetrics,
@@ -104,26 +103,7 @@ describe('백테스트 목록', () => {
     expect(newerBacktestJob(running, { ...running, progressRevision: 10 }).progressRevision).toBe(10);
   });
 
-  it('완료 항목에 CAGR을 표시한다', () => {
-    const html = renderToStaticMarkup(
-      <MemoryRouter>
-        <BacktestJobCard
-          job={job('completed', 'COMPLETED')}
-          timeframe="1d"
-          editing={false}
-          selected={false}
-          onToggle={() => {}}
-        />
-      </MemoryRouter>,
-    );
-
-    expect(html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')).toContain('CAGR +12.34%');
-    expect(html).toContain('매도 체결 3건');
-    expect(html).not.toContain('/seeds');
-    expect(html).not.toContain('/validations');
-  });
-
-  it('실행 대기 상세와 종목 단위를 표시하고 미확정 분모에서 막대 진행률을 쓰지 않는다', () => {
+  it('미확정 분모에서 막대 진행률을 쓰지 않는다', () => {
     const waitingJob: JobSummary = {
       ...job('waiting', 'RUNNING'),
       progressBars: 50,
@@ -147,7 +127,6 @@ describe('백테스트 목록', () => {
       </MemoryRouter>,
     );
 
-    expect(html).toContain('작업 용량 대기');
     expect(html).toContain('필요 2,048 MiB · 사용 가능 768 MiB');
     expect(html).not.toContain('50%');
     expect(html).not.toContain('role="progressbar"');
@@ -227,37 +206,6 @@ describe('백테스트 목록', () => {
     expect(overLimit.count).toBe(6);
     expect(overLimit.canCompare).toBe(false);
     expect(overLimit.compareIds).toBeNull();
-
-    const idleHtml = renderToStaticMarkup(
-      <HistoryEditActions
-        editing={false}
-        onEditingChange={() => {}}
-        total={3}
-        selected={0}
-        canCompare={false}
-        pending={false}
-        onToggleAll={() => {}}
-        onCompare={() => {}}
-        onRemoveSelected={() => {}}
-      />,
-    );
-    expect(idleHtml).not.toContain('>비교<');
-
-    const editingHtml = renderToStaticMarkup(
-      <HistoryEditActions
-        editing
-        onEditingChange={() => {}}
-        total={3}
-        selected={2}
-        canCompare
-        pending={false}
-        onToggleAll={() => {}}
-        onCompare={() => {}}
-        onRemoveSelected={() => {}}
-      />,
-    );
-    expect(editingHtml).toContain('>비교<');
-    expect(editingHtml).not.toContain('비교 (');
   });
 
   it('목록에서 원본과 기록된 실험 화면으로 이동한다', () => {

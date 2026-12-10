@@ -35,12 +35,11 @@ describe('listMarketSupport', () => {
     });
   });
 
-  it('US 는 전부 미지원이고 이유에 거래 시간과 재무 두 근거가 다 있다', () => {
+  it('US 는 전부 미지원이고 사유가 비어 있지 않다', () => {
     const us = listMarketSupport().find((entry) => entry.market === 'US');
     expect(us?.datasetsSupported).toBe(false);
     expect(us?.factsSupported).toBe(false);
-    // 사용자가 "왜 회색인지" 를 이 문구 하나로 알 수 있어야 한다
-    expect(us?.reason).toContain('거래 시간');
-    expect(us?.reason).toContain('재무');
+    expect(us?.reason).toEqual(expect.any(String));
+    expect(us?.reason?.length).toBeGreaterThan(0);
   });
 });

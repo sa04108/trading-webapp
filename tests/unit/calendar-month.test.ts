@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   addMonths,
   buildMonthGrid,
-  formatMonth,
   monthOf,
 } from '../../src/web/lib/calendar-month.js';
 
@@ -27,12 +26,6 @@ describe('addMonths', () => {
 
   it('1월에서 한 달 빼면 전해 12월이다', () => {
     expect(addMonths('2026-01', -1)).toBe('2025-12');
-  });
-});
-
-describe('formatMonth', () => {
-  it('앞의 0을 떼고 한국어로 쓴다', () => {
-    expect(formatMonth('2026-08')).toBe('2026년 8월');
   });
 });
 

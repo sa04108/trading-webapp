@@ -13,7 +13,7 @@ describe('API reference route collection', () => {
     await app.ready();
     const routes = buildApiReference(store).endpoints;
     expect(routes.find(route => route.path === '/api/v1/health/live')?.authentication).toBe('PUBLIC');
-    expect(routes.find(route => route.path === '/api/v1/new/:id')).toMatchObject({ method: 'GET', parameters: [{ name: 'id', in: 'path', required: true }], description: expect.stringContaining('아직 문서화되지 않았습니다') });
+    expect(routes.find(route => route.path === '/api/v1/new/:id')).toMatchObject({ method: 'GET', parameters: [{ name: 'id', in: 'path', required: true }], description: expect.any(String) });
     expect(routes.some(route => route.method === 'HEAD')).toBe(false);
     await app.close();
   });

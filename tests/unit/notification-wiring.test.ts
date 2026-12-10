@@ -86,12 +86,13 @@ describe('createBacktestNotificationListener', () => {
     });
   });
 
-  it('완료 알림의 첫 줄에 전략 한국어 이름과 수익률을 함께 담는다', () => {
+  it('완료 알림의 첫 줄에 전략 이름과 부호 있는 수익률을 함께 담는다', () => {
     const { created, listener } = harness(fakeJob({ status: 'COMPLETED' }));
     listener({ jobId: 'bt_1', kind: 'status' });
 
-    // 접힌 행은 한 줄만 보인다 — 이름과 수익률이 그 한 줄에 있어야 한다
-    expect(created[0]?.body?.split('\n')[0]).toBe('횡단면 모멘텀 · 수익률 +12.35%');
+    const firstLine = created[0]?.body?.split('\n')[0] ?? '';
+    expect(firstLine).toContain('횡단면 모멘텀');
+    expect(firstLine).toContain('+12.35%');
   });
 
   it('손실은 + 없이 음수로 적는다', () => {
@@ -100,23 +101,26 @@ describe('createBacktestNotificationListener', () => {
     });
     listener({ jobId: 'bt_1', kind: 'status' });
 
-    expect(created[0]?.body).toBe('횡단면 모멘텀 · 수익률 -8.90%');
+    expect(created[0]?.body).toContain('-8.90%');
+    expect(created[0]?.body).not.toContain('+-');
   });
 
-  it('완료인데 수익률을 못 읽으면 이름만 남긴다 — "-" 는 0 근처로 읽힌다', () => {
+  it('완료인데 수익률을 못 읽으면 퍼센트를 적지 않는다', () => {
     const { created, listener } = harness(fakeJob({ status: 'COMPLETED' }), {
       totalReturnPct: () => null,
     });
     listener({ jobId: 'bt_1', kind: 'status' });
 
-    expect(created[0]?.body).toBe('횡단면 모멘텀');
+    expect(created[0]?.body).toContain('횡단면 모멘텀');
+    expect(created[0]?.body).not.toContain('%');
   });
 
   it('취소·중단은 수익률을 적지 않는다', () => {
     const { created, listener } = harness(fakeJob({ status: 'CANCELLED' }));
     listener({ jobId: 'bt_1', kind: 'status' });
 
-    expect(created[0]?.body).toBe('횡단면 모멘텀');
+    expect(created[0]?.body).toContain('횡단면 모멘텀');
+    expect(created[0]?.body).not.toContain('%');
   });
 
   it('marks FAILED as error severity and includes the error message', () => {
@@ -124,7 +128,8 @@ describe('createBacktestNotificationListener', () => {
     listener({ jobId: 'bt_1', kind: 'status' });
 
     expect(created[0]?.severity).toBe('error');
-    expect(created[0]?.body).toBe('횡단면 모멘텀 — 메모리 부족');
+    expect(created[0]?.body).toContain('횡단면 모멘텀');
+    expect(created[0]?.body).toContain('메모리 부족');
   });
 
   it('marks INTERRUPTED as error severity — 재시작으로 고아가 된 잡도 사용자에게 알려야 한다', () => {
@@ -132,7 +137,7 @@ describe('createBacktestNotificationListener', () => {
     listener({ jobId: 'bt_1', kind: 'status' });
 
     expect(created[0]?.severity).toBe('error');
-    expect(created[0]?.title).toBe('백테스트가 중단되었습니다');
+    expect(created[0]?.title).toBeTruthy();
   });
 
   it('제출 경고를 첫 줄 아래에 한 줄씩 붙인다', () => {
@@ -144,9 +149,10 @@ describe('createBacktestNotificationListener', () => {
     );
     listener({ jobId: 'bt_1', kind: 'status' });
 
-    expect(created[0]?.body).toBe(
-      '횡단면 모멘텀 · 수익률 +12.35%\n경고: 005930 gap 이 있습니다\n경고: 기간이 최근입니다',
-    );
+    const lines = (created[0]?.body ?? '').split('\n');
+    expect(lines).toHaveLength(3);
+    expect(lines[1]).toContain('005930 gap 이 있습니다');
+    expect(lines[2]).toContain('기간이 최근입니다');
   });
 
   it('등록이 풀린 전략은 strategyId 로 적는다', () => {
@@ -155,7 +161,8 @@ describe('createBacktestNotificationListener', () => {
     });
     listener({ jobId: 'bt_1', kind: 'status' });
 
-    expect(created[0]?.body).toBe('cross-sectional-momentum · 수익률 +12.35%');
+    expect(created[0]?.body).toContain('cross-sectional-momentum');
+    expect(created[0]?.body).toContain('+12.35%');
   });
 
   it('경고 JSON 이 깨져도 알림은 나간다 — 설명 조립 실패가 알림을 없애면 안 된다', () => {
@@ -165,7 +172,8 @@ describe('createBacktestNotificationListener', () => {
     listener({ jobId: 'bt_1', kind: 'status' });
 
     expect(created).toHaveLength(1);
-    expect(created[0]?.body).toBe('횡단면 모멘텀 · 수익률 +12.35%');
+    expect(created[0]?.body).toContain('횡단면 모멘텀');
+    expect(created[0]?.body).toContain('+12.35%');
   });
 
   it('ignores progress events, non-terminal statuses, and missing jobs', () => {

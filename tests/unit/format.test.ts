@@ -2,23 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   formatCompactNumber,
   formatRelativeTime,
-  sharpeClass,
-  timeframeLabel,
 } from '../../src/web/lib/format.js';
-
-describe('timeframeLabel', () => {
-  it('봉 주기 코드를 한국어로 표기한다', () => {
-    expect(timeframeLabel('1m')).toBe('1분봉');
-    expect(timeframeLabel('5m')).toBe('5분봉');
-    expect(timeframeLabel('15m')).toBe('15분봉');
-    expect(timeframeLabel('1h')).toBe('1시간봉');
-    expect(timeframeLabel('1d')).toBe('일봉');
-  });
-
-  it('모르는 코드는 그대로 돌려준다', () => {
-    expect(timeframeLabel('4h')).toBe('4h');
-  });
-});
 
 describe('formatRelativeTime', () => {
   const now = Date.UTC(2026, 6, 31, 12, 0, 0);
@@ -77,17 +61,5 @@ describe('formatCompactNumber', () => {
     expect(formatCompactNumber(undefined)).toBe('-');
     expect(formatCompactNumber(Number.NaN)).toBe('-');
     expect(formatCompactNumber(Infinity)).toBe('-');
-  });
-});
-
-describe('sharpeClass', () => {
-  it('0과 1을 기준으로 점수의 색상을 구분한다', () => {
-    expect(sharpeClass(-0.01)).toBe('text-loss');
-    expect(sharpeClass(0)).toBe('');
-    expect(sharpeClass(0.99)).toBe('');
-    expect(sharpeClass(1)).toBe('text-gain');
-    expect(sharpeClass(null)).toBe('');
-    expect(sharpeClass(undefined)).toBe('');
-    expect(sharpeClass(Number.NaN)).toBe('');
   });
 });

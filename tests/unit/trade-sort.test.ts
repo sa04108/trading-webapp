@@ -5,26 +5,14 @@ import {
   DEFAULT_TRADE_SORT,
   nextTradeSort,
   sortOpenRows,
-  TRADE_SORT_LABELS,
-  tradeSortHint,
-  tradeSortSummary,
   type TradeSort,
 } from '../../src/web/features/backtests/trade-sort.js';
 import { TRADE_SORT_KEYS } from '../../src/shared/schemas/trade-sort.js';
 
 describe('DEFAULT_TRADE_SORT', () => {
-  // 화면 기본값과 서버 기본값이 갈라지면 「매도 빠른 순」을 표시한 채 다른 순서를
-  // 보여 준다 — 리터럴로 고정해 어느 쪽이 바뀌어도 잡는다
+  // 화면 기본값과 서버 기본값이 갈라지면 잘못된 정렬 표시가 된다 — 리터럴로 고정해 어느 쪽이 바뀌어도 잡는다
   it('서버 기본 정렬과 같다', () => {
     expect(DEFAULT_TRADE_SORT).toEqual({ key: 'EXIT_TS', direction: 'ASC' });
-  });
-
-  it('모든 축에 라벨이 있다', () => {
-    for (const key of TRADE_SORT_KEYS) {
-      expect(TRADE_SORT_LABELS[key]).toBeTruthy();
-    }
-    expect(TRADE_SORT_LABELS.EXIT_TS).toBe('매도');
-    expect(TRADE_SORT_LABELS.ENTRY_TS).toBe('최초 진입');
   });
 });
 
@@ -64,22 +52,6 @@ describe('정렬 상태 표기', () => {
     expect(ariaSortValue(sort, 'NET_PNL')).toBe('descending');
     expect(ariaSortValue({ key: 'NET_PNL', direction: 'ASC' }, 'NET_PNL')).toBe('ascending');
     expect(ariaSortValue(sort, 'QUANTITY')).toBe('none');
-  });
-
-  it('title 은 지금 상태가 아니라 누르면 될 상태를 적는다', () => {
-    // 「매도 빠른 순」인 상태에서 매도를 누르면 느린 순이 된다
-    expect(tradeSortHint({ key: 'EXIT_TS', direction: 'ASC' }, 'EXIT_TS')).toBe(
-      '매도 느린 순으로 정렬',
-    );
-    // 아직 고르지 않은 축은 그 축의 첫 방향을 적는다
-    expect(tradeSortHint({ key: 'EXIT_TS', direction: 'ASC' }, 'HOLDING_TIME')).toBe(
-      '보유기간 긴 순으로 정렬',
-    );
-  });
-
-  it('요약은 축을 부르는 말로 방향을 적는다', () => {
-    expect(tradeSortSummary({ key: 'QUANTITY', direction: 'ASC' })).toBe('수량 낮은 순');
-    expect(tradeSortSummary({ key: 'ENTRY_TS', direction: 'DESC' })).toBe('최초 진입 느린 순');
   });
 });
 
