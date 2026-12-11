@@ -20,13 +20,19 @@ export interface CryptoSignalContext {
 export interface CryptoSignalCheckpoint {
   /** 기존 모의계좌 체크포인트 JSON 호환을 위한 선택 필드. */
   recoveryRemaining?: number;
-  /** 증분 모의매매에서 EMA 등 재귀 지표의 일괄 백테스트 동등성을 보존하기 위한 상태. */
+  /** 증분 모의매매에서 EMA·Wilder RSI 등 재귀 지표의 일괄 백테스트 동등성을 보존하기 위한 상태. */
   count?: number;
   ema?: number;
   fastEma?: number;
   slowEma?: number;
   btcCount?: number;
   btcEma?: number;
+  rsiChanges?: number;
+  avgGain?: number;
+  avgLoss?: number;
+  prevRsi?: number | null;
+  prevClose?: number | null;
+  oversoldRemaining?: number;
 }
 
 /** 전략 지표가 정상 판단을 시작하기 위해 필요한 최소 워밍업 봉 수. */
@@ -42,6 +48,10 @@ export function cryptoWarmupBars(request: CryptoBacktestRequest): number {
   if (request.strategyId === "crypto-squeeze-breakout") {
     const p = request.parameters;
     return Math.max(p.bandBars + p.squeezeLookbackBars, p.volumeBars, p.trendEmaBars) + 2;
+  }
+  if (request.strategyId === "crypto-oversold-rebound") {
+    const p = request.parameters;
+    return Math.max(p.bandBars, p.rsiPeriod + 1, p.trendEmaBars) + p.reboundWindowBars + 2;
   }
   const p = request.parameters;
   return Math.max(p.rsBreakoutBars, p.rsExitBars, p.volumeBars, p.btcTrendEmaBars) + 2;
@@ -68,6 +78,11 @@ export function createCryptoSignalModel(request: CryptoBacktestRequest) {
   let btcCount = 0;
   let btcEma = 0;
   let prevClose: number | null = null;
+  let rsiChanges = 0;
+  let avgGain = 0;
+  let avgLoss = 0;
+  let prevRsi: number | null = null;
+  let oversoldRemaining = 0;
 
   const highs: number[] = [];
   const lows: number[] = [];
@@ -89,6 +104,12 @@ export function createCryptoSignalModel(request: CryptoBacktestRequest) {
         slowEma,
         btcCount,
         btcEma,
+        rsiChanges,
+        avgGain,
+        avgLoss,
+        prevRsi,
+        prevClose,
+        oversoldRemaining,
       };
     },
     restore(saved: CryptoSignalCheckpoint): void {
@@ -98,6 +119,12 @@ export function createCryptoSignalModel(request: CryptoBacktestRequest) {
       if (typeof saved.slowEma === "number") slowEma = saved.slowEma;
       if (typeof saved.btcCount === "number") btcCount = saved.btcCount;
       if (typeof saved.btcEma === "number") btcEma = saved.btcEma;
+      if (typeof saved.rsiChanges === "number") rsiChanges = saved.rsiChanges;
+      if (typeof saved.avgGain === "number") avgGain = saved.avgGain;
+      if (typeof saved.avgLoss === "number") avgLoss = saved.avgLoss;
+      if (saved.prevRsi !== undefined) prevRsi = saved.prevRsi;
+      if (saved.prevClose !== undefined) prevClose = saved.prevClose;
+      if (typeof saved.oversoldRemaining === "number") oversoldRemaining = saved.oversoldRemaining;
     },
     onCandle(
       candle: CryptoCandle,
@@ -245,6 +272,89 @@ export function createCryptoSignalModel(request: CryptoBacktestRequest) {
           if (squeezeFlags.length > p.squeezeLookbackBars) squeezeFlags.shift();
         }
         prevClose = close;
+        return { entry, exit };
+      }
+
+      if (request.strategyId === "crypto-oversold-rebound") {
+        const p = request.parameters;
+        if (p.trendEmaBars > 0) {
+          ema = count === 1 ? close : ema + (2 / (p.trendEmaBars + 1)) * (close - ema);
+        }
+        if (prevClose !== null) {
+          const diff = close - prevClose;
+          const gain = Math.max(diff, 0);
+          const loss = Math.max(-diff, 0);
+          rsiChanges++;
+          if (rsiChanges <= p.rsiPeriod) {
+            avgGain += gain;
+            avgLoss += loss;
+            if (rsiChanges === p.rsiPeriod) {
+              avgGain /= p.rsiPeriod;
+              avgLoss /= p.rsiPeriod;
+            }
+          } else {
+            avgGain = (avgGain * (p.rsiPeriod - 1) + gain) / p.rsiPeriod;
+            avgLoss = (avgLoss * (p.rsiPeriod - 1) + loss) / p.rsiPeriod;
+          }
+        }
+        const rsi =
+          rsiChanges < p.rsiPeriod
+            ? null
+            : avgGain === 0 && avgLoss === 0
+              ? 50
+              : avgLoss === 0
+                ? 100
+                : 100 - 100 / (1 + avgGain / avgLoss);
+
+        // 미래 정보 차단을 위해 현재 봉 추가 전 직전 N봉 평균·표준편차로 과매도 하단과 회귀 중심선을 판정한다.
+        const prevMid =
+          closes.length >= p.bandBars
+            ? closes.reduce((sum, v) => sum + v, 0) / closes.length
+            : null;
+        const prevStd =
+          prevMid !== null
+            ? Math.sqrt(closes.reduce((sum, v) => sum + (v - prevMid) ** 2, 0) / closes.length)
+            : null;
+        const prevLower =
+          prevMid !== null && prevStd !== null && prevStd > 0
+            ? prevMid - p.zScoreEntry * prevStd
+            : null;
+        const trendFilterOk =
+          p.trendEmaBars === 0 ||
+          (count >= p.trendEmaBars && close >= ema * (1 - p.maxBelowEmaPct / 100));
+
+        const entry: CryptoSignalReason | null =
+          allowEntry &&
+          trendFilterOk &&
+          candle.turnover > 0 &&
+          prevClose !== null &&
+          prevMid !== null &&
+          prevRsi !== null &&
+          rsi !== null &&
+          oversoldRemaining > 0 &&
+          close > candle.open &&
+          close > prevClose &&
+          close < prevMid &&
+          rsi > prevRsi
+            ? "OVERSOLD_REBOUND_ENTRY"
+            : null;
+        const exit: CryptoSignalReason | null =
+          (prevMid !== null && close >= prevMid) || (rsi !== null && rsi >= p.rsiExit)
+            ? "OVERSOLD_REBOUND_EXIT"
+            : null;
+
+        if (entry || exit) {
+          oversoldRemaining = 0;
+        } else if (prevLower !== null && rsi !== null && close <= prevLower && rsi <= p.rsiOversold) {
+          oversoldRemaining = p.reboundWindowBars;
+        } else if (oversoldRemaining > 0) {
+          oversoldRemaining--;
+        }
+
+        closes.push(close);
+        if (closes.length > p.bandBars) closes.shift();
+        prevClose = close;
+        prevRsi = rsi;
         return { entry, exit };
       }
 

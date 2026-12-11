@@ -41,9 +41,19 @@ export const cryptoStrategyVersions: readonly CryptoStrategyRuntimeVersion[] = [
     "crypto-donchian-breakout@1.0.0",
     "crypto-donchian-breakout@1.1.0",
   ]),
-  makeVersion("crypto-vol-target-trend", getCryptoStrategy("crypto-vol-target-trend").version),
-  makeVersion("crypto-squeeze-breakout", getCryptoStrategy("crypto-squeeze-breakout").version),
-  makeVersion("crypto-btc-rs-breakout", getCryptoStrategy("crypto-btc-rs-breakout").version),
+  makeVersion("crypto-vol-target-trend", "1.0.0"),
+  makeVersion("crypto-vol-target-trend", getCryptoStrategy("crypto-vol-target-trend").version, [
+    "crypto-vol-target-trend@1.0.0",
+  ]),
+  makeVersion("crypto-squeeze-breakout", "1.0.0"),
+  makeVersion("crypto-squeeze-breakout", getCryptoStrategy("crypto-squeeze-breakout").version, [
+    "crypto-squeeze-breakout@1.0.0",
+  ]),
+  makeVersion("crypto-btc-rs-breakout", "1.0.0"),
+  makeVersion("crypto-btc-rs-breakout", getCryptoStrategy("crypto-btc-rs-breakout").version, [
+    "crypto-btc-rs-breakout@1.0.0",
+  ]),
+  makeVersion("crypto-oversold-rebound", getCryptoStrategy("crypto-oversold-rebound").version),
 ];
 
 export function latestCryptoStrategyVersion(strategyId: CryptoStrategyId): CryptoStrategyRuntimeVersion {
