@@ -630,9 +630,7 @@ test("새 분봉 전략의 설정을 실행하고 복제한다", async ({ page }
   ];
   for (const strategy of strategies) {
     submitted = undefined;
-    await page.goto("/backtests/intraday");
-    await page.getByText("분봉 전략 소개").click();
-    await page.getByRole("link", { name: `${strategy.name} 백테스트` }).click();
+    await page.goto(`/backtests/intraday/new?strategy=${strategy.id}`);
     await expect(page.getByRole("combobox", { name: "분봉 전략" })).toContainText(strategy.name);
     await expect(page.getByRole("combobox", { name: "봉 주기" })).toContainText(strategy.timeframe);
     for (const field of [...strategy.fields, "하루 최대 진입 (회)", "청산 후 재진입 대기 (분)", "최대 보유 (분)"]) await expect(page.getByLabel(field, { exact: true })).toBeVisible();

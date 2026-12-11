@@ -489,37 +489,6 @@ export function CryptoBacktestsPage() {
           );
         })}
       </HistoryLayout>
-      <details className="space-y-3">
-        <summary className="cursor-pointer font-semibold">코인 전략 소개</summary>
-        <section aria-label="코인 전략" className="space-y-3">
-          <div>
-            <h3 className="font-semibold">코인 전략</h3>
-            <p className="text-sm text-muted-foreground">
-              24시간 업비트 KRW 현물 시장의 서로 다른 국면을 검증할 수 있는 기본 전략입니다.
-            </p>
-          </div>
-          <div className="grid gap-3 md:grid-cols-2">
-            {CRYPTO_STRATEGIES.map((strategy) => (
-              <Card key={strategy.id}>
-                <CardContent className="flex h-full flex-col items-start gap-2 py-4">
-                  <p className="text-xs text-muted-foreground">{strategy.regime}</p>
-                  <h4 className="font-semibold">{strategy.name}</h4>
-                  <p className="text-sm">{strategy.description}</p>
-                  <p className="text-sm text-muted-foreground">{strategy.caution}</p>
-                  <Button asChild size="sm" variant="outline" className="mt-auto">
-                    <Link
-                      to={`/backtests/crypto/new?strategy=${encodeURIComponent(strategy.id)}`}
-                      aria-label={`${strategy.name} 백테스트`}
-                    >
-                      이 전략으로 설정
-                    </Link>
-                  </Button>
-                </CardContent>
-              </Card>
-            ))}
-          </div>
-        </section>
-      </details>
     </div>
   );
 }

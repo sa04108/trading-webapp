@@ -506,49 +506,6 @@ export function IntradayListPage() {
           );
         })}
       </HistoryLayout>
-      <details className="space-y-3">
-        <summary className="cursor-pointer font-semibold">
-          분봉 전략 소개
-        </summary>
-        <section aria-label="분봉 전략" className="space-y-3">
-          <div>
-            <h3 className="font-semibold">분봉 전략</h3>
-            <p className="text-sm text-muted-foreground">
-              서로 다른 장세를 검증할 수 있는 기본 전략입니다. 현재 분봉
-              백테스트에서 사용할 수 있습니다.
-            </p>
-          </div>
-          <div className="grid gap-3 md:grid-cols-2">
-            {INTRADAY_STRATEGIES.map((strategy) => (
-              <Card key={strategy.id}>
-                <CardContent className="flex h-full flex-col items-start gap-2 py-4">
-                  <p className="text-xs text-muted-foreground">
-                    {strategy.regime}
-                  </p>
-                  <h4 className="font-semibold">{strategy.name}</h4>
-                  <p className="text-sm">{strategy.description}</p>
-                  <p className="text-sm text-muted-foreground">
-                    {strategy.caution}
-                  </p>
-                  <Button
-                    asChild
-                    size="sm"
-                    variant="outline"
-                    className="mt-auto"
-                  >
-                    <Link
-                      to={`/backtests/intraday/new?strategy=${strategy.id}`}
-                      aria-label={`${strategy.name} 백테스트`}
-                    >
-                      이 전략으로 설정
-                    </Link>
-                  </Button>
-                </CardContent>
-              </Card>
-            ))}
-          </div>
-        </section>
-      </details>
     </div>
   );
 }
