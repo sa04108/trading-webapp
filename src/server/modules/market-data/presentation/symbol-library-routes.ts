@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { intradaySymbolSchema } from "../../../../shared/schemas/intraday.js";
+import { quoteSymbolSchema } from "../../../../shared/schemas/recent-quotes.js";
 import type { SymbolLibraryService } from "../application/symbol-library-service.js";
 
 export function registerSymbolLibraryRoutes(app: FastifyInstance, service: SymbolLibraryService,
@@ -8,7 +8,7 @@ export function registerSymbolLibraryRoutes(app: FastifyInstance, service: Symbo
   const auth = { preHandler: requireAuth };
   app.get("/symbols/library", auth, async (request) => service.list(request.authUser!.id));
   app.patch("/symbols/library/:symbol", auth, async (request, reply) => {
-    const params = z.object({ symbol: intradaySymbolSchema }).strict().safeParse(request.params);
+    const params = z.object({ symbol: quoteSymbolSchema }).strict().safeParse(request.params);
     const body = z.object({ favorite: z.boolean().optional(), viewed: z.literal(true).optional() }).strict()
       .refine((value) => value.favorite !== undefined || value.viewed === true).safeParse(request.body);
     if (!params.success || !body.success) return reply.code(400).send({ error: "종목 코드와 관심·조회 변경 내용을 확인하세요." });

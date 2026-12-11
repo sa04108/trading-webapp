@@ -25,6 +25,7 @@ import {
 } from "../modules/auth/presentation/auth-routes.js";
 import { registerSymbolRoutes } from "../modules/market-data/presentation/symbol-routes.js";
 import { registerSymbolLibraryRoutes } from "../modules/market-data/presentation/symbol-library-routes.js";
+import { registerRecentQuotesRoutes } from "../modules/market-data/presentation/recent-quotes-routes.js";
 import { registerStrategyRoutes } from "../modules/strategy/presentation/strategy-routes.js";
 import { registerTradingRoutes } from "../modules/trading/presentation/trading-routes.js";
 import { registerCryptoRoutes } from "../modules/crypto/routes.js";
@@ -156,6 +157,7 @@ export async function buildServer(
       registerAuthRoutes(api, authDeps);
       registerSymbolRoutes(api, container.symbolInfoService, requireAuth);
       registerSymbolLibraryRoutes(api, container.symbolLibraryService, requireSession);
+      registerRecentQuotesRoutes(api, container.recentQuotesService, requireSession);
       registerStrategyRoutes(api, container.strategyRegistry, requireAuth);
       registerTradingRoutes(api, container.tradingService, requireAuth, requireSession);
       registerCryptoRoutes(

@@ -5,6 +5,7 @@ import {
   type CryptoTimeframe,
   type UpbitKrwMarket,
 } from "../../../shared/crypto.js";
+import type { QuoteBar, QuoteTimeframe } from "../../../shared/schemas/recent-quotes.js";
 
 const BASE_URL = "https://api.upbit.com/v1";
 const REQUEST_INTERVAL_MS = 130;
@@ -414,4 +415,120 @@ export async function fetchUpbitQuotes(
     }
   }
   return prices;
+}
+
+const UPBIT_CHART_PATHS: Record<QuoteTimeframe, string> = {
+  "1m": "/candles/minutes/1",
+  "5m": "/candles/minutes/5",
+  "10m": "/candles/minutes/10",
+  "15m": "/candles/minutes/15",
+  "30m": "/candles/minutes/30",
+  "1h": "/candles/minutes/60",
+  "4h": "/candles/minutes/240",
+  "1d": "/candles/days",
+  "1w": "/candles/weeks",
+  "1mo": "/candles/months",
+};
+
+/**
+ * 최근 시세 차트용 업비트 캔들 1페이지를 조회한다.
+ * 백테스트용 확정 봉 조회와 달리 진행 중인 최신 봉도 포함한다.
+ */
+export async function fetchUpbitChartCandlesPage(
+  market: string,
+  timeframe: QuoteTimeframe,
+  options: { beforeMs?: number; count?: number; signal?: AbortSignal } = {},
+): Promise<{ bars: QuoteBar[]; nextBeforeMs: number | null }> {
+  if (!MARKET_REGEX.test(market)) throw new Error("원화 마켓 코드가 올바르지 않습니다");
+  const count = Math.max(1, Math.min(200, options.count ?? 200));
+  const query = new URLSearchParams({ market, count: String(count) });
+  if (options.beforeMs !== undefined) {
+    query.set("to", formatUpbitUtcParam(options.beforeMs));
+  }
+  const data = await getJson(`${UPBIT_CHART_PATHS[timeframe]}?${query}`, options.signal);
+  if (!Array.isArray(data) || data.length > 200) {
+    throw new Error("업비트 차트 캔들 응답이 올바르지 않습니다");
+  }
+  const byTime = new Map<number, QuoteBar>();
+  for (const row of data) {
+    if (!isRecord(row) || row.market !== market || typeof row.candle_date_time_utc !== "string") {
+      continue;
+    }
+    const stamp = row.candle_date_time_utc;
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(stamp)) continue;
+    const timeMs = Date.parse(`${stamp}Z`);
+    if (!Number.isFinite(timeMs)) continue;
+    const open = row.opening_price;
+    const high = row.high_price;
+    const low = row.low_price;
+    const close = row.trade_price;
+    const volume = row.candle_acc_trade_volume;
+    if (
+      typeof open !== "number" ||
+      typeof high !== "number" ||
+      typeof low !== "number" ||
+      typeof close !== "number" ||
+      typeof volume !== "number" ||
+      !Number.isFinite(open) ||
+      !Number.isFinite(high) ||
+      !Number.isFinite(low) ||
+      !Number.isFinite(close) ||
+      !Number.isFinite(volume) ||
+      open <= 0 ||
+      low <= 0 ||
+      close <= 0 ||
+      volume < 0 ||
+      high < Math.max(open, close) ||
+      low > Math.min(open, close)
+    ) {
+      continue;
+    }
+    byTime.set(timeMs, { timeMs, open, high, low, close, volume });
+  }
+  const bars = [...byTime.values()].sort((a, b) => a.timeMs - b.timeMs);
+  const nextBeforeMs = data.length >= count && bars.length > 0 ? bars[0]!.timeMs : null;
+  return { bars, nextBeforeMs };
+}
+
+export interface UpbitTickerSummary {
+  price: number;
+  change: number;
+  changePct: number;
+  atMs: number | null;
+}
+
+/** 업비트 원화 마켓의 현재가와 당일 등락액·등락률을 조회한다. */
+export async function fetchUpbitTickerSummary(
+  market: string,
+  signal?: AbortSignal,
+): Promise<UpbitTickerSummary> {
+  if (!MARKET_REGEX.test(market)) throw new Error("원화 마켓 코드가 올바르지 않습니다");
+  const data = await getJson(`/ticker?${new URLSearchParams({ markets: market })}`, signal);
+  if (!Array.isArray(data) || data.length === 0) {
+    throw new Error("업비트 시세를 찾을 수 없습니다");
+  }
+  const row = data[0];
+  if (
+    !isRecord(row) ||
+    row.market !== market ||
+    typeof row.trade_price !== "number" ||
+    !Number.isFinite(row.trade_price) ||
+    row.trade_price <= 0 ||
+    typeof row.signed_change_price !== "number" ||
+    !Number.isFinite(row.signed_change_price) ||
+    typeof row.signed_change_rate !== "number" ||
+    !Number.isFinite(row.signed_change_rate)
+  ) {
+    throw new Error("업비트 시세 응답이 올바르지 않습니다");
+  }
+  const atMs =
+    typeof row.trade_timestamp === "number" && Number.isSafeInteger(row.trade_timestamp) && row.trade_timestamp > 0
+      ? row.trade_timestamp
+      : null;
+  return {
+    price: row.trade_price,
+    change: row.signed_change_price,
+    changePct: row.signed_change_rate * 100,
+    atMs,
+  };
 }
