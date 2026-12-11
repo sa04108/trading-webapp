@@ -5,10 +5,14 @@ import {
   ChevronsLeft,
   ChevronsRight,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { pageNumberLimitForWidth, visiblePageNumbers } from "@/lib/pagination";
+import {
+  pageNumberLimitForContainerWidth,
+  pageNumberLimitForWidth,
+  visiblePageNumbers,
+} from "@/lib/pagination";
 import { cn } from "@/lib/utils";
 
 export interface PaginationProps {
@@ -27,16 +31,39 @@ export interface PaginationProps {
   readonly pending?: boolean;
 }
 
-function usePageNumberLimit(): 5 | 7 | 9 {
-  const [limit, setLimit] = useState<5 | 7 | 9>(5);
+function useContainerPageNumberLimit(
+  navRef: React.RefObject<HTMLElement | null>,
+): number {
+  const [limit, setLimit] = useState<number>(() =>
+    typeof window !== "undefined" ? pageNumberLimitForWidth(window.innerWidth) : 5,
+  );
 
   useEffect(() => {
-    const update = (): void =>
+    const element = navRef.current;
+    const updateFromWidth = (width: number): void => {
+      if (width > 0) {
+        setLimit(pageNumberLimitForContainerWidth(width));
+      } else if (typeof window !== "undefined") {
+        setLimit(pageNumberLimitForWidth(window.innerWidth));
+      }
+    };
+
+    if (element && typeof ResizeObserver !== "undefined") {
+      updateFromWidth(element.clientWidth);
+      const observer = new ResizeObserver((entries) => {
+        const width = entries[0]?.contentRect.width ?? element.clientWidth;
+        updateFromWidth(width);
+      });
+      observer.observe(element);
+      return () => observer.disconnect();
+    }
+
+    const onResize = (): void =>
       setLimit(pageNumberLimitForWidth(window.innerWidth));
-    update();
-    window.addEventListener("resize", update);
-    return () => window.removeEventListener("resize", update);
-  }, []);
+    onResize();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [navRef]);
 
   return limit;
 }
@@ -51,8 +78,9 @@ export function Pagination({
   className,
   pending = false,
 }: PaginationProps) {
+  const navRef = useRef<HTMLElement | null>(null);
   const preservePosition = usePaginationPosition(currentPage, pending);
-  const widthLimit = usePageNumberLimit();
+  const widthLimit = useContainerPageNumberLimit(navRef);
   const maxVisible = Math.max(
     1,
     Math.min(widthLimit, maxPageNumbers ?? widthLimit),
@@ -78,12 +106,13 @@ export function Pagination({
   };
 
   return (
-    <nav data-pagination-controls aria-busy={pending} aria-label={ariaLabel} className={cn("space-y-1.5", className)}>
+    <nav ref={navRef} data-pagination-controls aria-busy={pending} aria-label={ariaLabel} className={cn("w-full space-y-1.5", className)}>
       <div className="flex items-center justify-center gap-1">
         <Button
           type="button"
           variant="outline"
           size="icon"
+          className="shrink-0"
           aria-label="첫 페이지"
           disabled={pending || safeCurrentPage === 0}
           onClick={(event) => changePage(0, event.currentTarget)}
@@ -94,6 +123,7 @@ export function Pagination({
           type="button"
           variant="outline"
           size="icon"
+          className="shrink-0"
           aria-label="이전 페이지"
           disabled={pending || safeCurrentPage === 0}
           onClick={(event) => changePage(safeCurrentPage - 1, event.currentTarget)}
@@ -117,7 +147,7 @@ export function Pagination({
               }
               disabled={pending}
               aria-current={isCurrent ? "page" : undefined}
-              className={cn("text-xs tabular-nums", isCurrent && "font-bold")}
+              className={cn("shrink-0 text-xs tabular-nums", isCurrent && "font-bold")}
               onClick={(event) => changePage(pageIndex, event.currentTarget)}
             >
               {pageNumber}
@@ -129,6 +159,7 @@ export function Pagination({
           type="button"
           variant="outline"
           size="icon"
+          className="shrink-0"
           aria-label="다음 페이지"
           disabled={pending || safeCurrentPage === safePageCount - 1}
           onClick={(event) => changePage(safeCurrentPage + 1, event.currentTarget)}
@@ -139,6 +170,7 @@ export function Pagination({
           type="button"
           variant="outline"
           size="icon"
+          className="shrink-0"
           aria-label="마지막 페이지"
           disabled={pending || safeCurrentPage === safePageCount - 1}
           onClick={(event) => changePage(safePageCount - 1, event.currentTarget)}

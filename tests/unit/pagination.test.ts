@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  pageNumberLimitForContainerWidth,
   pageNumberLimitForWidth,
   pageWindow,
   visiblePageNumbers,
@@ -68,5 +69,21 @@ describe('pageNumberLimitForWidth', () => {
     expect(pageNumberLimitForWidth(640)).toBe(7);
     expect(pageNumberLimitForWidth(1023)).toBe(7);
     expect(pageNumberLimitForWidth(1024)).toBe(9);
+  });
+});
+
+describe('pageNumberLimitForContainerWidth', () => {
+  it('computes the exact number of page buttons that fit alongside the 4 arrow buttons', () => {
+    // 4개 고정 버튼(36px) + 3개 간격(4px) = 156px, 번호 버튼 1개 슬롯 = 40px
+    expect(pageNumberLimitForContainerWidth(320)).toBe(4);
+    expect(pageNumberLimitForContainerWidth(360)).toBe(5);
+    expect(pageNumberLimitForContainerWidth(480)).toBe(8);
+    expect(pageNumberLimitForContainerWidth(800)).toBe(11);
+  });
+
+  it('clamps to at least one button on narrow containers and falls back on non-positive width', () => {
+    expect(pageNumberLimitForContainerWidth(180)).toBe(1);
+    expect(pageNumberLimitForContainerWidth(0)).toBe(5);
+    expect(pageNumberLimitForContainerWidth(-100)).toBe(5);
   });
 });

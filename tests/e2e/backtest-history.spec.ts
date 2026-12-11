@@ -214,7 +214,7 @@ test("전략별 전체 이력에서 정렬·보기·페이지를 전환하고 �
 
   await expect(other.locator("tbody > tr")).toHaveCount(1);
   await expectAlignedHistoryColumns(page);
-  await group.getByRole("button", { name: "다음", exact: true }).click();
+  await group.getByRole("button", { name: "다음 페이지", exact: true }).click();
   await expect(group.locator("tbody > tr")).toHaveCount(2);
   await expect(other.locator("tbody > tr")).toHaveCount(1);
   await expectAlignedHistoryColumns(page);
@@ -301,12 +301,12 @@ test("전체 선택은 펼친 전략의 모든 백테스트 결과를 선택하�
   await group.getByRole("checkbox", { name: "전체 선택", exact: true }).check();
   await expect(group.getByRole("button", { name: "삭제 (12)", exact: true })).toBeEnabled();
   // 페이지를 넘겨도 전략 전체 선택이 유지되고, 개별 해제로 제외한 항목이 반영된다.
-  await group.getByRole("button", { name: "이전", exact: true }).click();
+  await group.getByRole("button", { name: "이전 페이지", exact: true }).click();
   await expect(group.locator("tbody > tr")).toHaveCount(10);
   await expect(group.getByRole("button", { name: "삭제 (12)", exact: true })).toBeEnabled();
   await group.getByRole("checkbox", { name: /백테스트 선택$/ }).first().uncheck();
   await expect(group.getByRole("button", { name: "삭제 (11)", exact: true })).toBeEnabled();
-  await group.getByRole("button", { name: "다음", exact: true }).click();
+  await group.getByRole("button", { name: "다음 페이지", exact: true }).click();
   await expect(group.locator("tbody > tr")).toHaveCount(2);
   await group.getByRole("button", { name: "삭제 (11)", exact: true }).click();
   const dialog = page.getByRole("dialog");
@@ -603,7 +603,7 @@ for (const view of ["table", "cards"] as const) {
     }
     await expect(page.getByRole("checkbox", { name: "현재 페이지 선택", exact: true })).toHaveCount(0);
     // 전략 A의 페이지 전환은 전체 선택을 유지하고, 편집 종료가 전략 B의 선택을 초기화하지 않는다.
-    await first.getByRole("button", { name: "다음", exact: true }).click();
+    await first.getByRole("button", { name: "다음 페이지", exact: true }).click();
     await expect(first.getByRole("button", { name: "삭제 (12)", exact: true })).toBeEnabled();
     await expect(otherSelection).toBeChecked();
     await first.getByRole("button", { name: "완료", exact: true }).click();

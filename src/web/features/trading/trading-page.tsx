@@ -61,14 +61,12 @@ import {
   intradayFirstBacktestDate,
   type IntradayRequest,
   type IntradayRun,
-  type IntradayRunSummary,
   type IntradayTimeframe,
 } from "@shared/schemas/intraday";
 import type { RebalanceInterval } from "@shared/schemas/universe-rule";
 import { DEFAULT_UNIVERSE_MARKETS } from "@shared/universe-markets";
 import { UniverseStageEditor } from "../backtests/universe-stage-editor";
 import { formatUniverseRuleSummary } from "../backtests/universe-summary";
-import type { JobSummary } from "../backtests/types";
 import { PaperNavigation } from "../crypto/paper-navigation";
 import { HoldingPriceDialog } from "./holding-price-dialog";
 import { orderStatusLabel, tradingStatusLabel } from "./status-labels";
@@ -441,7 +439,6 @@ function TradingSession({
   const [draft, setDraft] = useState<TradingSetup | null>(null);
   const [minuteDraft, setMinuteDraft] = useState<IntradayRequest | null>(null);
   const [importedSourceRunId, setImportedSourceRunId] = useState<string | null>(null);
-  const [pickedBacktestId, setPickedBacktestId] = useState<string>("");
   const [initialCashKrw, setInitialCashKrw] = useState(PAPER_TRADING_INITIAL_CASH_KRW);
   const [initialized, setInitialized] = useState<string | null>(null);
   const [draftRevision, setDraftRevision] = useState<number | null>(null);
@@ -454,43 +451,6 @@ function TradingSession({
   const [toggleMode, setToggleMode] = useState<"on" | "off" | null>(null);
   const [holding, setHolding] = useState<{ symbol: string; name: string } | null>(null);
   const [versionParams, setVersionParams] = useState<Record<string, unknown>>({});
-
-  // 선택적 백테스트 불러오기 목록 (생성 모달이 열렸을 때만 조회)
-  const completedDailyQuery = useQuery({
-    queryKey: ["backtests", "completed-for-paper"],
-    queryFn: () => api<{ jobs: JobSummary[] }>("/backtests?sort=createdAt&dir=desc&limit=30&offset=0"),
-    enabled: settingsOpen && creating && mode === "daily",
-  });
-  const completedDailyJobs = (completedDailyQuery.data?.jobs ?? []).filter(
-    (job) => job.status === "COMPLETED",
-  );
-  const completedIntradayQuery = useQuery({
-    queryKey: ["intraday", "runs", "completed-for-paper"],
-    queryFn: () =>
-      api<{ runs: IntradayRunSummary[] }>("/intraday/runs?sort=createdAt&dir=desc&limit=30&offset=0"),
-    enabled: settingsOpen && creating && mode === "intraday",
-  });
-  const completedIntradayRuns = (completedIntradayQuery.data?.runs ?? []).filter(
-    (run) => run.status === "COMPLETED",
-  );
-
-  const importDailySource = useMutation({
-    mutationFn: (jobId: string) =>
-      api<{ setup: TradingSetup | null; strategyName: string; error: string | null }>(
-        `/trading/source/${encodeURIComponent(jobId)}`,
-      ),
-    onSuccess: (res) => {
-      if (!res.setup) {
-        setError(res.error ?? "해당 백테스트 설정을 불러오지 못했습니다.");
-        return;
-      }
-      setDraft(res.setup);
-      setInitialCashKrw(res.setup.budgetKrw);
-      if (!title.trim()) setTitle(res.strategyName);
-      setError(null);
-    },
-    onError: (err) => setError(err instanceof Error ? err.message : "설정을 불러오지 못했습니다."),
-  });
 
   const data = snapshot.data;
   const deployment = hasSelection ? data?.deployment : null;
@@ -560,7 +520,6 @@ function TradingSession({
   const openNew = () => {
     createRequestId.current = crypto.randomUUID();
     setCreating(true);
-    setPickedBacktestId("");
     setError(null);
     setDraftRevision(0);
     setInitialized(contextKey);
@@ -1272,66 +1231,6 @@ function TradingSession({
                 />
               </div>
             </div>
-
-            {/* 선택적 백테스트 불러오기 (생성 시에만 표시, 강제 아님) */}
-            {creating ? (
-              <div className="rounded-lg border bg-muted/30 p-3.5">
-                <div className="flex flex-wrap items-end gap-2">
-                  <div className="min-w-[14rem] flex-1 space-y-1.5">
-                    <Label htmlFor="import-backtest-select" className="text-xs">
-                      완료된 백테스트에서 설정 불러오기 (선택)
-                    </Label>
-                    <select
-                      id="import-backtest-select"
-                      className="w-full rounded-md border bg-background px-3 py-2 text-sm"
-                      value={pickedBacktestId}
-                      disabled={write.isPending || importDailySource.isPending}
-                      onChange={(e) => setPickedBacktestId(e.target.value)}
-                    >
-                      <option value="">직접 설정하거나 기존 백테스트를 선택하세요</option>
-                      {mode === "daily"
-                        ? completedDailyJobs.map((job) => (
-                            <option key={job.id} value={job.id}>
-                              {job.strategyId} · {job.request.period.from} ~ {job.request.period.to}
-                            </option>
-                          ))
-                        : completedIntradayRuns.map((run) => (
-                            <option key={run.id} value={run.id}>
-                              {getIntradayStrategy(run.request.strategyId).name} ·{" "}
-                              {run.request.symbol} ({run.request.timeframe}) ·{" "}
-                              {run.request.period.from} ~ {run.request.period.to}
-                            </option>
-                          ))}
-                    </select>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={!pickedBacktestId || importDailySource.isPending}
-                    onClick={() => {
-                      if (!pickedBacktestId) return;
-                      if (mode === "daily") {
-                        importDailySource.mutate(pickedBacktestId);
-                      } else {
-                        const matched = completedIntradayRuns.find((r) => r.id === pickedBacktestId);
-                        if (matched) {
-                          setMinuteDraft(matched.request);
-                          setInitialCashKrw(Math.round(matched.request.initialCash));
-                          setImportedSourceRunId(matched.id);
-                          setError(null);
-                        }
-                      }
-                    }}
-                  >
-                    설정 불러오기
-                  </Button>
-                </div>
-                <p className="mt-1.5 text-xs text-muted-foreground">
-                  불러온 뒤에도 아래의 모든 파라미터와 자금·리스크 값을 자유롭게 수정할 수 있습니다.
-                </p>
-              </div>
-            ) : null}
 
             {mode === "intraday" && minuteDraft && minuteStrategy ? (
               <fieldset

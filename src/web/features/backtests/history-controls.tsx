@@ -1,4 +1,4 @@
-import { usePaginationPosition } from "@/components/use-pagination-position";
+import { Pagination } from "@/components/pagination";
 import { useCallback, type ReactNode } from "react";
 import { useSearchParams } from "react-router";
 import {
@@ -332,37 +332,16 @@ export function HistoryPager({
   pending?: boolean;
   onPage: (page: number) => void;
 }) {
-  const preservePosition = usePaginationPosition(page, pending);
   const pages = Math.max(1, Math.ceil(total / limit));
   return (
-    <nav
-      data-pagination-controls
-      aria-busy={pending}
-      aria-label={`${strategyName} 이력 페이지`}
-      className="flex items-center justify-between gap-2 text-xs text-muted-foreground"
-    >
-      <span>
-        {total}건 · {page} / {pages}
-      </span>
-      <div className="flex gap-2">
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={pending || page <= 1}
-          onClick={(event) => { preservePosition(event.currentTarget); onPage(page - 1); }}
-        >
-          이전
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={pending || page >= pages}
-          onClick={(event) => { preservePosition(event.currentTarget); onPage(page + 1); }}
-        >
-          다음
-        </Button>
-      </div>
-    </nav>
+    <Pagination
+      currentPage={page - 1}
+      pageCount={pages}
+      onPageChange={(nextIndex) => onPage(nextIndex + 1)}
+      ariaLabel={`${strategyName} 이력 페이지`}
+      total={{ count: total, unit: "건" }}
+      pending={pending}
+    />
   );
 }
 
