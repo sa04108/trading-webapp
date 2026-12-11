@@ -1,19 +1,18 @@
-import { Link } from "react-router";
-import { Button } from "@/components/ui/button";
+import {
+  StrategyTrackTabs,
+  TargetModeBadge,
+  type StrategyTrack,
+} from "@/components/strategy-track-tabs";
 
-export function PaperNavigation({ mode }: { mode: "stock" | "crypto" }) {
+/** 모의투자 상단 공통 헤더 — 백테스트 헤더와 동일한 3트랙 탭과 대상 방식 배지를 제공한다. */
+export function PaperNavigation({ mode }: { mode: StrategyTrack }) {
   return (
-    <nav aria-label="모의투자 구분" className="flex gap-2">
-      <Button size="sm" variant={mode === "stock" ? "default" : "outline"} asChild>
-        <Link to="/trading" aria-current={mode === "stock" ? "page" : undefined}>
-          주식 모의투자
-        </Link>
-      </Button>
-      <Button size="sm" variant={mode === "crypto" ? "default" : "outline"} asChild>
-        <Link to="/trading/crypto" aria-current={mode === "crypto" ? "page" : undefined}>
-          코인 모의투자
-        </Link>
-      </Button>
-    </nav>
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <h2 className="text-lg font-semibold whitespace-nowrap">모의투자</h2>
+        <StrategyTrackTabs scope="trading" current={mode} />
+      </div>
+      <TargetModeBadge track={mode} />
+    </div>
   );
 }

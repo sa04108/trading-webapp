@@ -25,6 +25,7 @@ import { useEffect, useMemo, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 import { BacktestHeader, NewBacktestButton } from "../backtests/backtest-header";
+import { BacktestEditorShell } from "../backtests/backtest-editor-shell";
 import { BacktestProgressCard } from "../backtests/backtest-progress-card";
 import {
   HistoryPager,
@@ -625,39 +626,20 @@ function IntradayNewEditor({ initialRequest, cloneError }: { initialRequest: Int
     n: number,
   ) => setRequest((r) => ({ ...r, execution: { ...r.execution, [key]: n } }));
   return (
-    <div className="space-y-4">
-      <BacktestHeader mode="intraday" title="새 백테스트" />
-      <p className="text-sm text-muted-foreground">
-        토스 제공 시세 (거래소 구성 미확인), 수정주가 미적용. 필요한 데이터는
-        실행 시 자동으로 준비합니다.
-      </p>
-      <ErrorAlert
-        error={
-          cloneError ||
-          submit.error ||
-          (validation ? new Error(validation) : null)
-        }
-      />
-      <SymbolSearch
-        value={request.symbol}
-        onChange={(symbol) => setRequest((r) => ({ ...r, symbol }))}
-      />
-      <RangeFields
-        from={request.period.from}
-        to={request.period.to}
-        timeframe={request.timeframe}
-        permittedTimeframes={strategy.timeframes}
-        setFrom={(from) =>
-          setRequest((r) => ({ ...r, period: { ...r.period, from } }))
-        }
-        setTo={(to) =>
-          setRequest((r) => ({ ...r, period: { ...r.period, to } }))
-        }
-        setTimeframe={(timeframe) => setRequest((r) => ({ ...r, timeframe }))}
-        max={yesterday()}
-      />
-      <Card>
-        <CardContent className="space-y-3 py-4">
+    <BacktestEditorShell
+      mode="intraday"
+      subtitle="토스 제공 시세 (거래소 구성 미확인), 수정주가 미적용. 필요한 데이터는 실행 시 자동으로 준비합니다."
+      alerts={
+        <ErrorAlert
+          error={
+            cloneError ||
+            submit.error ||
+            (validation ? new Error(validation) : null)
+          }
+        />
+      }
+      strategySection={
+        <>
           <Field label="분봉 전략">
             <Select
               value={request.strategyId}
@@ -693,17 +675,8 @@ function IntradayNewEditor({ initialRequest, cloneError }: { initialRequest: Int
           </p>
           <p className="text-sm text-muted-foreground">{strategy.caution}</p>
           <p className="text-xs text-muted-foreground">
-            전략 변경 시 지표·손절·익절 파라미터에 해당 전략의 기본값을
-            적용합니다.
-          </p>
-          <p className="text-sm text-muted-foreground">
-            지표는 매일 초기화합니다. 09:00~15:20, 진입 마감 15:10, 청산 신호
-            15:15. 청산 미체결 시 보유 상태로 해당 일에 시뮬레이션을 중단합니다.
-          </p>
-          <p className="text-sm text-muted-foreground">
-            하루 진입 횟수는 실제 포지션을 연 횟수이며 부분 체결은 한 번으로 셉니다.
-            재진입 대기는 전량 청산 후 시작합니다. 최대 보유 시간은 확정된 1분봉에서 확인한 뒤
-            설정된 지연을 적용해 청산하므로 정확한 보유 시간을 보장하지 않습니다.
+            전략 변경 시 지표·손절·익절 파라미터에 해당 전략의 기본값을 적용합니다.
+            지표는 매일 초기화합니다(09:00~15:20, 진입 마감 15:10, 청산 신호 15:15).
           </p>
           <div className="grid gap-3 sm:grid-cols-3">
             {[...INTRADAY_TRADE_CONTROL_FIELDS, ...strategy.fields].map((field) => (
@@ -718,6 +691,37 @@ function IntradayNewEditor({ initialRequest, cloneError }: { initialRequest: Int
                 )}
               </div>
             ))}
+          </div>
+        </>
+      }
+      targetSection={
+        <>
+          <SymbolSearch
+            value={request.symbol}
+            onChange={(symbol) => setRequest((r) => ({ ...r, symbol }))}
+          />
+          <RangeFields
+            from={request.period.from}
+            to={request.period.to}
+            timeframe={request.timeframe}
+            permittedTimeframes={strategy.timeframes}
+            setFrom={(from) =>
+              setRequest((r) => ({ ...r, period: { ...r.period, from } }))
+            }
+            setTo={(to) =>
+              setRequest((r) => ({ ...r, period: { ...r.period, to } }))
+            }
+            setTimeframe={(timeframe) => setRequest((r) => ({ ...r, timeframe }))}
+            max={yesterday()}
+          />
+        </>
+      }
+      executionSection={
+        <>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {numberField("초기 자금 (원)", request.initialCash, (n) =>
+              setRequest((r) => ({ ...r, initialCash: n })),
+            )}
             {numberField(
               "투자 비율 (%)",
               request.parameters.allocationPct,
@@ -735,78 +739,95 @@ function IntradayNewEditor({ initialRequest, cloneError }: { initialRequest: Int
               (n) => params("takeProfitPct", n),
               "0.1",
             )}
-            {numberField("초기 자금 (원)", request.initialCash, (n) =>
-              setRequest((r) => ({ ...r, initialCash: n })),
-            )}
           </div>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardContent className="space-y-3 py-4">
-          <h3 className="font-semibold">체결 및 비용 가정</h3>
-          <p className="text-sm text-muted-foreground">
-            수수료와 비용은 수정 가능한 모의 가정입니다.
-          </p>
-          <div className="grid gap-3 sm:grid-cols-3">
-            {numberField(
-              "수수료 (bps)",
-              request.execution.commissionBps,
-              (n) => execution("commissionBps", n),
-              "0.1",
-            )}
-            {numberField(
-              "세금 (bps)",
-              request.execution.taxBps,
-              (n) => execution("taxBps", n),
-              "0.1",
-            )}
-            {numberField(
-              "슬리피지 (bps)",
-              request.execution.slippageBps,
-              (n) => execution("slippageBps", n),
-              "0.1",
-            )}
-            {numberField("지연 (ms)", request.execution.latencyMs, (n) =>
-              execution("latencyMs", n),
-            )}
-            {numberField(
-              "주문 만료 (분)",
-              request.execution.orderExpiryMinutes,
-              (n) => execution("orderExpiryMinutes", n),
-            )}
-            {numberField(
-              "거래량 참여 한도 (%)",
-              request.execution.maxParticipationPct,
-              (n) => execution("maxParticipationPct", n),
-              "0.1",
-            )}
+          <div className="space-y-3 border-t pt-4">
+            <div>
+              <h4 className="text-sm font-semibold">체결 및 비용 가정</h4>
+              <p className="text-xs text-muted-foreground">
+                수수료와 비용은 수정 가능한 모의 가정입니다.
+              </p>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              {numberField(
+                "수수료 (bps)",
+                request.execution.commissionBps,
+                (n) => execution("commissionBps", n),
+                "0.1",
+              )}
+              {numberField(
+                "세금 (bps)",
+                request.execution.taxBps,
+                (n) => execution("taxBps", n),
+                "0.1",
+              )}
+              {numberField(
+                "슬리피지 (bps)",
+                request.execution.slippageBps,
+                (n) => execution("slippageBps", n),
+                "0.1",
+              )}
+              {numberField("지연 (ms)", request.execution.latencyMs, (n) =>
+                execution("latencyMs", n),
+              )}
+              {numberField(
+                "주문 만료 (분)",
+                request.execution.orderExpiryMinutes,
+                (n) => execution("orderExpiryMinutes", n),
+              )}
+              {numberField(
+                "거래량 참여 한도 (%)",
+                request.execution.maxParticipationPct,
+                (n) => execution("maxParticipationPct", n),
+                "0.1",
+              )}
+            </div>
           </div>
-        </CardContent>
-      </Card>
-      <Button
-        disabled={submit.isPending}
-        onClick={() => {
-          const parsed = intradayRunRequestSchema.safeParse(request);
-          if (!parsed.success) {
-            setValidation(
-              parsed.error.issues.map((i) => i.message).join(" · "),
-            );
-            return;
-          }
-          if (request.period.to > yesterday()) {
-            setValidation(
-              "백테스트 종료일은 KST 기준 어제까지 지정하세요.",
-            );
-            return;
-          }
-          setValidation("");
-          submit.mutate(parsed.data);
-        }}
-      >
-        {submit.isPending ? <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" aria-hidden /> : null}
-        {submit.isPending ? "실행 요청 중…" : "백테스트 실행"}
-      </Button>
-    </div>
+        </>
+      }
+      reviewSection={
+        <>
+          <dl className="divide-y text-sm">
+            {[
+              ["전략", strategy.name],
+              ["대상 종목", request.symbol || "미선택"],
+              ["봉 주기", `${Number.parseInt(request.timeframe, 10)}분`],
+              ["기간", `${request.period.from} ~ ${request.period.to}`],
+              ["초기 자금", formatKrw(request.initialCash)],
+              ["손절 / 익절", `${request.parameters.stopLossPct}% / ${request.parameters.takeProfitPct}%`],
+            ].map(([label, value]) => (
+              <div key={label} className="flex justify-between gap-3 py-2">
+                <dt className="text-muted-foreground">{label}</dt>
+                <dd className="text-right font-medium tabular-nums">{value}</dd>
+              </div>
+            ))}
+          </dl>
+          <Button
+            className="w-full"
+            disabled={submit.isPending}
+            onClick={() => {
+              const parsed = intradayRunRequestSchema.safeParse(request);
+              if (!parsed.success) {
+                setValidation(
+                  parsed.error.issues.map((i) => i.message).join(" · "),
+                );
+                return;
+              }
+              if (request.period.to > yesterday()) {
+                setValidation(
+                  "백테스트 종료일은 KST 기준 어제까지 지정하세요.",
+                );
+                return;
+              }
+              setValidation("");
+              submit.mutate(parsed.data);
+            }}
+          >
+            {submit.isPending ? <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" aria-hidden /> : null}
+            {submit.isPending ? "실행 요청 중…" : "백테스트 실행"}
+          </Button>
+        </>
+      }
+    />
   );
 }
 function ResultChart({
@@ -897,7 +918,7 @@ function IntradayResult({ id }: { id: string }) {
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-lg font-semibold">{getIntradayStrategy(r.request.strategyId).name}</h2>
           {r.status !== "COMPLETED" ? <span className="text-sm text-muted-foreground">{statusLabel[r.status]}</span> : null}
-          {completed && result ? <Button variant="outline" onClick={() => void navigate(`/trading?sourceRunId=${encodeURIComponent(id)}`, { state: { tradingRequestId: crypto.randomUUID() } })}>이 설정으로 매매 준비</Button> : null}
+          {completed && result ? <Button variant="outline" onClick={() => void navigate(`/trading/intraday?sourceRunId=${encodeURIComponent(id)}`, { state: { tradingRequestId: crypto.randomUUID() } })}>이 설정으로 매매 준비</Button> : null}
           <div className={cn("flex flex-wrap items-center gap-2", active(r.status) ? "ml-auto" : "w-full justify-end sm:ml-auto sm:w-auto")}>
             {active(r.status) ? <Button variant="outline" className="h-11" disabled={cancel.isPending} onClick={() => cancel.mutate()}>실행 취소</Button> :
               <ResultActions onClone={() => clone.mutate()} clonePending={clone.isPending} searchHref={`/backtests/intraday/${encodeURIComponent(id)}/search`}

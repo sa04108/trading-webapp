@@ -1,7 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 
-/** 유효한 조회 기간을 선택한 뒤 데이터 준비 단계로 이동한다. */
+/** 단일 페이지 4섹션 구조에서 기간 입력 후 투자 대상(유니버스) 섹션이 표시되는지 확인한다. */
 export async function advanceFromPeriod(page: Page): Promise<void> {
-  await page.getByRole('button', { name: '다음', exact: true }).click();
-  await expect(page).toHaveURL(/\/backtests\/new\/universe\?wizard=[^&]+$/);
+  await expect(page.locator('#section-target')).toBeVisible();
 }

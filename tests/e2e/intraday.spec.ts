@@ -952,7 +952,7 @@ test("완료된 분봉 결과에서 모의투자 설정을 자동으로 연다",
   });
   await page.route("**/api/v1/trading?**", (route) => route.fulfill({ json: snapshot }));
   await page.route("**/api/v1/trading", (route) => route.fulfill({ json: { ...snapshot, deployment: null } }));
-  await page.route("**/api/v1/trading/presets", (route) => route.fulfill({ json: { presets: [{ id: "paper-minute", title: "분봉 전략", status: "INACTIVE" }] } }));
+  await page.route("**/api/v1/trading/presets", (route) => route.fulfill({ json: { presets: [{ id: "paper-minute", title: "분봉 전략", status: "INACTIVE", kind: "intraday", timeframe: "5m", strategyId: "intraday-orb", symbol: "005930" }] } }));
   await page.route("**/api/v1/trading/strategies", (route) => route.fulfill({ json: { strategies: [] } }));
   await page.goto("/backtests/intraday/done");
   await page.getByRole("button", { name: "이 설정으로 매매 준비" }).click();
@@ -960,10 +960,8 @@ test("완료된 분봉 결과에서 모의투자 설정을 자동으로 연다",
   const sourceUrl = page.url();
   await page.reload();
   await expect(page).toHaveURL(/presetId=paper-minute/);
-  const dialog = page.getByRole("dialog", { name: "매매 설정" });
-  await expect(dialog).toContainText("005930");
-  await expect(dialog).toContainText("2.0.0");
-  await expect(dialog).toContainText("2024-01-02 ~ 2024-12-20");
+  const dialog = page.getByRole("dialog", { name: "모의투자 설정" });
+  await expect(dialog.getByLabel("종목 (이름 또는 6자리 코드)")).toHaveValue("005930");
   expect(requests).toHaveLength(2);
   expect(requests[0]).toEqual({ sourceRunId: "done", requestId: expect.any(String) });
   expect(requests[1]).toEqual(requests[0]);
@@ -993,10 +991,9 @@ for (const timeframe of ["1d", "5m"] as const) {
     await page.route("**/api/v1/trading/presets", (route) => route.fulfill({ json: { presets: [] } }));
     await page.route("**/api/v1/trading/strategies", (route) => route.fulfill({ json: { strategies: [] } }));
     await page.goto("/trading?sourceRunId=done");
-    await page.getByRole("button", { name: "새 모의투자" }).click();
-    const dialog = page.getByRole("dialog", { name: "매매 설정" });
-    await expect(dialog).toContainText("005930");
-    await expect(dialog).toContainText("고정 체결 조건");
-    await expect(dialog).not.toContainText("000660");
+    await expect(page).toHaveURL(/\/trading\/intraday\?sourceRunId=done/);
+    const dialog = page.getByRole("dialog", { name: "새 모의투자 설정" });
+    await expect(dialog.getByLabel("종목 (이름 또는 6자리 코드)")).toHaveValue("005930");
+    await expect(dialog.getByLabel("종목 (이름 또는 6자리 코드)")).not.toHaveValue("000660");
   });
 }

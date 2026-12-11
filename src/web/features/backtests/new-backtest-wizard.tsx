@@ -6,17 +6,9 @@ import {
   Navigate,
   useLocation,
   useNavigate,
-  useParams,
 } from "react-router";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -64,18 +56,7 @@ import type { BacktestWizardJob } from "../../../shared/schemas/backtest-wizard-
 import type { UniverseRule } from "../../../shared/schemas/universe-rule.js";
 import { MAX_RANDOM_SEED } from "../../../shared/schemas/backtest-request.js";
 import type { BacktestRequestBody } from "./types";
-import {
-  navigableStepLimit,
-  reachableStepFromUrl,
-  REVIEW_STEP,
-  RUN_STEP,
-  stepBlocker,
-  stepIndexOf,
-  stepJumpBlockReason,
-  stepSlug,
-  WIZARD_STEPS,
-  type StepGateState,
-} from "./wizard-steps";
+import { BacktestEditorShell } from "./backtest-editor-shell";
 import {
   loadBacktestWizardDraft,
   saveBacktestWizardDraftStep,
@@ -178,18 +159,6 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
   const wizardId = wizard.id;
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const params = useParams();
-  const location = useLocation();
-  /** URL 이 가리키는 단계. null 은 모르는 slug 다 */
-  const urlStep = stepIndexOf(params.step);
-  /**
-   * 이 세션에서 위저드가 스스로 이동해 도달한 가장 앞 단계. 게이트가 뒤늦게 무너져도
-   * (유니버스 미리보기가 무효화한 `['symbols']` 재조회가 재무 게이트를 뒤집는 식으로)
-   * 서 있던 자리에서 밀려나지 않게 하는 근거다 — 판정 규칙은 `reachableStepFromUrl` 에 있다.
-   */
-  const [traversed, setTraversed] = useState(0);
-  /** 검토 화면을 눈으로 지났는지 — 제출 화면에 URL 로 바로 들어오는 길을 막는다 */
-  const [reviewPassed, setReviewPassed] = useState(false);
   const [strategyId, setStrategyId] = useState<string | null>(null);
   const [parameters, setParameters] = useState<Record<string, string>>({});
   /**
@@ -407,17 +376,8 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
       setSlippageProfileId(saved.capital.slippageProfileId);
       setRandomSeed(saved.capital.randomSeed);
     }
-    if (hasStoredWizardDraft) {
-      // 작업 목록의 링크가 오래됐어도 서버가 마지막으로 저장한 단계에서 재개한다.
-      const restoredStep = stepIndexOf(wizard.currentStep) ?? 0;
-      setTraversed(Math.min(restoredStep, REVIEW_STEP));
-      setReviewPassed(restoredStep === RUN_STEP);
-      if (urlStep !== restoredStep) {
-        void navigate({ pathname: `/backtests/new/${stepSlug(restoredStep)}`, search: location.search }, { replace: true });
-        // URL 이동까지 끝나야 복원 완료다. 이전 URL이 실행 단계의 검토 통과를 지우지 않게 한다.
-        return;
-      }
-      if (sourceJobId !== null) prefilledFrom.current = sourceJobId;
+    if (hasStoredWizardDraft && sourceJobId !== null) {
+      prefilledFrom.current = sourceJobId;
     }
     setRestoredWizardDraftContext(wizardId);
   }, [
@@ -430,10 +390,6 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
     strategies.data,
     strategies.isError,
     sourceJobId,
-    urlStep,
-    wizard.currentStep,
-    navigate,
-    location.search,
   ]);
   useEffect(() => {
     if (strategyId === null || paramSpecs.length === 0) return;
@@ -621,33 +577,6 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
     },
   });
 
-  // 단계 게이트가 보는 값만 모아 넘긴다 — 규칙은 wizard-steps.ts 한 곳에 있다
-  // preview가 확정한 종목만 서버의 실제 재무 행으로 판정한다. 구 서버가 이 필드를
-  // 내리지 않으면 undefined로 남겨 근거 없이 "재무 없음"으로 단정하지 않는다.
-  const symbolsWithFacts = currentPreviewResult?.fundamentalSymbols;
-  const gate: StepGateState = {
-    strategyId,
-    from,
-    to,
-    initialCash,
-    universePreviewOk,
-    requiresFundamentals: selectedStrategy?.requiresFundamentals,
-    symbolsWithFacts,
-    unionSymbols,
-  };
-  const reachable = reachableStepFromUrl(gate, { traversed, reviewPassed });
-  /**
-   * 단계의 출처는 URL 이다. state 로도 들고 있으면 뒤로가기가 URL 만 바꾸고 state 는
-   * 낡은 값으로 남는 경합이 생긴다.
-   *
-   * 갈 수 없는 곳을 가리키는 URL 은 **렌더 단계에서 바로 좁힌다**. 아래 effect 로만
-   * 고치면 그 사이 한 프레임이 그려져, 검토 화면의 `buildRequest` 오류가 빨간 배너로
-   * 번쩍인 뒤 사라진다. effect 는 URL 표기를 뒤따라 맞추는 일만 맡는다.
-   */
-  const step = urlStep === null ? 0 : Math.min(urlStep, reachable);
-  const navLimit = navigableStepLimit(step, gate);
-  // 비용 프로필은 자본·비용 단계에서만 표시한다. 실제 렌더 단계에 묶어 갈 수 없는
-  // deep link가 첫 단계로 접힐 때도 불필요한 조회를 시작하지 않는다.
   const profiles = useQuery({
     queryKey: ["backtests", "profiles"],
     queryFn: () =>
@@ -655,63 +584,7 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
         commissionProfiles: CommissionProfileSummary[];
         slippageProfiles: SlippageProfileSummary[];
       }>("/backtests/profiles"),
-    enabled: step === 3,
   });
-
-  /**
-   * 단계 이동은 모두 push 다 — 이동 하나가 이력 한 칸을 차지해야 뒤로가기가 직전
-   * 이동을 되돌린다. `location.search` 를 이어붙여 `?from=` 복제 맥락을 유지한다.
-   */
-  const goToSlug = (target: number, options?: { replace?: boolean }): void => {
-    void navigate(
-      {
-        pathname: `/backtests/new/${stepSlug(target)}`,
-        search: location.search,
-      },
-      options,
-    );
-  };
-
-  /**
-   * 이 단계를 스스로 지나왔다고 기록한다. 클램프가 나중에 이 단계를 되돌리지 않는 근거가
-   * 되므로 위저드가 실제로 이동시키는 자리에서만 부른다 — 뒤로가기로 온 이동은 이미
-   * 지나온 자리라서 기록할 것이 없다.
-   */
-  const recordTraversal = (target: number): number => {
-    setTraversed((prev) => Math.max(prev, target));
-    return target;
-  };
-
-  const resetPeriodTraversal = (): void => {
-    setTraversed((prev) => Math.min(prev, 1));
-    setStepError(null);
-  };
-
-  const goNext = async (): Promise<void> => {
-    const error = stepBlocker(step, gate);
-    if (error) {
-      setStepError(error);
-      return;
-    }
-    if (step === 3 && maxPositionWeightPercent.trim() !== "") {
-      const weight = Number(maxPositionWeightPercent);
-      if (!Number.isFinite(weight) || weight <= 0 || weight > 100) {
-        setStepError("종목별 최대 비중은 0보다 크고 100 이하여야 합니다");
-        return;
-      }
-    }
-    // 검토를 지났다는 사실을 여기서만 세운다 — 실행 단계 URL 의 유일한 열쇠다
-    if (step === REVIEW_STEP) setReviewPassed(true);
-    goToSlug(recordTraversal(Math.min(step + 1, RUN_STEP)));
-  };
-
-  // 상단 버튼으로 바로 이동. 잠긴 단계는 여기 오지 않는다(호출부가 이유를 띄운다)
-  const goToStep = (target: number): void => {
-    if (target === step || target < 0 || target > navLimit) return;
-    goToSlug(recordTraversal(target));
-  };
-
-  const request = step >= REVIEW_STEP ? buildRequest() : null;
 
   // 검토 줄은 종목 하나가 한 줄을 쓴다 — 개수는 5개로 접고, 이름은 글자수로 줄이고,
   // 폭 맞춤은 SymbolLabel 이 한다(코드는 잘리지 않는다). 전체 목록은 title 로 남긴다.
@@ -759,6 +632,7 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
     (sourceJobId !== null &&
       (prefilledFrom.current !== sourceJobId || cloneSchemaPending) &&
       !prefillError);
+  const request = !prefilling ? buildRequest() : null;
   const canAutosave =
     wizardDraft.isSuccess &&
     restoredWizardDraftContext === wizardId &&
@@ -770,7 +644,7 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
       prefilledFrom.current === sourceJobId);
   const currentDraftSnapshot = {
     canAutosave,
-    currentStep: stepSlug(step),
+    currentStep: "strategy" as const,
     strategyId,
     parameters,
     from,
@@ -794,19 +668,19 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
       void saveBacktestWizardDraftStep(wizardId, "strategy", {
         strategyId,
         parameters,
-        currentStep: stepSlug(step),
+        currentStep: "strategy",
       })
         .then(() => setDraftSaveError(null))
         .catch((error: unknown) =>
           setDraftSaveError(
             error instanceof ApiError
               ? error.message
-              : "전략 단계 자동 저장에 실패했습니다.",
+              : "전략 설정 자동 저장에 실패했습니다.",
           ),
         );
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [canAutosave, sourceJobId, strategyId, parameters, step]);
+  }, [canAutosave, sourceJobId, strategyId, parameters]);
 
   useEffect(() => {
     if (!canAutosave) return;
@@ -886,43 +760,30 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
     randomSeed,
   ]);
 
-  // 디바운스가 끝나기 전에 새로고침해도 현재 화면의 입력은 keepalive 요청으로 내보낸다.
+  // 디바운스가 끝나기 전에 새로고침해도 현재 화면의 4개 섹션 입력을 keepalive 요청으로 내보낸다.
   useEffect(() => {
     if (!canAutosave) return;
-    const flushCurrentStep = (): void => {
+    const flushAllSections = (): void => {
       if (suppressDraftFlush.current) return;
       pageHiding.current = true;
       void saveBacktestWizardDraftStep(
         wizardId,
         "strategy",
-        { strategyId, parameters, currentStep: stepSlug(step) },
+        { strategyId, parameters, currentStep: "strategy" },
         { keepalive: true },
       ).catch(() => undefined);
-      if (step === 0) return;
-      if (step === 1) {
-        void saveBacktestWizardDraftStep(
-          wizardId,
-          "period",
-          { from, to },
-          { keepalive: true },
-        ).catch(() => undefined);
-        return;
-      }
-      if (step === 2) {
-        void saveBacktestWizardDraftStep(
-          wizardId,
-          "period",
-          { from, to },
-          { keepalive: true },
-        ).catch(() => undefined);
-        void saveBacktestWizardDraftStep(
-          wizardId,
-          "universe",
-          { universeRule, lastPreview: draftPreview },
-          { keepalive: true },
-        ).catch(() => undefined);
-        return;
-      }
+      void saveBacktestWizardDraftStep(
+        wizardId,
+        "period",
+        { from, to },
+        { keepalive: true },
+      ).catch(() => undefined);
+      void saveBacktestWizardDraftStep(
+        wizardId,
+        "universe",
+        { universeRule, lastPreview: draftPreview },
+        { keepalive: true },
+      ).catch(() => undefined);
       void saveBacktestWizardDraftStep(
         wizardId,
         "capital",
@@ -940,15 +801,14 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
     const restoreAfterPageShow = (): void => {
       pageHiding.current = false;
     };
-    window.addEventListener("pagehide", flushCurrentStep);
+    window.addEventListener("pagehide", flushAllSections);
     window.addEventListener("pageshow", restoreAfterPageShow);
     return () => {
-      window.removeEventListener("pagehide", flushCurrentStep);
+      window.removeEventListener("pagehide", flushAllSections);
       window.removeEventListener("pageshow", restoreAfterPageShow);
     };
   }, [
     canAutosave,
-    step,
     sourceJobId,
     strategyId,
     parameters,
@@ -996,48 +856,17 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
     [],
   );
 
-  /**
-   * URL 표기를 지금 그리고 있는 단계에 맞춘다. 좁히는 판단은 위 `step` 이 이미 했고,
-   * 여기서는 주소창만 뒤따라 고친다. `replace` 라서 갈 수 없던 단계가 이력에 남지 않는다.
-   *
-   * 모르는 slug 는 갈 수 있는 곳이 아니라 **첫 단계**로 접는다 — 복제 초안이 게이트를
-   * 열어 두었더라도 확인해야 할 전략·기간 화면을 건너뛰게 하지 않는다(설계의 옛 URL 호환 표).
-   *
-   * `prefilling` 중에는 보류한다: 복제 초안이 도착하기 전의 빈 게이트를 근거로 삼으면
-   * 곧 채워질 폼을 이유 없이 버린다.
-   */
-  useEffect(() => {
-    if (prefilling) return;
-    if (urlStep === null) {
-      goToSlug(0, { replace: true });
-      return;
-    }
-    if (urlStep !== step) goToSlug(step, { replace: true });
-  }, [urlStep, step, prefilling]);
-
-  // 단계가 바뀌면 앞 단계의 오류 문장을 지운다. 단계의 출처가 URL 이므로 이동 함수가
-  // 아니라 단계 변화에 매단다 — 뒤로가기로 온 이동도 같이 걸린다.
-  useEffect(() => {
-    if (prefilling) return;
-    setStepError(null);
-    // 검토보다 앞으로 돌아가면 '검토를 지났다' 를 취소한다 — 설정을 고친 뒤 앞으로가기로
-    // 제출 화면에 되돌아오는 길을 막는다. 다시 들어가려면 검토에서 '다음' 을 눌러야 한다.
-    if (step < REVIEW_STEP) setReviewPassed(false);
-    // 실행 화면을 벗어나면 다음 진입은 새 시도다 — 낡은 제출 실패가 흔적으로 남지 않게 한다.
-    if (step !== RUN_STEP) submitMutation.reset();
-  }, [step, prefilling]);
-
-  return (
-    <div className="mx-auto max-w-2xl space-y-4">
-      <h2 className="text-lg font-semibold">
-        {sourceJobId !== null ? "재설정 및 복제" : "새 백테스트"}
-      </h2>
-
+  const alerts = (
+    <div className="space-y-3">
       {wizard.recovery ? (
         <Alert variant={wizard.recovery.error ? "destructive" : "default"} role={wizard.recovery.error ? "alert" : "status"}>
           <AlertDescription>{wizard.recovery.message}{wizard.recovery.error ? ` ${wizard.recovery.error}` : ""}</AlertDescription>
         </Alert>
-      ) : wizard.error && <Alert variant="destructive" role="alert"><AlertDescription>{wizard.error} 다시 시도할 수 있습니다.</AlertDescription></Alert>}
+      ) : wizard.error && (
+        <Alert variant="destructive" role="alert">
+          <AlertDescription>{wizard.error} 다시 시도할 수 있습니다.</AlertDescription>
+        </Alert>
+      )}
 
       {prefillError ? (
         <Alert variant="destructive" role="alert">
@@ -1052,11 +881,11 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
           </AlertDescription>
         </Alert>
       ) : null}
+
       {wizardDraft.isError ? (
         <Alert variant="destructive" role="alert">
           <AlertDescription>
-            저장된 작성 내용을 불러오지 못했습니다. 이 화면의 변경 내용은 자동
-            저장되지 않습니다.
+            저장된 작성 내용을 불러오지 못했습니다. 이 화면의 변경 내용은 자동 저장되지 않습니다.
           </AlertDescription>
         </Alert>
       ) : null}
@@ -1086,55 +915,13 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
         <Alert>
           <AlertDescription>
             <ul className="list-disc pl-5">
-              {[...(draft.data?.warnings ?? []), ...prefillNotes].map(
-                (note) => (
-                  <li key={note}>{note}</li>
-                ),
-              )}
+              {[...(draft.data?.warnings ?? []), ...prefillNotes].map((note) => (
+                <li key={note}>{note}</li>
+              ))}
             </ul>
           </AlertDescription>
         </Alert>
       ) : null}
-
-      {prefilling ? <Skeleton className="h-64 w-full" /> : null}
-
-      {prefilling ? null : (
-        // 3열 × 2행 — 44px 터치 영역을 지키면서 여섯 단계가 좁은 화면에 들어간다
-        <nav aria-label="진행 단계">
-          <ol className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
-            {WIZARD_STEPS.map((label, index) => {
-              const lockReason = stepJumpBlockReason(index, step, gate);
-              const current = index === step;
-              return (
-                <li key={label}>
-                  <button
-                    type="button"
-                    aria-current={current ? "step" : undefined}
-                    // disabled 대신 aria-disabled — 포커스와 클릭을 살려 두고 왜 못
-                    // 가는지 오류 영역에 문장으로 알린다 (스펙 §17 접근성)
-                    aria-disabled={lockReason !== null}
-                    title={lockReason ?? undefined}
-                    onClick={() => {
-                      if (lockReason !== null) setStepError(lockReason);
-                      else goToStep(index);
-                    }}
-                    className={cn(
-                      "flex min-h-11 w-full items-center justify-center rounded-lg px-1.5 text-center text-xs transition-colors",
-                      current
-                        ? "bg-primary font-medium text-primary-foreground"
-                        : lockReason !== null
-                          ? "cursor-not-allowed bg-muted/40 text-muted-foreground"
-                          : "bg-muted text-foreground hover:bg-muted/70",
-                    )}
-                  >
-                    {index + 1}. {label}
-                  </button>
-                </li>
-              );
-            })}
-          </ol>
-        </nav>
-      )}
 
       {stepError ? (
         <Alert variant="destructive" role="alert">
@@ -1151,53 +938,57 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
               재확인 과정에서 필요한 데이터 준비와 유니버스 계산이 실행될 수
               있습니다. 완료 후 결과를 검토하고 백테스트를 실행해 주세요.
             </p>
-            {step > 2 ? (
-              <Button
-                variant="outline"
-                onClick={() => {
-                  setPreviewRetryToken((token) => token + 1);
-                  goToSlug(recordTraversal(2));
-                }}
-              >
-                유니버스 다시 확인
-              </Button>
-            ) : null}
+            <Button
+              variant="outline"
+              onClick={() => {
+                setPreviewRetryToken((token) => token + 1);
+                document.getElementById("section-target")?.scrollIntoView({ behavior: "smooth" });
+              }}
+            >
+              유니버스 다시 확인
+            </Button>
           </AlertDescription>
         </Alert>
       ) : null}
+    </div>
+  );
 
-      {!prefilling && step === 0 ? (
+  if (prefilling) {
+    return (
+      <div className="space-y-4">
+        {alerts}
+        <Skeleton className="h-64 w-full" />
+      </div>
+    );
+  }
+
+  return (
+    <BacktestEditorShell
+      mode="daily"
+      subtitle={
+        sourceJobId !== null
+          ? "기존 백테스트 설정을 불러왔습니다. 필요한 항목을 수정한 뒤 다시 실행할 수 있습니다."
+          : "KOSPI·KOSDAQ 시장과 선별 조건으로 유니버스를 구성해 정기 리밸런싱합니다."
+      }
+      alerts={alerts}
+      strategySection={
         <div className="space-y-3">
-          {/* 마지막 카드의 pb-3 을 상쇄한다 — 접힘 애니메이션이 여백까지 같이 줄이도록
-              간격을 space-y 가 아니라 카드 안쪽 패딩으로 준 대가다 */}
           <div className="-mb-3">
             {(strategies.data?.strategies ?? []).map((strategy) => {
               const selected = strategyId === strategy.id;
               const collapsed = strategyId !== null && !selected;
-              // 배지는 모든 카드에, 풀어 쓴 한 줄은 고른 카드에만 — 목록을 훑는 동안은
-              // 배지만으로 충분하고, 고른 뒤에는 무엇이 개입하는지 문장으로 확인시킨다
-              const requirement = strategyDataRequirement(
-                strategy.requiresFundamentals,
-              );
+              const requirement = strategyDataRequirement(strategy.requiresFundamentals);
               const dataDetail =
-                selected && requirement !== null
-                  ? STRATEGY_DATA_DETAILS[requirement]
-                  : null;
+                selected && requirement !== null ? STRATEGY_DATA_DETAILS[requirement] : null;
               return (
                 <div
                   key={strategy.id}
-                  // grid-rows 0fr↔1fr 은 height:auto 를 트랜지션하는 표준 방법이다
                   className={cn(
                     "grid transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none",
-                    collapsed
-                      ? "grid-rows-[0fr] opacity-0"
-                      : "grid-rows-[1fr] opacity-100",
+                    collapsed ? "grid-rows-[0fr] opacity-0" : "grid-rows-[1fr] opacity-100",
                   )}
-                  // 접힌 카드는 클릭·탭 이동·스크린리더에서 모두 빠진다
                   inert={collapsed}
                 >
-                  {/* overflow-hidden 이 grid 항목의 자동 최소 높이를 0 으로 풀어 준다.
-                      아래 간격은 그 안쪽에 둬야 접힐 때 패딩까지 같이 사라진다 */}
                   <div className="overflow-hidden">
                     <div className="pb-3">
                       <button
@@ -1206,35 +997,23 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
                         onClick={() => toggleStrategy(strategy.id)}
                         className={cn(
                           "w-full rounded-xl border p-4 text-left transition-colors",
-                          selected
-                            ? "border-primary bg-muted/50"
-                            : "hover:bg-muted/30",
+                          selected ? "border-primary bg-muted/50" : "hover:bg-muted/30",
                         )}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <p className="font-medium">
                             {strategy.name}{" "}
-                            <span className="text-xs text-muted-foreground">
-                              v{strategy.version}
-                            </span>
+                            <span className="text-xs text-muted-foreground">v{strategy.version}</span>
                           </p>
-                          <StrategyDataBadge
-                            requiresFundamentals={strategy.requiresFundamentals}
-                          />
+                          <StrategyDataBadge requiresFundamentals={strategy.requiresFundamentals} />
                         </div>
-                        <p className="mt-1 text-sm text-muted-foreground">
-                          {strategy.description}
-                        </p>
+                        <p className="mt-1 text-sm text-muted-foreground">{strategy.description}</p>
                         {dataDetail ? (
-                          <p className="mt-2 text-xs text-muted-foreground">
-                            {dataDetail}
-                          </p>
+                          <p className="mt-2 text-xs text-muted-foreground">{dataDetail}</p>
                         ) : null}
-                        {/* 데이터 요구 문장과 붙으면 한 덩어리로 읽힌다 — 조작 안내는
-                            설명이 아니므로 간격으로 떼어 놓는다 */}
                         {selected ? (
                           <p className="mt-3 text-xs text-muted-foreground">
-                            다시 누르면 선택을 해제합니다
+                            다시 누르면 다른 전략을 선택할 수 있습니다
                           </p>
                         ) : null}
                       </button>
@@ -1245,14 +1024,12 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
             })}
           </div>
           {selectedStrategy && paramSpecs.length > 0 ? (
-            <Card className="animate-in fade-in slide-in-from-bottom-2 duration-200 motion-reduce:animate-none">
-              <CardHeader>
-                <CardTitle className="text-base">파라미터</CardTitle>
-                <CardDescription>
-                  검증된 범위 내에서만 조정할 수 있습니다.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="grid grid-cols-2 gap-4">
+            <div className="space-y-3 border-t pt-4">
+              <div>
+                <h4 className="text-sm font-semibold">전략 파라미터</h4>
+                <p className="text-xs text-muted-foreground">검증된 범위 내에서만 조정할 수 있습니다.</p>
+              </div>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 {paramSpecs.map((spec) => (
                   <div key={spec.key} className="space-y-1">
                     <div className="flex items-center gap-1">
@@ -1266,7 +1043,7 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
                       id={`param-${spec.key}`}
                       type="number"
                       inputMode="decimal"
-                      className="h-11"
+                      className="h-10"
                       min={spec.minimum}
                       max={spec.maximum}
                       step={spec.isInteger ? 1 : "any"}
@@ -1280,51 +1057,42 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
                     />
                   </div>
                 ))}
-              </CardContent>
-            </Card>
+              </div>
+            </div>
           ) : null}
         </div>
-      ) : null}
+      }
+      targetSection={
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-1">
+              <Label htmlFor="from">시작일</Label>
+              <Input
+                id="from"
+                type="date"
+                className="h-10"
+                value={from}
+                onChange={(e) => {
+                  setStepError(null);
+                  setFrom(e.target.value);
+                }}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="to">종료일</Label>
+              <Input
+                id="to"
+                type="date"
+                className="h-10"
+                value={to}
+                onChange={(e) => {
+                  setStepError(null);
+                  setTo(e.target.value);
+                }}
+              />
+            </div>
+          </div>
 
-      {/* '기간' 이 '유니버스' 보다 앞이다(리뷰 fix) — 유니버스 미리보기가 기간을
-          필요로 하므로, 기간을 먼저 확정해야 다음 단계가 그 값을 바로 쓸 수 있다. */}
-      {!prefilling && step === 1 ? (
-        <div className="space-y-3">
-          <Card>
-            <CardContent className="grid grid-cols-1 gap-4 py-4 sm:grid-cols-2">
-              <div className="space-y-1">
-                <Label htmlFor="from">시작일</Label>
-                <Input
-                  id="from"
-                  type="date"
-                  className="h-11"
-                  value={from}
-                  onChange={(e) => {
-                    resetPeriodTraversal();
-                    setFrom(e.target.value);
-                  }}
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="to">종료일</Label>
-                <Input
-                  id="to"
-                  type="date"
-                  className="h-11"
-                  value={to}
-                  onChange={(e) => {
-                    resetPeriodTraversal();
-                    setTo(e.target.value);
-                  }}
-                />
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      ) : null}
-
-      {!prefilling && step === 2 ? (
-        <div className="space-y-3">
           <UniverseRuleStep
             value={universeRule}
             onChange={setUniverseRule}
@@ -1332,7 +1100,11 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
             strategyId={strategyId}
             sourceJobId={sourceJobId}
             wizardId={wizardId}
-            initialPreparation={wizard.preparationJobId && wizard.preparationInput ? { id: wizard.preparationJobId, params: wizard.preparationInput as PreviewParams } : null}
+            initialPreparation={
+              wizard.preparationJobId && wizard.preparationInput
+                ? { id: wizard.preparationJobId, params: wizard.preparationInput as PreviewParams }
+                : null
+            }
             parameters={parsedParameters}
             initialResolved={lastPreview ?? sourcePreview}
             previewRetryToken={previewRetryToken}
@@ -1343,86 +1115,32 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
           {reusingSourcePreview ? (
             <Alert role="status">
               <AlertDescription>
-                원본 백테스트에 고정된 유니버스 구성을 재사용합니다.
-                기간·유니버스·전략 또는 전략 파라미터를 바꾸면 새 미리보기가
-                필요합니다.
+                원본 백테스트에 고정된 유니버스 구성을 재사용합니다. 기간·유니버스·전략 또는 전략
+                파라미터를 바꾸면 새 미리보기가 필요합니다.
               </AlertDescription>
             </Alert>
           ) : sourcePreview !== null && !sourcePreviewMatches ? (
             <Alert variant="destructive" role="alert">
               <AlertDescription>
-                유니버스 준비에 영향을 주는 설정이 변경되었습니다. 미리보기를
-                다시 실행하세요.
+                유니버스 준비에 영향을 주는 설정이 변경되었습니다. 미리보기를 다시 실행하세요.
               </AlertDescription>
             </Alert>
           ) : null}
-
-          {/* 게이트 문장은 「다음」을 눌러야 오류 영역에 뜬다 — 재무 조합처럼 미리보기가
-              성공한 뒤에만 드러나는 어긋남은 여기서 바로 보여야 왕복이 없다 (D-027 과 같은
-              방향). 미리보기 자체가 안 된 상태의 메시지는 UniverseRuleStep 이 이미 보여준다. */}
-          {universePreviewOk && stepBlocker(2, gate) !== null ? (
-            <Alert variant="destructive" role="alert">
-              <AlertDescription>{stepBlocker(2, gate)}</AlertDescription>
-            </Alert>
-          ) : null}
         </div>
-      ) : null}
-
-      {!prefilling && step === 3 ? (
-        <Card>
-          <CardContent className="space-y-4 py-4">
+      }
+      executionSection={
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-1">
               <Label htmlFor="cash">초기 자본 (KRW)</Label>
               <Input
                 id="cash"
                 type="number"
                 inputMode="numeric"
-                className="h-11"
+                className="h-10"
                 value={initialCash}
                 onChange={(e) => setInitialCash(e.target.value)}
               />
-            </div>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="space-y-1">
-                <Label htmlFor="commission">수수료 프로파일</Label>
-                <Select
-                  value={commissionProfileId}
-                  onValueChange={setCommissionProfileId}
-                >
-                  <SelectTrigger id="commission" className="h-11 w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(profiles.data?.commissionProfiles ?? []).map(
-                      (profile) => (
-                        <SelectItem key={profile.id} value={profile.id}>
-                          {profile.id} (v{profile.version}) —{" "}
-                          {costProfileLabel(profile)}
-                        </SelectItem>
-                      ),
-                    )}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="slippage">슬리피지 프로파일</Label>
-                <Select
-                  value={slippageProfileId}
-                  onValueChange={setSlippageProfileId}
-                >
-                  <SelectTrigger id="slippage" className="h-11 w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(profiles.data?.slippageProfiles ?? []).map((profile) => (
-                      <SelectItem key={profile.id} value={profile.id}>
-                        {profile.id} (v{profile.version}) —{" "}
-                        {slippageProfileLabel(profile)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
             </div>
             <div className="space-y-1">
               <Label htmlFor="max-positions">동시 보유 종목 상한</Label>
@@ -1430,7 +1148,7 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
                 id="max-positions"
                 type="number"
                 inputMode="numeric"
-                className="h-11"
+                className="h-10"
                 min={1}
                 max={200}
                 step={1}
@@ -1444,7 +1162,7 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
                 id="max-position-weight"
                 type="number"
                 inputMode="decimal"
-                className="h-11"
+                className="h-10"
                 min={0}
                 max={100}
                 step="any"
@@ -1452,9 +1170,8 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
                 onChange={(e) => setMaxPositionWeightPercent(e.target.value)}
                 aria-describedby="max-position-weight-help"
               />
-              <p id="max-position-weight-help" className="text-sm text-muted-foreground">
-                비우면 제한이 없습니다. 현금과 보유 종목 평가액을 합한 총 평가자산을 기준으로
-                기존 보유분을 포함한 매수 후 비중을 제한합니다. 1주를 살 수 없으면 매수하지 않습니다.
+              <p id="max-position-weight-help" className="text-xs text-muted-foreground">
+                비우면 제한 없음. 총 평가자산 기준 매수 후 비중을 제한합니다.
               </p>
             </div>
             <div className="space-y-1">
@@ -1463,7 +1180,7 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
                 id="seed"
                 type="number"
                 inputMode="numeric"
-                className="h-11"
+                className="h-10"
                 min={0}
                 max={MAX_RANDOM_SEED}
                 disabled={!supportsRandomSeed}
@@ -1471,12 +1188,44 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
                 onChange={(e) => setRandomSeed(e.target.value)}
               />
             </div>
-          </CardContent>
-        </Card>
-      ) : null}
+          </div>
 
-      {!prefilling && step >= REVIEW_STEP ? (
-        <div className="space-y-3">
+          <div className="grid grid-cols-1 gap-4 border-t pt-4 sm:grid-cols-2">
+            <div className="space-y-1">
+              <Label htmlFor="commission">수수료 프로파일</Label>
+              <Select value={commissionProfileId} onValueChange={setCommissionProfileId}>
+                <SelectTrigger id="commission" className="h-10 w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {(profiles.data?.commissionProfiles ?? []).map((profile) => (
+                    <SelectItem key={profile.id} value={profile.id}>
+                      {profile.id} (v{profile.version}) — {costProfileLabel(profile)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="slippage">슬리피지 프로파일</Label>
+              <Select value={slippageProfileId} onValueChange={setSlippageProfileId}>
+                <SelectTrigger id="slippage" className="h-10 w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {(profiles.data?.slippageProfiles ?? []).map((profile) => (
+                    <SelectItem key={profile.id} value={profile.id}>
+                      {profile.id} (v{profile.version}) — {slippageProfileLabel(profile)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        </div>
+      }
+      reviewSection={
+        <div className="space-y-3 text-sm">
           {reusingSourcePreview ? (
             <Alert role="status">
               <AlertDescription>
@@ -1486,148 +1235,102 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
           ) : null}
           {typeof request === "string" ? (
             preparationIssue === null ? (
-              <Alert variant="destructive">
+              <Alert>
                 <AlertDescription>{request}</AlertDescription>
               </Alert>
             ) : null
           ) : request ? (
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">
-                  {step === REVIEW_STEP ? "검토" : "실행"}
-                </CardTitle>
-                <CardDescription>제출 전 설정을 확인하세요.</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-2 text-sm">
-                <div className="flex justify-between gap-3">
-                  <span className="shrink-0 text-muted-foreground">전략</span>
-                  {/* 버전은 요청이 아니라 레지스트리에서 읽는다 (D-029) — 실행되는 것도
-                    제출 시점에 등록돼 있는 전략이다. 데이터 요구 배지를 여기 한 번 더
-                    두는 이유: 제출 직전이 재무 개입을 알아차릴 마지막 지점이다 */}
-                  <span className="flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
-                    <span>
-                      {request.strategyId}
-                      {selectedStrategy ? ` v${selectedStrategy.version}` : ""}
-                    </span>
-                    <StrategyDataBadge
-                      requiresFundamentals={
-                        selectedStrategy?.requiresFundamentals
-                      }
+            <div className="space-y-2">
+              <div className="flex justify-between gap-3">
+                <span className="shrink-0 text-muted-foreground">전략</span>
+                <span className="flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
+                  <span>
+                    {selectedStrategy?.name ?? request.strategyId}
+                    {selectedStrategy ? ` v${selectedStrategy.version}` : ""}
+                  </span>
+                  <StrategyDataBadge requiresFundamentals={selectedStrategy?.requiresFundamentals} />
+                </span>
+              </div>
+              <Separator />
+              <div className="flex justify-between gap-3">
+                <span className="shrink-0 text-muted-foreground">유니버스</span>
+                <span className="text-right">{formatUniverseRuleSummary(request.universeRule)}</span>
+              </div>
+              <Separator />
+              <div className="flex justify-between gap-3">
+                <span className="shrink-0 text-muted-foreground">확정 종목</span>
+                <span className="flex min-w-0 flex-col items-end" title={symbolsFullText}>
+                  {reviewShownSymbols.map((symbol) => (
+                    <SymbolLabel
+                      key={symbol}
+                      symbol={symbol}
+                      name={clampSymbolName(nameOf(symbol))}
+                      className="max-w-full"
                     />
-                  </span>
-                </div>
-                <Separator />
-                <div className="flex justify-between gap-3">
-                  <span className="shrink-0 text-muted-foreground">
-                    유니버스 규칙
-                  </span>
-                  {/* 단계형 편집기(Task 9)가 시가총액 외 기준·다단계를 허용한 뒤로는 첫
-                    단계만 읽는 하드코딩된 문구가 실제 규칙과 어긋날 수 있다 — 상세
-                    화면과 같은 요약 함수를 그대로 쓴다(리뷰에서 재현된 회귀). */}
-                  <span>{formatUniverseRuleSummary(request.universeRule)}</span>
-                </div>
-                <Separator />
-                <div className="flex justify-between gap-3">
-                  {/* 라벨은 줄어들지 않고('종목' 이 '종'+'목' 으로 쪼개지지 않게), 값은
-                    min-w-0 로 줄어들 수 있어야 truncate 가 동작한다 */}
-                  <span className="shrink-0 text-muted-foreground">종목</span>
-                  <span
-                    className="flex min-w-0 flex-col items-end"
-                    title={symbolsFullText}
-                  >
-                    {reviewShownSymbols.map((symbol) => (
-                      <SymbolLabel
-                        key={symbol}
-                        symbol={symbol}
-                        name={clampSymbolName(nameOf(symbol))}
-                        className="max-w-full"
-                      />
-                    ))}
-                    {reviewRestCount > 0 ? (
-                      <span className="text-muted-foreground">
-                        외 {reviewRestCount}종목
-                      </span>
-                    ) : null}
-                  </span>
-                </div>
-                <Separator />
-                <div className="flex justify-between gap-3">
-                  <span className="shrink-0 text-muted-foreground">
-                    봉 주기
-                  </span>
-                  <span>{timeframeLabel(request.timeframe)}</span>
-                </div>
-                <Separator />
-                <div className="flex justify-between gap-3">
-                  <span className="shrink-0 text-muted-foreground">기간</span>
-                  <span>
-                    {request.period.from} ~ {request.period.to}
-                  </span>
-                </div>
-                <Separator />
-                <div className="flex justify-between gap-3">
-                  <span className="shrink-0 text-muted-foreground">
-                    초기 자본
-                  </span>
-                  <span>{formatKrw(request.capital.initialCash)}</span>
-                </div>
-                <Separator />
-                <div className="flex justify-between gap-3">
-                  <span className="shrink-0 text-muted-foreground">종목별 최대 비중</span>
-                  <span>{request.risk.maxPositionWeightPercent == null ? "제한 없음" : `${request.risk.maxPositionWeightPercent}%`}</span>
-                </div>
-                <Separator />
-                <div className="flex justify-between gap-3">
-                  <span className="shrink-0 text-muted-foreground">비용</span>
-                  <span>
-                    {request.execution.commissionProfileId} /{" "}
-                    {request.execution.slippageProfileId}
-                  </span>
-                </div>
-                <Separator />
-                <div className="flex justify-between gap-3">
-                  <span className="shrink-0 text-muted-foreground">
-                    파라미터
-                  </span>
-                  <span className="text-right font-mono text-xs">
-                    {Object.entries(request.parameters)
-                      .map(([k, v]) => `${k}=${String(v)}`)
-                      .join(" ")}
-                  </span>
-                </div>
-              </CardContent>
-            </Card>
+                  ))}
+                  {reviewRestCount > 0 ? (
+                    <span className="text-muted-foreground">외 {reviewRestCount}종목</span>
+                  ) : null}
+                </span>
+              </div>
+              <Separator />
+              <div className="flex justify-between gap-3">
+                <span className="shrink-0 text-muted-foreground">봉 주기</span>
+                <span>{timeframeLabel(request.timeframe)}</span>
+              </div>
+              <Separator />
+              <div className="flex justify-between gap-3">
+                <span className="shrink-0 text-muted-foreground">기간</span>
+                <span className="tabular-nums">
+                  {request.period.from} ~ {request.period.to}
+                </span>
+              </div>
+              <Separator />
+              <div className="flex justify-between gap-3">
+                <span className="shrink-0 text-muted-foreground">초기 자본</span>
+                <span className="tabular-nums">{formatKrw(request.capital.initialCash)}</span>
+              </div>
+              <Separator />
+              <div className="flex justify-between gap-3">
+                <span className="shrink-0 text-muted-foreground">종목별 최대 비중</span>
+                <span>
+                  {request.risk.maxPositionWeightPercent == null
+                    ? "제한 없음"
+                    : `${request.risk.maxPositionWeightPercent}%`}
+                </span>
+              </div>
+              <Separator />
+              <div className="flex justify-between gap-3">
+                <span className="shrink-0 text-muted-foreground">비용</span>
+                <span className="text-right text-xs">
+                  {request.execution.commissionProfileId} / {request.execution.slippageProfileId}
+                </span>
+              </div>
+              <Separator />
+              <div className="flex justify-between gap-3">
+                <span className="shrink-0 text-muted-foreground">파라미터</span>
+                <span className="text-right font-mono text-xs">
+                  {Object.entries(request.parameters)
+                    .map(([k, v]) => `${k}=${String(v)}`)
+                    .join(" ")}
+                </span>
+              </div>
+            </div>
           ) : null}
-        </div>
-      ) : null}
 
-      {prefilling ? null : (
-        <div className="flex items-center justify-between gap-2">
           <Button
-            variant="outline"
-            className="h-11"
-            disabled={step === 0}
-            onClick={() => goToStep(step - 1)}
-          >
-            이전
-          </Button>
-          <Button
-            className="h-11"
-            disabled={step === RUN_STEP && (typeof request === "string" || submitMutation.isPending)}
+            className="h-11 w-full"
+            disabled={!request || typeof request === "string" || submitMutation.isPending}
             onClick={() => {
-              if (step === RUN_STEP) {
-                if (request && typeof request !== "string") {
-                  submitMutation.mutate({ body: request, reuseSource: reusingSourcePreview });
-                }
-              } else {
-                void goNext();
+              if (request && typeof request !== "string") {
+                submitMutation.mutate({ body: request, reuseSource: reusingSourcePreview });
               }
             }}
           >
-            {step === RUN_STEP ? (submitMutation.isPending ? "제출 중…" : "백테스트 실행") : "다음"}
+            {submitMutation.isPending ? "제출 중…" : "백테스트 실행"}
           </Button>
         </div>
-      )}
-    </div>
+      }
+    />
   );
 }
