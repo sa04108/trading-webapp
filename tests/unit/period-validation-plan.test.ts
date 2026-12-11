@@ -90,9 +90,11 @@ describe('분봉 검증 계획의 요청 경계', () => {
     period: { from: '2026-01-05', to: '2026-10-30' }, timeframe: '15m', initialCash: 10_000_000,
     parameters: { fast: 3, slow: 5, allocationPct: 95, stopLossPct: 1.5, takeProfitPct: 3 },
     execution: { holdingPolicy: 'DAY_ONLY', commissionBps: 1.5, taxBps: 20, slippageBps: 5, latencyMs: 1000, orderExpiryMinutes: 3, maxParticipationPct: 1 } });
-  it('분봉 원본을 검증하고 후보마다 EMA 관계와 일중 준비 시간을 적용한다', () => {
+  it('분봉 원본을 검증하고 후보마다 EMA 관계와 파라미터 범위를 적용한다', () => {
     expect(buildPeriodValidationPlan(intraday, { mode: 'HOLDOUT', splitDate: '2026-07-01' }).totalRuns).toBe(2);
-    for (const axes of [{ key: 'fast', values: [2, 6] }, { key: 'slow', values: [80, 100] }]) {
+    // 다일 워밍업 허용으로 15분봉 장기 EMA 후보도 유효하다.
+    expect(buildPeriodValidationPlan(intraday, { mode: 'HOLDOUT', splitDate: '2026-07-01', optimization: { ...optimization, axes: [{ key: 'slow', values: [30, 40] }] } }).totalRuns).toBeGreaterThan(2);
+    for (const axes of [{ key: 'fast', values: [2, 6] }, { key: 'slow', values: [121, 130] }]) {
       expect(() => buildPeriodValidationPlan(intraday, { mode: 'HOLDOUT', splitDate: '2026-07-01', optimization: { ...optimization, axes: [axes] } })).toThrow();
     }
   });

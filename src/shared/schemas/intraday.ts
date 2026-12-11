@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const INTRADAY_STRATEGY_ID = "intraday-ema";
-export const INTRADAY_STRATEGY_VERSION = "2.0.0";
+export const INTRADAY_STRATEGY_VERSION = "3.0.0";
 export const INTRADAY_RETENTION_DAYS = 365;
 export const MINUTE_MS = 60_000;
 export const intradaySymbolSchema = z
@@ -56,6 +56,8 @@ const riskParameters = {
   maxDailyEntries: z.number().int().min(1).max(10).optional(),
   cooldownMinutes: z.number().int().min(0).max(180).optional(),
   maxHoldingMinutes: z.number().int().min(5).max(380).optional(),
+  // 최근 N거래일 장중 수익률(시가→종가) 합이 음수이면 신규 매수를 차단한다. 0은 미사용이다.
+  intradayDriftLookbackDays: z.number().int().min(0).max(60).optional(),
 };
 const requestBase = z
   .object({
@@ -154,20 +156,6 @@ export const intradayRequestSchema = z
   ])
   .superRefine((r, ctx) => {
     const minutes = Number.parseInt(r.timeframe, 10);
-    const warmup =
-      r.strategyId === "intraday-ema"
-        ? Math.max(r.parameters.slow, (r.parameters.volumePeriod ?? 4) + 1)
-        : r.strategyId === "intraday-vwap-reclaim"
-          ? Math.max(r.parameters.trendPeriod, r.parameters.volumePeriod + 1)
-          : r.strategyId === "intraday-bollinger-rsi"
-            ? Math.max(r.parameters.bandPeriod + 1, r.parameters.rsiPeriod + 2)
-            : 0;
-    if (warmup * minutes >= 370)
-      ctx.addIssue({
-        code: "custom",
-        message:
-          "매일 지표를 초기화하므로 준비 시간이 15:10 진입 마감 이전이어야 합니다. 봉 주기나 지표 기간을 줄여 주세요.",
-      });
     if (
       r.strategyId === "intraday-orb" &&
       Math.floor(r.parameters.entryWindowMinutes / minutes) * minutes <=
@@ -248,6 +236,8 @@ export interface IntradayFill {
   price: number;
   commission: number;
   tax: number;
+  /** 체결가와 체결 봉 시가 차이에서 발생한 슬리피지·호가 반올림 비용이다. */
+  slippage?: number;
   reason: IntradaySignal["reason"];
 }
 export interface IntradayOrderEvent {
@@ -263,9 +253,21 @@ export interface IntradayEquity {
   cash: number;
   quantity: number;
 }
+export interface IntradayDiagnostics {
+  /** 가격·지표 조건은 충족했으나 거래량 조건에 미달해 탈락한 신호 횟수다. */
+  volumeRejectedSignals: number;
+  /** 최근 장중 수익률 필터에 의해 차단된 진입 신호 횟수다. */
+  driftFilterRejectedSignals: number;
+  /** ORB 시초 범위 분봉 누락으로 당일 진입을 생략한 거래일 수다. */
+  orbIncompleteOpeningDays: number;
+  /** 진입 마감·하루 한도·재진입 대기·포지션 보유 등으로 차단된 진입 신호 횟수다. */
+  entryControlBlockedSignals: number;
+}
 export interface IntradayResult {
   /** 이전 결과는 일별 관측 범위를 저장하지 않았으므로 이 필드가 없다. */
   dailyEvaluation?: import("./intraday-daily.js").IntradayDailyReport;
+  /** v3.0.0부터 기록하는 진입 탈락·차단 진단 집계다. */
+  diagnostics?: IntradayDiagnostics;
   executionVersion?: string;
   request: IntradayRequest;
   strategyVersion: string;
@@ -284,6 +286,12 @@ export interface IntradayResult {
     pnl: number;
     returnPct: number;
     totalCosts: number;
+    /** 전체 체결의 매수·매도 수수료 합계다. */
+    commissionCosts?: number;
+    /** 전체 매도 체결의 거래세 합계다. */
+    taxCosts?: number;
+    /** 체결가와 체결 봉 시가 차이(슬리피지·호가 반올림) 합계다. */
+    slippageCosts?: number;
     /** 고점 대비 최대 낙폭을 0 이하의 백분율로 기록한다. */
     maxDrawdownPct: number;
     /** 거래일말 자산을 기준으로 계산한 최대 낙폭이며 0 이하의 백분율이다. */

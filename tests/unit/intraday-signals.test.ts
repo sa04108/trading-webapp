@@ -48,7 +48,7 @@ const run = (r: IntradayRequest, bars: IntradayBar[]) => {
 };
 
 describe("intraday signal models", () => {
-  it("retains EMA warmup, crossing and daily reset", () => {
+  it("retains EMA warmup and crossing across trading days", () => {
     const r = request("intraday-ema", { fast: 2, slow: 3, volumePeriod: 2, volumeMultiplier: 1 });
     const bars = [
       bar(1, 100),
@@ -58,18 +58,26 @@ describe("intraday signal models", () => {
       bar(1, 110, 10, "2024-01-03"),
     ];
     expect(run(r, bars)).toEqual([
-      { entry: null, exit: null },
-      { entry: null, exit: null },
-      { entry: "EMA", exit: null },
-      { entry: null, exit: "EMA" },
-      { entry: null, exit: null },
+      { entry: null, exit: null, volumeRejected: false },
+      { entry: null, exit: null, volumeRejected: false },
+      { entry: "EMA", exit: null, volumeRejected: false },
+      { entry: null, exit: "EMA", volumeRejected: false },
+      { entry: "EMA", exit: null, volumeRejected: false },
     ]);
   });
   it("requires a positive volume confirmation against prior signal bars for EMA entry", () => {
     const r = request("intraday-ema", { fast: 2, slow: 3, volumePeriod: 2, volumeMultiplier: 1.3 });
     const history = [bar(1, 100), bar(2, 90)];
-    expect(run(r, [...history, bar(3, 110, 12)])[2]!.entry).toBeNull();
-    expect(run(r, [...history, bar(3, 110, 13)])[2]!.entry).toBe("EMA");
+    expect(run(r, [...history, bar(3, 110, 12)])[2]).toEqual({
+      entry: null,
+      exit: null,
+      volumeRejected: true,
+    });
+    expect(run(r, [...history, bar(3, 110, 13)])[2]).toEqual({
+      entry: "EMA",
+      exit: null,
+      volumeRejected: false,
+    });
   });
   it("uses the completed opening range and allows only one breakout per day", () => {
     const r = request("intraday-orb", {
@@ -124,9 +132,13 @@ describe("intraday signal models", () => {
     // 100, 90, 80의 VWAP는 90이며 100이 추가되면 92.5다.
     const bars = [bar(1, 100), bar(2, 90), bar(3, 80), bar(4, 100), bar(5, 80)];
     const out = run(r, bars);
-    expect(out[3]).toEqual({ entry: "VWAP", exit: null });
+    expect(out[3]).toEqual({ entry: "VWAP", exit: null, volumeRejected: false });
     expect(out[4]!.exit).toBe("VWAP");
-    expect(run(r, [...bars.slice(0, 3), bar(4, 100, 0)])[3]!.entry).toBeNull();
+    expect(run(r, [...bars.slice(0, 3), bar(4, 100, 0)])[3]).toEqual({
+      entry: null,
+      exit: null,
+      volumeRejected: true,
+    });
     expect(run(r, bars.slice(0, 4))).toEqual(out.slice(0, 4));
     expect(
       run(r, [...bars.slice(0, 3), bar(1, 100, 10, "2024-01-03")])[3]!.entry,
@@ -163,8 +175,13 @@ describe("intraday signal models", () => {
     expect(run(r, [...bars.slice(0, 3), bar(4, 110)])[3]).toEqual({
       entry: null,
       exit: "BOLLINGER_RSI",
+      volumeRejected: false,
     });
-    expect(run(r, [...bars.slice(0, 3), bar(4, 85, 0)])[3]!.entry).toBeNull();
+    expect(run(r, [...bars.slice(0, 3), bar(4, 85, 0)])[3]).toEqual({
+      entry: null,
+      exit: null,
+      volumeRejected: true,
+    });
     expect(run(r, bars.slice(0, 4))).toEqual(out.slice(0, 4));
     expect(
       run(r, [...bars.slice(0, 3), bar(1, 85, 10, "2024-01-03")])[3]!.entry,

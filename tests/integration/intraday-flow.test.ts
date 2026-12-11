@@ -40,6 +40,7 @@ const request: IntradayRequest = {
     maxDailyEntries: 2,
     cooldownMinutes: 30,
     maxHoldingMinutes: 120,
+    intradayDriftLookbackDays: 0,
     allocationPct: 95,
     stopLossPct: 3,
     takeProfitPct: 6,
@@ -210,7 +211,7 @@ describe("분봉 준비부터 격리 계산과 저장까지", () => {
     await service.recover();
     const recovered = service.getRun("owner", "legacy-queued");
     expect(recovered.status).toBe("FAILED");
-    expect(recovered.error).toContain("2.0.0");
+    expect(recovered.error).toContain("3.0.0");
     expect(recovered.error).toContain("재설정");
     expect(recovered.result).toBeUndefined();
     const stored = database.db.select().from(intradayRuns).all();

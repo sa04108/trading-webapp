@@ -27,7 +27,7 @@ export interface IntradayStrategyDefinition {
 export const INTRADAY_STRATEGIES: readonly IntradayStrategyDefinition[] = [
   {
     id: "intraday-orb",
-    version: "2.0.0",
+    version: "3.0.0",
     defaultTimeframe: "5m",
     timeframes: ["1m", "5m", "15m"],
     name: "시초가 범위 돌파",
@@ -42,6 +42,7 @@ export const INTRADAY_STRATEGIES: readonly IntradayStrategyDefinition[] = [
       maxDailyEntries: 1,
       cooldownMinutes: 30,
       maxHoldingMinutes: 120,
+      intradayDriftLookbackDays: 0,
       openingMinutes: 15,
       entryWindowMinutes: 150,
       breakoutBps: 5,
@@ -76,7 +77,7 @@ export const INTRADAY_STRATEGIES: readonly IntradayStrategyDefinition[] = [
   },
   {
     id: "intraday-vwap-reclaim",
-    version: "2.0.0",
+    version: "3.0.0",
     defaultTimeframe: "15m",
     timeframes: ["15m"],
     name: "VWAP 회복",
@@ -92,6 +93,7 @@ export const INTRADAY_STRATEGIES: readonly IntradayStrategyDefinition[] = [
       maxDailyEntries: 2,
       cooldownMinutes: 30,
       maxHoldingMinutes: 120,
+      intradayDriftLookbackDays: 0,
       trendPeriod: 8,
       volumePeriod: 4,
       volumeMultiplier: 1.3,
@@ -113,7 +115,7 @@ export const INTRADAY_STRATEGIES: readonly IntradayStrategyDefinition[] = [
   },
   {
     id: "intraday-bollinger-rsi",
-    version: "2.0.0",
+    version: "3.0.0",
     defaultTimeframe: "5m",
     timeframes: ["1m", "5m", "15m"],
     name: "볼린저·RSI 되돌림",
@@ -129,6 +131,7 @@ export const INTRADAY_STRATEGIES: readonly IntradayStrategyDefinition[] = [
       maxDailyEntries: 2,
       cooldownMinutes: 30,
       maxHoldingMinutes: 60,
+      intradayDriftLookbackDays: 0,
       bandPeriod: 14,
       bandStdDev: 1.8,
       rsiPeriod: 7,
@@ -148,7 +151,7 @@ export const INTRADAY_STRATEGIES: readonly IntradayStrategyDefinition[] = [
   },
   {
     id: "intraday-ema",
-    version: "2.0.0",
+    version: "3.0.0",
     defaultTimeframe: "15m",
     timeframes: ["15m"],
     name: "EMA 교차",
@@ -164,6 +167,7 @@ export const INTRADAY_STRATEGIES: readonly IntradayStrategyDefinition[] = [
       maxDailyEntries: 2,
       cooldownMinutes: 30,
       maxHoldingMinutes: 120,
+      intradayDriftLookbackDays: 0,
       fast: 4,
       slow: 10,
       volumePeriod: 4,
@@ -193,6 +197,7 @@ export const INTRADAY_TRADE_CONTROL_FIELDS: readonly IntradayParameterField[] = 
   { key: "maxDailyEntries", label: "하루 최대 진입 (회)", min: 1, max: 10 },
   { key: "cooldownMinutes", label: "청산 후 재진입 대기 (분)", min: 0, max: 180 },
   { key: "maxHoldingMinutes", label: "최대 보유 (분)", min: 5, max: 380 },
+  { key: "intradayDriftLookbackDays", label: "최근 장중 수익률 필터 (일)", min: 0, max: 60 },
 ];
 
 export function resolveIntradayRequest(request: IntradayRequest): IntradayRequest {

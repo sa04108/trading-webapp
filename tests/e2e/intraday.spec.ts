@@ -730,7 +730,7 @@ const paperRequest = {
   ...request, timeframe: "15m", period: { from: "2024-01-02", to: "2024-12-20" },
   parameters: { ...request.parameters, fast: 2, slow: 3 },
 };
-const paperSource = { ...completed, request: paperRequest, result: { ...result, request: paperRequest, strategyVersion: "2.0.0" } };
+const paperSource = { ...completed, request: paperRequest, result: { ...result, request: paperRequest, strategyVersion: "3.0.0" } };
 
 // 응답 유실과 새로고침에도 같은 생성 요청을 재사용하고 원본 설정을 표시한다.
 test("완료된 분봉 결과에서 모의투자 설정을 자동으로 연다", async ({ page }) => {
@@ -738,7 +738,7 @@ test("완료된 분봉 결과에서 모의투자 설정을 자동으로 연다",
   await page.route("**/api/v1/intraday/runs/done", (route) => route.fulfill({ json: paperSource }));
   await page.route("**/api/v1/intraday/chart?**", (route) => route.fulfill({ json: { symbol: request.symbol, timeframe: request.timeframe, bars: [], revision: "test", gaps: [], totalBars: 0, truncated: false } }));
   const requests: { sourceRunId: string; requestId: string }[] = [];
-  const deployment = { id: "paper-minute", name: "분봉 전략", strategyId: paperRequest.strategyId, version: "2.0.0", status: "INACTIVE", timeframe: paperRequest.timeframe,
+  const deployment = { id: "paper-minute", name: "분봉 전략", strategyId: paperRequest.strategyId, version: "3.0.0", status: "INACTIVE", timeframe: paperRequest.timeframe,
     request: paperRequest, sourceRunId: "done", lastDecisionAtMs: null, lastError: null, activity: "대기" };
   const snapshot = { revision: 1, deployment, dataPreparation: null, paperCapital: { initialCashKrw: paperRequest.initialCash, canEdit: true },
     broker: { provider: "PAPER", configured: true, accounts: [], selectedAccountId: "PAPER", lastSyncAtMs: null, error: null },

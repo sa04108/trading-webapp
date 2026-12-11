@@ -30,6 +30,7 @@ function request(): Extract<IntradayRequest, { strategyId: "intraday-ema" }> {
       maxDailyEntries: 10,
       cooldownMinutes: 0,
       maxHoldingMinutes: 380,
+      intradayDriftLookbackDays: 0,
       allocationPct: 95,
       stopLossPct: 50,
       takeProfitPct: 100,
@@ -258,7 +259,7 @@ describe("분봉 정보 시각과 주문 생명주기", () => {
     expect(result.fills.at(-1)).toMatchObject({ side: "SELL", signalAtMs: at("15:15"), atMs: at("15:16") });
     expect(result.position.quantity).toBe(0);
   });
-  it("다음 날 가격 단절을 EMA 교차로 해석하지 않고 지원 모드를 검증한다", () => {
+  it("연속 지표 상태를 다음 거래일로 이어가고 장기 지표와 지원 모드를 검증한다", () => {
     const flat = (day: string, price: number) =>
       bars(day).map((b) => ({
         ...b,
@@ -272,18 +273,20 @@ describe("분봉 정보 시각과 주문 생명주기", () => {
       { ...request(), period: { from: date, to: "2026-11-13" } },
       [date, "2026-11-13"],
     );
-    expect(result.signals).toEqual([]);
+    // 다일 지표 이월로 다음 날 첫 봉에서 즉시 EMA 골든크로스 신호가 발생한다.
+    expect(result.signals[0]).toMatchObject({ atMs: at("09:01", "2026-11-13"), side: "BUY", reason: "EMA" });
     expect(
       intradayRequestSchema.safeParse({ ...request(), mode: "daily" }).success,
     ).toBe(false);
     expect(backtestRequestSchema.safeParse(request()).success).toBe(false);
+    // 다일 워밍업 허용으로 15분봉에서 26봉 이상의 장기 EMA도 제출할 수 있다.
     expect(
       intradayRequestSchema.safeParse({
         ...request(),
         timeframe: "15m",
         parameters: { ...request().parameters, slow: 26 },
       }).success,
-    ).toBe(false);
+    ).toBe(true);
   });
   it.each([
     {
@@ -329,7 +332,7 @@ describe("분봉 정보 시각과 주문 생명주기", () => {
     });
     const result = run(data, req);
     expect(result.request.strategyId).toBe(fixture.strategyId);
-    expect(result.strategyVersion).toBe("2.0.0");
+    expect(result.strategyVersion).toBe("3.0.0");
     expect(result.signals[0]).toMatchObject({
       reason: fixture.reason,
       atMs: at(fixture.at),
@@ -367,20 +370,20 @@ describe("분봉 정보 시각과 주문 생명주기", () => {
       ...request(),
       timeframe: "15m",
       strategyId: bb.id,
-      parameters: { ...bb.defaults, bandPeriod: 24 },
+      parameters: { ...bb.defaults, bandPeriod: 30 },
     };
-    expect(intradayRequestSchema.safeParse(boundary).success).toBe(false);
+    expect(intradayRequestSchema.safeParse(boundary).success).toBe(true);
     expect(
       intradayRequestSchema.safeParse({
         ...boundary,
-        parameters: { ...boundary.parameters, bandPeriod: 23 },
+        parameters: { ...boundary.parameters, bandPeriod: 121 },
       }).success,
-    ).toBe(true);
+    ).toBe(false);
   });
   // 기존 단일 진입 사례는 부분체결 중복 집계, 한도 초기화와 청산 후 재진입 대기를 구별하지 못한다.
   it("실제 포지션 개설만 하루 한도에 반영하고 다음 거래일에 초기화한다", () => {
     const oscillating = (day: string) => bars(day).map((bar, i) => {
-      const close = i < 3 ? 1000 : i < 18 && Math.floor((i - 3) / 3) % 2 === 0 ? 1010 : 990;
+      const close = i < 3 ? 990 : i < 18 && Math.floor((i - 3) / 3) % 2 === 0 ? 1010 : 990;
       return { ...bar, open: close, high: close, low: close, close, volume: i === 5 || i === 6 ? 20 : 1000 };
     });
     const nextDay = "2026-11-13";
@@ -520,4 +523,120 @@ it("볼린저 회복은 ON 이전 신호를 주문에 소비하지 않되 회복
   delete legacy.signalCheckpoint;
   const restored = advanceIntradaySession(req, legacy, data.slice(5), options);
   expect(restored.signals).toEqual([]);
+});
+
+// 기존 테스트는 수수료·세금·슬리피지 분리 합계와 체결별 슬리피지 정합성을 검사하지 않는다.
+it("총 비용을 수수료·세금·슬리피지로 분리 집계하고 체결별 슬리피지와 일치시킨다", () => {
+  const req = request();
+  req.execution.commissionBps = 1.5;
+  req.execution.taxBps = 20;
+  req.execution.slippageBps = 5;
+  const result = run(bars(), req);
+  expect(result.fills.length).toBe(2);
+  const buy = result.fills[0]!;
+  const sell = result.fills[1]!;
+  // 매수 1010 * 1.0005 = 1010.505 → 호가(1원) 올림 1011원, 슬리피지 1원/주
+  // 매도 1010 * 0.9995 = 1009.495 → 호가(1원) 내림 1009원, 슬리피지 1원/주
+  expect(buy.price).toBe(1011);
+  expect(sell.price).toBe(1009);
+  expect(buy.slippage).toBe(buy.qty * 1);
+  expect(sell.slippage).toBe(sell.qty * 1);
+  const expectedCommission = buy.commission + sell.commission;
+  const expectedTax = sell.tax;
+  const expectedSlippage = (buy.slippage ?? 0) + (sell.slippage ?? 0);
+  expect(result.metrics.commissionCosts).toBeCloseTo(expectedCommission, 8);
+  expect(result.metrics.taxCosts).toBeCloseTo(expectedTax, 8);
+  expect(result.metrics.slippageCosts).toBeCloseTo(expectedSlippage, 8);
+  expect(result.metrics.totalCosts).toBeCloseTo(
+    expectedCommission + expectedTax + expectedSlippage,
+    8,
+  );
+});
+
+// 기존 테스트는 거래량 탈락·장중 수익률 필터·진입 제어·ORB 시초 누락 진단 카운터를 검증하지 않는다.
+it("진입 탈락 진단(거래량·장중 수익률 필터·진입 제어·ORB 시초 누락)을 정확히 집계한다", () => {
+  // 1) ORB 거래량 탈락 + 시초 누락 일수
+  const orbReq = intradayRequestSchema.parse({
+    ...request(),
+    period: { from: date, to: "2026-11-13" },
+    strategyId: "intraday-orb",
+    parameters: {
+      openingMinutes: 5,
+      entryWindowMinutes: 15,
+      breakoutBps: 0,
+      volumeMultiplier: 2,
+      maxDailyEntries: 1,
+      cooldownMinutes: 0,
+      maxHoldingMinutes: 120,
+      intradayDriftLookbackDays: 0,
+      allocationPct: 95,
+      stopLossPct: 50,
+      takeProfitPct: 100,
+    },
+  });
+  const day1 = bars(date).map((b, i) =>
+    i === 5 ? { ...b, open: 1010, high: 1010, low: 1010, close: 1010, volume: 1000 } : b,
+  );
+  // 둘째 날은 09:01 봉을 제거해 시초 범위를 불완전하게 만든다.
+  const day2 = bars("2026-11-13").slice(1);
+  const orbRes = run([...day1, ...day2], orbReq, [date, "2026-11-13"]);
+  expect(orbRes.signals).toEqual([]);
+  expect(orbRes.diagnostics).toEqual({
+    volumeRejectedSignals: 1,
+    driftFilterRejectedSignals: 0,
+    orbIncompleteOpeningDays: 1,
+    entryControlBlockedSignals: 0,
+  });
+
+  // 2) 최근 N일 장중 수익률 필터 차단 후 양전 시 진입 허용
+  const d1 = "2026-11-11", d2 = "2026-11-12", d3 = "2026-11-13";
+  // d1: 장중 하락(1000 -> 900)
+  const downDay = bars(d1).map((b, i) => {
+    const close = i === 0 ? 1000 : 900;
+    return { ...b, open: close, high: close, low: close, close };
+  });
+  // d2: 장중 상승(900 -> 1050) — d1 장중 수익률이 음수라 d2 진입 신호는 필터에 차단된다.
+  const upDay = bars(d2).map((b, i) => {
+    const close = i < 5 ? 900 : 1050;
+    return { ...b, open: close, high: close, low: close, close };
+  });
+  // d3: 하락 후 반등 — 직전 1일(d2) 장중 수익률이 양수라 d3 진입은 허용된다.
+  const thirdDay = bars(d3).map((b, i) => {
+    const close = i < 3 ? 1000 : 1080;
+    return { ...b, open: close, high: close, low: close, close };
+  });
+  const driftReq = {
+    ...request(),
+    period: { from: d1, to: d3 },
+    parameters: { ...request().parameters, intradayDriftLookbackDays: 1 },
+  };
+  const driftRes = run([...downDay, ...upDay, ...thirdDay], driftReq, [d1, d2, d3]);
+  expect(driftRes.diagnostics?.driftFilterRejectedSignals).toBeGreaterThanOrEqual(1);
+  const buys = driftRes.signals.filter((s) => s.side === "BUY");
+  expect(buys.every((s) => s.atMs >= at("09:00", d3))).toBe(true);
+  expect(buys.length).toBeGreaterThanOrEqual(1);
+});
+
+// 다일 지표 상태를 직렬화해 다음 거래일로 이어가도 단일 실행과 동일한 결과를 내야 한다.
+it("다일 연속 지표와 장중 수익률 상태는 거래일 경계 직렬화 후 재개해도 단일 실행과 같다", async () => {
+  const { initialIntradayState, advanceIntradaySession } = await import("../../src/runtime/modules/intraday/domain/session-engine.js");
+  const d1 = "2026-11-12", d2 = "2026-11-13";
+  const req = { ...request(), period: { from: d1, to: d2 }, parameters: { ...request().parameters, intradayDriftLookbackDays: 1 } };
+  const day1 = bars(d1).map((b, i) => {
+    const close = i < 5 ? 1000 : 1020;
+    return { ...b, open: close, high: close, low: close, close };
+  });
+  const day2 = bars(d2).map((b, i) => {
+    const close = i < 3 ? 1000 : 1050;
+    return { ...b, open: close, high: close, low: close, close };
+  });
+  const combined = advanceIntradaySession(req, initialIntradayState(req), [...day1, ...day2], { throughMs: at("15:20", d2) });
+  const part1 = advanceIntradaySession(req, initialIntradayState(req), day1, { throughMs: at("15:20", d1) });
+  const part2 = advanceIntradaySession(req, JSON.parse(JSON.stringify(part1.state)), day2, { throughMs: at("15:20", d2) });
+  expect([...part1.signals, ...part2.signals]).toEqual(combined.signals);
+  expect([...part1.fills, ...part2.fills]).toEqual(combined.fills);
+  expect(part2.state.diagnostics).toEqual(combined.state.diagnostics);
+  expect(part2.state.commissionCosts).toBeCloseTo(combined.state.commissionCosts ?? 0, 8);
+  expect(part2.state.taxCosts).toBeCloseTo(combined.state.taxCosts ?? 0, 8);
+  expect(part2.state.slippageCosts).toBeCloseTo(combined.state.slippageCosts ?? 0, 8);
 });

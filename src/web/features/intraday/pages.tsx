@@ -633,7 +633,7 @@ function IntradayNewEditor({ initialRequest, cloneError }: { initialRequest: Int
           <p className="text-sm text-muted-foreground">{strategy.caution}</p>
           <p className="text-xs text-muted-foreground">
             전략 변경 시 지표·손절·익절 파라미터에 해당 전략의 기본값을 적용합니다.
-            지표는 매일 초기화합니다(09:00~15:20, 진입 마감 15:10, 청산 신호 15:15).
+            연속 지표는 거래일 간 유지하고 당일 VWAP·ORB 시초 범위만 매일 초기화합니다(09:00~15:20, 진입 마감 15:10, 청산 신호 15:15).
           </p>
           <div className="grid gap-3 sm:grid-cols-3">
             {[...INTRADAY_TRADE_CONTROL_FIELDS, ...strategy.fields].map((field) => (
@@ -862,9 +862,9 @@ function IntradayResult({ id }: { id: string }) {
   const trades = useMemo(() => result ? summarizeIntradayTrades(result) : null, [result]);
   const points = useMemo(() => result ? downsampleLttb(result.equity.map((point) => ({ tsMs: point.endMs, value: point.equity })), 1000) : [], [result]);
   const m = result?.metrics;
-  const commission = result?.fills.reduce((sum, fill) => sum + fill.commission, 0) ?? 0;
-  const tax = result?.fills.reduce((sum, fill) => sum + fill.tax, 0) ?? 0;
-  const slippage = Math.max(0, (m?.totalCosts ?? 0) - commission - tax);
+  const commission = m?.commissionCosts ?? result?.fills.reduce((sum, fill) => sum + fill.commission, 0) ?? 0;
+  const tax = m?.taxCosts ?? result?.fills.reduce((sum, fill) => sum + fill.tax, 0) ?? 0;
+  const slippage = m?.slippageCosts ?? Math.max(0, (m?.totalCosts ?? 0) - commission - tax);
   const completed = r?.status === "COMPLETED";
   return <div className="min-w-0 space-y-4">
     <BacktestBreadcrumbs jobId={id} mode="intraday" />
@@ -905,6 +905,13 @@ function IntradayResult({ id }: { id: string }) {
         <Card className="col-span-full"><CardContent className="grid grid-cols-2 gap-4 px-4 py-3" aria-label="비용 및 보유기간">
           <div className="min-w-0"><p className="text-xs text-muted-foreground">총 비용</p><p className="break-words text-lg font-semibold tabular-nums">{formatKrw(Math.round(commission) + Math.round(tax) + Math.round(slippage))}</p><p className="mt-1 text-xs text-muted-foreground"><span className="inline-block">수수료 {formatKrw(commission)}</span> · <span className="inline-block">세금 {formatKrw(tax)}</span> · <span className="inline-block">슬리피지 {formatKrw(slippage)}</span></p></div>
           <div className="min-w-0"><p className="text-xs text-muted-foreground">평균 보유</p><p className="text-lg font-semibold tabular-nums">{trades.averageHoldingMinutes === null ? "—" : formatDuration(trades.averageHoldingMinutes * 60_000)}</p><p className="mt-1 text-xs text-muted-foreground">매도 체결 기준</p></div>
+          {result.diagnostics ? <div className="col-span-full border-t pt-3 text-xs text-muted-foreground" aria-label="진입 신호 진단">
+            <span className="font-medium text-foreground">진입 신호 진단</span>{" · "}
+            <span className="inline-block">거래량 조건 탈락 {money(result.diagnostics.volumeRejectedSignals)}회</span>{" · "}
+            <span className="inline-block">장중 수익률 필터 차단 {money(result.diagnostics.driftFilterRejectedSignals)}회</span>{" · "}
+            <span className="inline-block">진입 제어 차단 {money(result.diagnostics.entryControlBlockedSignals)}회</span>
+            {result.request.strategyId === "intraday-orb" ? <>{" · "}<span className="inline-block">시초 범위 누락 {money(result.diagnostics.orbIncompleteOpeningDays)}일</span></> : null}
+          </div> : null}
         </CardContent></Card>
       </section>
       <ExperimentSummary jobId={id} mode="intraday" />

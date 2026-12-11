@@ -1,5 +1,5 @@
 import { resolveIntradayRequest } from "../../../../shared/schemas/intraday-strategies.js";
-import { MINUTE_MS, intradayBarSchema, intradayDate, type IntradayBar, type IntradayRequest, type IntradaySignal, type IntradayFill, type IntradayOrderEvent, type IntradayEquity } from "../../../../shared/schemas/intraday.js";
+import { MINUTE_MS, intradayBarSchema, intradayDate, type IntradayBar, type IntradayDiagnostics, type IntradayRequest, type IntradaySignal, type IntradayFill, type IntradayOrderEvent, type IntradayEquity } from "../../../../shared/schemas/intraday.js";
 import { getKrxExecutionRules, tickSizeAt } from "../../backtest/domain/cost-profiles.js";
 import { roundToTick } from "../../backtest/domain/execution.js";
 import { createIntradaySignalModel, type IntradaySignalCheckpoint } from "./signal-model.js";
@@ -15,13 +15,17 @@ export interface IntradaySessionState {
   totalEntryCost: number; tradeProceeds: number; entryAt: number; peak: number; holdingMinutes: number; completedPnl: number;
   previousVolume: number; dailyEntries: number; lastExitAt: number | null; dayBars: IntradayBar[];
   signalCheckpoint?: IntradaySignalCheckpoint;
-  totalCosts: number; maxDrawdownPct: number; completedTrades: number; processedBars: number;
+  totalCosts: number; commissionCosts?: number; taxCosts?: number; slippageCosts?: number;
+  diagnostics?: IntradayDiagnostics;
+  maxDrawdownPct: number; completedTrades: number; processedBars: number;
 }
 export function initialIntradayState(request: IntradayRequest): IntradaySessionState {
   return { cash: request.initialCash, quantity: 0, averagePrice: 0, lastPrice: 0, pending: null, lastBarMs: null, throughMs: null,
     nextSignalId: 0, day: "", finalizedDay: "", stopped: false, totalEntryCost: 0, tradeProceeds: 0, entryAt: 0,
     peak: request.initialCash, holdingMinutes: 0, completedPnl: 0, previousVolume: 0, dailyEntries: 0, lastExitAt: null,
-    dayBars: [], totalCosts: 0, maxDrawdownPct: 0, completedTrades: 0, processedBars: 0 };
+    dayBars: [], totalCosts: 0, commissionCosts: 0, taxCosts: 0, slippageCosts: 0,
+    diagnostics: { volumeRejectedSignals: 0, driftFilterRejectedSignals: 0, orbIncompleteOpeningDays: 0, entryControlBlockedSignals: 0 },
+    maxDrawdownPct: 0, completedTrades: 0, processedBars: 0 };
 }
 export function cancelIntradayPending(state: IntradaySessionState, atMs: number, reason = "사용자가 주문을 취소했습니다."): { state: IntradaySessionState; orderEvents: IntradayOrderEvent[] } {
   const next = structuredClone(state);
@@ -36,17 +40,34 @@ export function advanceIntradaySession(requestInput: IntradayRequest, inputState
   let { cash, quantity, averagePrice, lastPrice, pending, lastBarMs, nextSignalId, day, finalizedDay, stopped,
     totalEntryCost, tradeProceeds, entryAt, peak, holdingMinutes, completedPnl, previousVolume, dailyEntries, dayBars } = state;
   let lastExitAt = state.lastExitAt ?? -Infinity;
-  const { maxDailyEntries = 2, cooldownMinutes = 30, maxHoldingMinutes = 120 } = request.parameters;
+  const { maxDailyEntries = 2, cooldownMinutes = 30, maxHoldingMinutes = 120, intradayDriftLookbackDays = 0 } = request.parameters;
   const bars = inputBars.map(b => intradayBarSchema.parse(b)).filter(b => isIntradaySessionBar(b) && b.endMs <= options.throughMs).sort((a,b) => a.endMs-b.endMs);
   if (bars.some((b,i) => (i > 0 && b.endMs === bars[i-1]!.endMs) || (lastBarMs !== null && b.endMs <= lastBarMs) || (state.throughMs !== null && b.endMs <= state.throughMs))) throw new Error("중복되거나 순서가 지난 분봉이 있습니다.");
   const aggregated = new Map(aggregateIntradayBars([...dayBars, ...bars], request.timeframe).map(b => [b.endMs, b]));
   const signalModel = createIntradaySignalModel(request);
-  for (const b of dayBars) signalModel.onMinute(b, aggregated.get(b.endMs));
-  // 봉으로 지표를 복원한 뒤 당시 매매 활성 여부에 따라 달라진 당일 진입 상태를 복원한다.
-  if (state.signalCheckpoint) signalModel.restore(state.signalCheckpoint);
+  // v3 체크포인트는 다일 지표 상태 전체를 담고 있으므로 당일 봉을 다시 재생하지 않고 바로 복원한다.
+  if (state.signalCheckpoint?.day !== undefined) {
+    signalModel.restore(state.signalCheckpoint);
+  } else {
+    for (const b of dayBars) signalModel.onMinute(b, aggregated.get(b.endMs));
+    if (state.signalCheckpoint) signalModel.restore(state.signalCheckpoint);
+  }
+  const diagnostics: IntradayDiagnostics = {
+    volumeRejectedSignals: state.diagnostics?.volumeRejectedSignals ?? 0,
+    driftFilterRejectedSignals: state.diagnostics?.driftFilterRejectedSignals ?? 0,
+    orbIncompleteOpeningDays: state.diagnostics?.orbIncompleteOpeningDays ?? 0,
+    entryControlBlockedSignals: state.diagnostics?.entryControlBlockedSignals ?? 0,
+  };
   const orders: IntradaySubmittedOrder[] = [];
   const result = { signals: [] as IntradaySignal[], fills: [] as IntradayFill[], orderEvents: [] as IntradayOrderEvent[], equity: [] as IntradayEquity[], warnings: [] as string[], processedBars: state.processedBars,
-    metrics: { totalCosts: state.totalCosts, maxDrawdownPct: state.maxDrawdownPct, completedTrades: state.completedTrades } };
+    metrics: {
+      totalCosts: state.totalCosts,
+      commissionCosts: state.commissionCosts ?? 0,
+      taxCosts: state.taxCosts ?? 0,
+      slippageCosts: state.slippageCosts ?? 0,
+      maxDrawdownPct: state.maxDrawdownPct,
+      completedTrades: state.completedTrades,
+    } };
   const execution = request.execution;
   const event = (
     status: "EXPIRED" | "CANCELLED" | "UNFILLED",
@@ -134,6 +155,7 @@ export function advanceIntradaySession(requestInput: IntradayRequest, inputState
   const finishDay = () => {
     if (!day || finalizedDay === day) return;
     finalizedDay = day;
+    if (signalModel.isOrbOpeningIncomplete()) diagnostics.orbIncompleteOpeningDays++;
     settlePending(Date.parse(`${day}T15:20:00+09:00`));
     if (quantity > 0)
       result.warnings.push(
@@ -180,7 +202,8 @@ export function advanceIntradaySession(requestInput: IntradayRequest, inputState
       if (qty > 0) {
         const gross = price * qty,
           commission = (gross * execution.commissionBps) / 10_000,
-          tax = side === "SELL" ? (gross * execution.taxBps) / 10_000 : 0;
+          tax = side === "SELL" ? (gross * execution.taxBps) / 10_000 : 0,
+          slippage = Math.abs(price - bar.open) * qty;
         result.fills.push({
           orderId: pending.id,
           signalAtMs: pending.signal.atMs,
@@ -191,10 +214,13 @@ export function advanceIntradaySession(requestInput: IntradayRequest, inputState
           price,
           commission,
           tax,
+          slippage,
           reason: pending.signal.reason,
         });
-        result.metrics.totalCosts +=
-          commission + tax + Math.abs(price - bar.open) * qty;
+        result.metrics.commissionCosts += commission;
+        result.metrics.taxCosts += tax;
+        result.metrics.slippageCosts += slippage;
+        result.metrics.totalCosts += commission + tax + slippage;
         if (side === "BUY") {
           if (!quantity) {
             entryAt = openAt;
@@ -235,6 +261,7 @@ export function advanceIntradaySession(requestInput: IntradayRequest, inputState
       order("SELL", bar.endMs, "MAX_HOLD", bar.close, bar.volume);
     }
     if (tradingEnabled && signalBar && !holdingExpired) {
+      if (decision.volumeRejected) diagnostics.volumeRejectedSignals++;
       const pnl =
         averagePrice > 0 ? (signalBar.close / averagePrice - 1) * 100 : 0;
       let exitReason: IntradaySignal["reason"] | null = null;
@@ -251,15 +278,20 @@ export function advanceIntradaySession(requestInput: IntradayRequest, inputState
             "청산 신호로 미체결 매수를 취소했습니다.",
           );
         order("SELL", bar.endMs, exitReason, bar.close, previousVolume);
-      } else if (
-        !quantity &&
-        !pending &&
-        minute < ENTRY_CUTOFF &&
-        dailyEntries < maxDailyEntries &&
-        bar.endMs >= lastExitAt + cooldownMinutes * MINUTE_MS &&
-        decision.entry
-      ) {
-        order("BUY", bar.endMs, decision.entry, bar.close, bar.volume);
+      } else if (decision.entry) {
+        const controlsOk =
+          !quantity &&
+          !pending &&
+          minute < ENTRY_CUTOFF &&
+          dailyEntries < maxDailyEntries &&
+          bar.endMs >= lastExitAt + cooldownMinutes * MINUTE_MS;
+        if (!controlsOk) {
+          diagnostics.entryControlBlockedSignals++;
+        } else if (!signalModel.isDriftFilterPassed(intradayDriftLookbackDays)) {
+          diagnostics.driftFilterRejectedSignals++;
+        } else {
+          order("BUY", bar.endMs, decision.entry, bar.close, bar.volume);
+        }
       }
     }
     if (tradingEnabled && minute >= EXIT) {
@@ -286,6 +318,8 @@ export function advanceIntradaySession(requestInput: IntradayRequest, inputState
   } else settlePending(options.throughMs);
   Object.assign(state, { cash, quantity, averagePrice, lastPrice, pending, lastBarMs, throughMs: options.throughMs, nextSignalId, day, finalizedDay, stopped,
     totalEntryCost, tradeProceeds, entryAt, peak, holdingMinutes, completedPnl, previousVolume, dailyEntries, lastExitAt: Number.isFinite(lastExitAt) ? lastExitAt : null,
-    dayBars, signalCheckpoint: signalModel.checkpoint(), totalCosts: result.metrics.totalCosts, maxDrawdownPct: result.metrics.maxDrawdownPct, completedTrades: result.metrics.completedTrades, processedBars: result.processedBars });
+    dayBars, signalCheckpoint: signalModel.checkpoint(), totalCosts: result.metrics.totalCosts,
+    commissionCosts: result.metrics.commissionCosts, taxCosts: result.metrics.taxCosts, slippageCosts: result.metrics.slippageCosts,
+    diagnostics, maxDrawdownPct: result.metrics.maxDrawdownPct, completedTrades: result.metrics.completedTrades, processedBars: result.processedBars });
   return { state, signals: result.signals, fills: result.fills, orderEvents: result.orderEvents, orders, equity: result.equity, warnings: result.warnings };
 }
