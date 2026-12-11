@@ -64,8 +64,8 @@ describe("설정 탐색의 유효 조합 추출", () => {
     expect(samples.every(sample => sample.values["universeRule.stages.1.criterion"] === "ROE")).toBe(true);
   });
 
-  // 분봉은 같은 숫자 범위라도 봉 주기에 따라 거래시간 내 준비 가능한 조합이 달라진다.
-  it("분봉 EMA 관계와 당일 준비 시간 조건을 적용하고 없는 시드는 받지 않는다", () => {
+  // 분봉은 다일 연속 지표 이월로 24봉 초과 EMA도 허용하되 fast < slow 관계와 시드 미지원 조건은 유지한다.
+  it("분봉 EMA 관계와 다일 장기 지표 허용을 적용하고 없는 시드는 받지 않는다", () => {
     const source = intradayRequestSchema.parse({ mode: "intraday", strategyId: "intraday-ema", symbol: "005930", timeframe: "15m", period: { from: "2026-10-01", to: "2026-10-30" }, initialCash: 10000000,
       parameters: { fast: 10, slow: 20, allocationPct: 95, stopLossPct: 3, takeProfitPct: 6 }, execution: { holdingPolicy: "DAY_ONLY", commissionBps: 1.5, taxBps: 20, slippageBps: 5, latencyMs: 100, orderExpiryMinutes: 1, maxParticipationPct: 1 } });
     const catalog = intradaySearchCatalog("original", source);
@@ -74,9 +74,9 @@ describe("설정 탐색의 유효 조합 추출", () => {
     for (const sample of samples) {
       const request = intradayRequestSchema.parse(sample.request);
       if (request.strategyId !== "intraday-ema") throw new Error("EMA 전략이어야 합니다.");
-      expect(request.parameters.slow).toBeLessThanOrEqual(24);
+      expect(request.parameters.slow).toBeLessThanOrEqual(40);
       expect(request.parameters.fast!).toBeLessThan(request.parameters.slow!);
     }
-    expect(() => sampleConfigurations(source, catalog, { count: 1, settings: { "parameters.slow": { kind: "RANGE", min: 25, max: 26 } } }, registry)).toThrow("유효 조합을 0개");
+    expect(() => sampleConfigurations(source, catalog, { count: 1, settings: { "parameters.fast": { kind: "RANGE", min: 25, max: 30 }, "parameters.slow": { kind: "RANGE", min: 10, max: 20 } } }, registry)).toThrow("유효 조합을 0개");
   });
 });

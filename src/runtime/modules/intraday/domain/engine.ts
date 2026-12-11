@@ -52,7 +52,7 @@ export function runIntradayBacktest(
     equity: [],
     warnings: [
       "토스 제공 시세의 거래소 구성은 확인되지 않았습니다. 지정 시간 구간을 사용하는 모의 체결입니다.",
-      "지표와 시초 범위는 매일 초기화합니다. 손절·익절은 확정된 신호 봉 종가로 판단하며 체결 지연·비용은 입력한 가정입니다.",
+      "EMA·볼린저·RSI 등 연속 지표와 최근 장중 수익률 상태는 거래일 간 유지하며, 당일 VWAP과 ORB 시초 범위만 매일 초기화합니다. 손절·익절은 확정된 신호 봉 종가로 판단하며 체결 지연·비용은 입력한 가정입니다.",
       "하루 진입 한도는 실제 포지션 개설 횟수이며, 완전 청산 이후 재진입 대기를 적용합니다. 최대 보유 시간에는 관측된 1분봉으로 청산을 요청하므로 누락·체결 지연으로 실제 보유 시간이 길어질 수 있습니다.",
       "미체결 매도 주문이 있으면 청산을 계속 시도하며 후속 신호로 주문 지연·만료 시간을 연장하지 않습니다.",
     ],
@@ -62,6 +62,9 @@ export function runIntradayBacktest(
       pnl: 0,
       returnPct: 0,
       totalCosts: 0,
+      commissionCosts: 0,
+      taxCosts: 0,
+      slippageCosts: 0,
       maxDrawdownPct: 0,
       dailyMaxDrawdownPct: 0,
       sharpe: null,
@@ -95,6 +98,10 @@ export function runIntradayBacktest(
   result.processedBars = session.state.processedBars;
   result.position = { quantity: session.state.quantity, averagePrice: session.state.averagePrice, lastPrice: session.state.lastPrice };
   result.metrics.totalCosts = session.state.totalCosts;
+  result.metrics.commissionCosts = session.state.commissionCosts ?? 0;
+  result.metrics.taxCosts = session.state.taxCosts ?? 0;
+  result.metrics.slippageCosts = session.state.slippageCosts ?? 0;
+  result.diagnostics = session.state.diagnostics;
   result.metrics.maxDrawdownPct = session.state.maxDrawdownPct;
   result.metrics.completedTrades = session.state.completedTrades;
   const { completedPnl, holdingMinutes } = session.state;

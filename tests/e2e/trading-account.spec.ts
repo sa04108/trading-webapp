@@ -308,7 +308,7 @@ test("분봉 모의투자는 주식 분봉 탭에서 설정을 표시하고 확�
   await login(page);
   await page.route("**/api/v1/trading/presets", (route) => route.fulfill({ json: { presets: [{ id: "minute-preset", title: "분봉 전략", status: "INACTIVE", createdAtMs: 1, kind: "intraday", timeframe: "5m", strategyId: "intraday-orb", symbol: "005930" }], archived: [], defaultAccountPresetId: "minute-preset" } }));
   let current: TradingSnapshot = { ...snapshot, deployment: {
-    id: "minute-preset", kind: "intraday", name: "시초가 범위 돌파", strategyId: "intraday-orb", version: "2.0.0", status: "INACTIVE",
+    id: "minute-preset", kind: "intraday", name: "시초가 범위 돌파", strategyId: "intraday-orb", version: "3.0.0", status: "INACTIVE",
     timeframe: "5m", sourceRunId: "run-1", executionVersion: "execution-1", createdAtMs: 1, updatedAtMs: 1,
     activatedAtMs: null, lastDecisionAtMs: null, lastError: null, activity: "대기",
     request: { mode: "intraday", strategyId: "intraday-orb", symbol: "005930", timeframe: "5m", period: { from: "2026-01-02", to: "2026-01-02" }, initialCash: 10_000_000,
