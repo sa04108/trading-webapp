@@ -8,7 +8,6 @@ import {
   type CryptoPaperAccountDetail,
   type CryptoPaperAccountSummary,
   type CryptoRunDetail,
-  type CryptoRunSummary,
   type CryptoStrategyId,
   type CryptoTimeframe,
   type UpbitKrwMarket,
@@ -105,7 +104,6 @@ export function CryptoPaperPage() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [pickedBacktestId, setPickedBacktestId] = useState<string>("");
   const [importedSourceRunId, setImportedSourceRunId] = useState<string | null>(null);
   const [draft, setDraft] = useState<CryptoBacktestRequest>(() => defaultCryptoPaperRequest());
   const [title, setTitle] = useState("");
@@ -155,20 +153,6 @@ export function CryptoPaperPage() {
     refetchInterval: (query) => (query.state.data?.account.active ? 5_000 : false),
   });
 
-  // 선택적 백테스트 불러오기용 목록 (생성 모달이 열렸을 때만 조회)
-  const completedRunsQuery = useQuery({
-    queryKey: ["crypto", "backtests", "completed-for-paper"],
-    queryFn: ({ signal }) =>
-      api<{ runs: CryptoRunSummary[]; total: number }>(
-        "/crypto/backtests?sort=createdAt&dir=desc&limit=50&offset=0",
-        { signal },
-      ),
-    enabled: (settingsOpen && creating) || Boolean(urlSourceId),
-  });
-  const completedRuns = (completedRunsQuery.data?.runs ?? []).filter(
-    (run) => run.status === "COMPLETED",
-  );
-
   const urlSourceQuery = useQuery({
     queryKey: ["crypto", "backtest", urlSourceId],
     queryFn: ({ signal }) =>
@@ -186,7 +170,6 @@ export function CryptoPaperPage() {
     setCreating(true);
     setDraft(run.request);
     setImportedSourceRunId(run.id);
-    setPickedBacktestId(run.id);
     setTitle(
       `${getCryptoStrategy(run.request.strategyId).name} · ${run.request.market} (${run.request.timeframe})`,
     );
@@ -211,7 +194,6 @@ export function CryptoPaperPage() {
       setCreating(false);
       setSettingsOpen(false);
       setImportedSourceRunId(null);
-      setPickedBacktestId("");
       setParams({ accountId: data.account.id }, { replace: true });
     },
     onError: (err) => setError(errorText(err)),
@@ -359,7 +341,6 @@ export function CryptoPaperPage() {
     setCreating(true);
     setDraft(base);
     setImportedSourceRunId(null);
-    setPickedBacktestId("");
     setTitle("");
     setInitialCash(base.initialCash);
     setError(null);
@@ -370,7 +351,6 @@ export function CryptoPaperPage() {
     if (busy) return;
     setSettingsOpen(false);
     setCreating(false);
-    setPickedBacktestId("");
     setError(null);
     if (urlSourceId) {
       setParams(activeAccountId ? { accountId: activeAccountId } : {}, { replace: true });
@@ -718,7 +698,7 @@ export function CryptoPaperPage() {
         </>
       ) : null}
 
-      {/* 모의투자 설정 다이얼로그 (직접 생성 + 선택적 백테스트 불러오기 + OFF 수정) */}
+      {/* 모의투자 설정 다이얼로그 (직접 생성 + 백테스트 상세 프리필 + OFF 수정) */}
       <Dialog
         open={settingsOpen}
         onOpenChange={(open) => {
@@ -752,57 +732,6 @@ export function CryptoPaperPage() {
                 />
               </div>
             </div>
-
-            {creating ? (
-              <div className="rounded-lg border bg-muted/30 p-3.5">
-                <div className="flex flex-wrap items-end gap-2">
-                  <div className="min-w-[14rem] flex-1 space-y-1.5">
-                    <Label htmlFor="crypto-import-backtest" className="text-xs">
-                      완료된 코인 백테스트에서 설정 불러오기 (선택)
-                    </Label>
-                    <select
-                      id="crypto-import-backtest"
-                      className="w-full rounded-md border bg-background px-3 py-2 text-sm"
-                      value={pickedBacktestId}
-                      disabled={busy || completedRunsQuery.isPending}
-                      onChange={(e) => setPickedBacktestId(e.target.value)}
-                    >
-                      <option value="">직접 설정하거나 기존 백테스트를 선택하세요</option>
-                      {completedRuns.map((run) => (
-                        <option key={run.id} value={run.id}>
-                          {getCryptoStrategy(run.request.strategyId).name} · {run.request.market} (
-                          {run.request.timeframe}) · {run.request.startDate} ~ {run.request.endDate}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={!pickedBacktestId}
-                    onClick={() => {
-                      const matched = completedRuns.find((run) => run.id === pickedBacktestId);
-                      if (!matched) return;
-                      setDraft(matched.request);
-                      setInitialCash(matched.request.initialCash);
-                      setImportedSourceRunId(matched.id);
-                      if (!title.trim()) {
-                        setTitle(
-                          `${getCryptoStrategy(matched.request.strategyId).name} · ${matched.request.market} (${matched.request.timeframe})`,
-                        );
-                      }
-                      setError(null);
-                    }}
-                  >
-                    설정 불러오기
-                  </Button>
-                </div>
-                <p className="mt-1.5 text-xs text-muted-foreground">
-                  불러온 뒤에도 아래의 모든 파라미터와 자금·리스크 값을 자유롭게 수정할 수 있습니다.
-                </p>
-              </div>
-            ) : null}
 
             <fieldset
               disabled={fieldsDisabled}
