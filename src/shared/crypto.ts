@@ -453,10 +453,30 @@ export interface CryptoRunDetail extends CryptoRunSummary {
   result: CryptoBacktestResult | null;
 }
 
-/** 코인 모의투자 다중 계좌 프리셋 요청 스키마. */
-export const cryptoPaperCreateSchema = z
+/** 코인 모의투자 다중 계좌 프리셋 생성 요청 스키마(백테스트 ID 기반 또는 직접 설정). */
+export const cryptoPaperCreateSchema = z.union([
+  z
+    .object({
+      sourceRunId: z.uuid(),
+      title: z.string().trim().max(80).optional(),
+      initialCash: z.number().finite().min(10_000).max(1e15).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      request: cryptoBacktestRequestSchema,
+      title: z.string().trim().max(80).optional(),
+      initialCash: z.number().finite().min(10_000).max(1e15).optional(),
+      sourceRunId: z.uuid().nullable().optional(),
+    })
+    .strict(),
+]);
+
+/** OFF 상태 코인 모의투자 설정 수정 요청 스키마. */
+export const cryptoPaperUpdateSchema = z
   .object({
-    sourceRunId: z.uuid(),
+    expectedRevision: z.number().int().positive(),
+    request: cryptoBacktestRequestSchema,
     title: z.string().trim().max(80).optional(),
     initialCash: z.number().finite().min(10_000).max(1e15).optional(),
   })
@@ -523,6 +543,10 @@ export interface CryptoPaperAccountDetail extends CryptoPaperAccountSummary {
   sourceRunId: string | null;
   latestStrategyVersion: string;
   versionUpdateBlocker: string | null;
+  /** OFF 상태이며 첫 체결·보유 포지션이 없어 초기 모의자금을 변경할 수 있는지 여부. */
+  canEditInitialCash: boolean;
+  /** OFF 상태이며 보유 포지션이 없어 전략·종목·봉 주기를 변경할 수 있는지 여부. */
+  canChangeTarget: boolean;
   revision: number;
   request: CryptoBacktestRequest;
   cash: number;

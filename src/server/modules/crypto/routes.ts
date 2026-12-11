@@ -5,6 +5,7 @@ import {
   cryptoPaperActiveSchema,
   cryptoPaperCreateSchema,
   cryptoPaperTitleSchema,
+  cryptoPaperUpdateSchema,
   cryptoPaperVersionSchema,
 } from "../../../shared/crypto.js";
 import { historyListBodySchema, historyQuerySchema } from "../../../shared/schemas/backtest-history.js";
@@ -141,11 +142,31 @@ export function registerCryptoRoutes(
   app.post("/crypto/paper/accounts", auth, async (request, reply) => {
     const parsed = cryptoPaperCreateSchema.safeParse(request.body);
     if (!parsed.success) {
-      return reply.code(400).send({ error: "원본 백테스트와 계좌 설정을 확인하세요." });
+      return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "모의투자 설정을 확인하세요." });
     }
-    const account = paper.createFromRun(request.authUser!.id, parsed.data, request.authUser!.username);
+    const account = "request" in parsed.data
+      ? paper.createDirect(request.authUser!.id, parsed.data, request.authUser!.username)
+      : paper.createFromRun(request.authUser!.id, parsed.data, request.authUser!.username);
     return reply.code(201).send({ account });
   });
+
+  app.put<{ Params: { id: string } }>(
+    "/crypto/paper/accounts/:id",
+    auth,
+    async (request, reply) => {
+      const parsed = cryptoPaperUpdateSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "수정할 모의투자 설정을 확인하세요." });
+      }
+      const account = paper.update(
+        request.authUser!.id,
+        request.params.id,
+        parsed.data,
+        request.authUser!.username,
+      );
+      return { account };
+    },
+  );
 
   app.get<{ Params: { id: string } }>("/crypto/paper/accounts/:id", auth, async (request, reply) => {
     const account = paper.get(request.authUser!.id, request.params.id);

@@ -337,6 +337,36 @@ describe("코인 백테스트·다중 모의투자 통합 흐름", () => {
       expect(() => paper.remove("user-a", acc1.id)).toThrow();
       paper.remove("user-a", acc2.id);
       expect(paper.get("user-a", acc2.id)).toBeNull();
+
+      // 7. 백테스트 없이 직접 코인 모의계좌 생성 및 OFF 상태 설정 수정 검증
+      const directAcc = paper.createDirect("user-a", {
+        request: sampleRequest,
+        title: "직접 코인 모의투자",
+        initialCash: 15_000_000,
+      });
+      expect(directAcc.sourceRunId).toBeNull();
+      expect(directAcc.initialCash).toBe(15_000_000);
+      expect(directAcc.canEditInitialCash).toBe(true);
+      expect(directAcc.canChangeTarget).toBe(true);
+
+      const editedAcc = paper.update("user-a", directAcc.id, {
+        expectedRevision: directAcc.revision,
+        title: "수정된 코인 모의투자",
+        initialCash: 25_000_000,
+        request: {
+          ...sampleRequest,
+          market: "KRW-ETH",
+          timeframe: "15m",
+          parameters: { ...sampleRequest.parameters, stopLossPct: 3 },
+        },
+      });
+      expect(editedAcc.title).toBe("수정된 코인 모의투자");
+      expect(editedAcc.market).toBe("KRW-ETH");
+      expect(editedAcc.timeframe).toBe("15m");
+      expect(editedAcc.initialCash).toBe(25_000_000);
+      expect(editedAcc.cash).toBe(25_000_000);
+      expect(editedAcc.request.parameters.stopLossPct).toBe(3);
+      expect(editedAcc.revision).toBe(directAcc.revision + 1);
     } finally {
       await app.close();
       await paper.close();

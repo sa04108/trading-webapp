@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { DatabaseHandle } from "../../../../runtime/shared/db/database.js";
-import { paperTradingAccountId, paperInitialCashSchema, PAPER_TRADING_INITIAL_CASH_KRW, type TradingPresetSummary, type TradingSetup } from "../../../../shared/schemas/trading.js";
+import { paperTradingAccountId, paperInitialCashSchema, PAPER_TRADING_INITIAL_CASH_KRW, type IntradayTradingSetup, type TradingPresetKind, type TradingPresetSummary, type TradingSetup, type TradingSnapshot } from "../../../../shared/schemas/trading.js";
 import { TradingError, type TradingService } from "./trading-service.js";
-import type { IntradayRun } from "../../../../shared/schemas/intraday.js";
+import type { IntradayRequest, IntradayRun } from "../../../../shared/schemas/intraday.js";
 import { getIntradayStrategy, intradayRunRequestSchema } from "../../../../shared/schemas/intraday-strategies.js";
-import type { IntradayTradingSetup, TradingSnapshot } from "../../../../shared/schemas/trading.js";
 import { readRuntimeVersions } from "../../../../runtime/shared/runtime-versions.js";
 
 /** 시세·원천 데이터는 공유하고 주문 허용 상태와 실행기는 모의계좌 단위로 보관한다. */
@@ -40,15 +39,21 @@ export class TradingPresets {
           coalesce(nullif(trim(json_extract(d.setup_json, '$.title')), ''), d.name) AS title,
           CASE WHEN d.last_error IS NOT NULL OR c.error IS NOT NULL OR d.status = 'ERROR' THEN 'ERROR'
                WHEN d.status = 'ACTIVE' THEN 'ACTIVE' ELSE 'INACTIVE' END AS status,
+          CASE WHEN json_extract(d.setup_json, '$.kind') = 'intraday' THEN 'intraday' ELSE 'daily' END AS kind,
+          coalesce(json_extract(d.setup_json, '$.request.timeframe'), json_extract(d.setup_json, '$.timeframe'), '1d') AS timeframe,
+          coalesce(json_extract(d.setup_json, '$.request.strategyId'), json_extract(d.setup_json, '$.strategyId'), '') AS strategyId,
+          json_extract(d.setup_json, '$.request.symbol') AS symbol,
           d.rowid AS sequence
         FROM trading_deployments d JOIN trading_control c ON c.singleton = d.account_slot
         WHERE d.mode = 'PAPER' AND d.slot IS NOT NULL
       )
-      SELECT id, title, status, createdAtMs, accountSlot FROM presets
+      SELECT id, title, status, createdAtMs, kind, timeframe, strategyId, symbol, accountSlot FROM presets
       ORDER BY CASE status WHEN 'ACTIVE' THEN 0 WHEN 'INACTIVE' THEN 1 ELSE 2 END, createdAtMs, sequence
-    `).all() as Array<TradingPresetSummary & { accountSlot: number }>;
+    `).all() as Array<TradingPresetSummary & { kind: TradingPresetKind; timeframe: string; strategyId: string; symbol: string | null; accountSlot: number }>;
     const defaultAccountPresetId = rows.find(row => row.accountSlot === 1)?.id ?? null;
-    const presets = rows.map(({ id, title, status, createdAtMs }) => ({ id, title, status, createdAtMs }));
+    const presets = rows.map(({ id, title, status, createdAtMs, kind, timeframe, strategyId, symbol }) => ({
+      id, title, status, createdAtMs, kind, timeframe, strategyId, symbol,
+    }));
     return { presets, archived: [], defaultAccountPresetId };
   }
 
@@ -69,7 +74,35 @@ export class TradingPresets {
       (account, revision) => account.registerValidated(validated, revision, actor, undefined, requestId));
   }
 
-  async createIntraday(input: { sourceRunId: string; requestId: string; title?: string }, actor: string) {
+  async createIntraday(
+    input:
+      | { sourceRunId: string; requestId: string; title?: string }
+      | { request: IntradayRequest; requestId: string; title?: string; initialCashKrw?: number; sourceRunId?: string | null },
+    actor: string,
+  ) {
+    const executionVersion = readRuntimeVersions().executionVersion;
+    if ("request" in input) {
+      const parsed = intradayRunRequestSchema.safeParse(input.request);
+      if (!parsed.success) {
+        throw new TradingError(
+          parsed.error.issues[0]?.message ?? "현재 분봉 엔진에서 지원하지 않는 설정입니다.",
+          "UNSUPPORTED_EXECUTION",
+          422,
+        );
+      }
+      const cash = paperInitialCashSchema.parse(input.initialCashKrw ?? Math.round(parsed.data.initialCash));
+      const request: IntradayRequest = { ...parsed.data, initialCash: cash };
+      const artifact = getIntradayStrategy(request.strategyId);
+      const setup: IntradayTradingSetup = {
+        kind: "intraday",
+        sourceRunId: input.sourceRunId ?? null,
+        executionVersion,
+        request,
+        title: input.title || undefined,
+      };
+      return this.createAccount(setup, cash, input.requestId,
+        (account, revision) => account.registerValidated({ setup, artifact }, revision, actor, undefined, input.requestId));
+    }
     if (!this.getRun) throw new TradingError("분봉 백테스트를 조회할 수 없습니다.");
     const run = this.getRun(actor, input.sourceRunId);
     if (run.status !== "COMPLETED" || !run.result) throw new TradingError("완료된 분봉 백테스트만 모의투자로 가져올 수 있습니다.");
@@ -77,7 +110,6 @@ export class TradingPresets {
     if (!parsed.success) throw new TradingError("현재 분봉 엔진에서 지원하지 않는 설정입니다. 백테스트를 복제해 지원 주기·설정으로 다시 실행해 주세요.", "UNSUPPORTED_EXECUTION", 422);
     const request = parsed.data;
     const artifact = getIntradayStrategy(request.strategyId);
-    const executionVersion = readRuntimeVersions().executionVersion;
     if (run.result.strategyVersion !== artifact.version) {
       throw new TradingError("원본 분봉 전략 버전을 지원하지 않습니다. 현재 전략 버전으로 백테스트를 다시 실행해 주세요.", "UNSUPPORTED_EXECUTION", 422);
     }

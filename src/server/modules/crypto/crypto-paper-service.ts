@@ -195,11 +195,20 @@ export class CryptoPaperService {
       )
       .all(row.id) as EventRow[];
 
+    const state = JSON.parse(row.checkpoint_json) as CryptoSessionState;
+    const hasFills = !!this.db
+      .prepare("SELECT 1 FROM crypto_paper_fills WHERE account_id=? LIMIT 1")
+      .get(row.id);
+    const hasPending = state.pending !== null;
+    const hasHolding = holding !== null || state.holding !== null;
+
     return {
       ...summary,
       sourceRunId: row.source_run_id,
       latestStrategyVersion: latest.version,
       versionUpdateBlocker: this.versionUpdateBlocker(row.strategy_version, request, latest),
+      canEditInitialCash: !row.active && !hasFills && !hasHolding && !hasPending,
+      canChangeTarget: !row.active && !hasHolding && !hasPending,
       revision: row.revision,
       request,
       cash: row.cash,
@@ -255,6 +264,192 @@ export class CryptoPaperService {
       .prepare("SELECT * FROM crypto_paper_accounts WHERE owner_id=? AND id=?")
       .get(ownerId, accountId) as AccountRow | undefined;
     return row ? this.toDetail(row) : null;
+  }
+
+  /** 직접 입력한 전략·마켓·파라미터·체결 설정으로 새 독립 코인 모의계좌(OFF)를 생성한다. */
+  createDirect(
+    ownerId: string,
+    input: {
+      request: CryptoBacktestRequest;
+      title?: string;
+      initialCash?: number;
+      sourceRunId?: string | null;
+    },
+    actor = ownerId,
+  ): CryptoPaperAccountDetail {
+    const request = cryptoBacktestRequestSchema.parse(input.request);
+    const detail = this.db
+      .transaction(() => {
+        const latest = this.latestFor(request.strategyId);
+        const initialCash = input.initialCash ?? request.initialCash;
+        const normalizedRequest: CryptoBacktestRequest = { ...request, initialCash };
+        const strategyDef = getCryptoStrategy(normalizedRequest.strategyId);
+        const title =
+          input.title && input.title.trim().length > 0
+            ? input.title.trim()
+            : `${strategyDef.name} · ${normalizedRequest.market} (${normalizedRequest.timeframe})`;
+        const id = randomUUID();
+        const now = this.now();
+        const initialState = initialCryptoSessionState(normalizedRequest, initialCash);
+
+        this.db
+          .prepare(
+            `INSERT INTO crypto_paper_accounts(
+              id, owner_id, title, source_run_id, strategy_id, strategy_version,
+              market, timeframe, request_json, initial_cash, cash, holding_json,
+              checkpoint_json, realized_pnl, active, active_from_ms, revision,
+              last_bar_ms, valued_at_ms, warning, error, created_at_ms, updated_at_ms
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, 0, NULL, 1, NULL, NULL, NULL, NULL, ?, ?)`,
+          )
+          .run(
+            id,
+            ownerId,
+            title,
+            input.sourceRunId ?? null,
+            normalizedRequest.strategyId,
+            latest.version,
+            normalizedRequest.market,
+            normalizedRequest.timeframe,
+            JSON.stringify(normalizedRequest),
+            initialCash,
+            initialCash,
+            JSON.stringify(initialState),
+            now,
+            now,
+          );
+        this.recordEvent(
+          id,
+          "INFO",
+          `모의계좌 생성 · ${title} · 초기 자금 ${initialCash.toLocaleString("ko-KR")}원`,
+        );
+        return this.get(ownerId, id)!;
+      })
+      .immediate();
+    this.onAudit?.(actor, "crypto.paper.created", {
+      accountId: detail.id,
+      market: detail.market,
+      timeframe: detail.timeframe,
+      strategyId: detail.strategyId,
+    });
+    return detail;
+  }
+
+  /** OFF 상태 코인 모의계좌의 설정(파라미터·체결조건, 보유 없을 시 전략·종목·주기, 첫 체결 전 초기자금)을 수정한다. */
+  update(
+    ownerId: string,
+    accountId: string,
+    input: {
+      expectedRevision: number;
+      request: CryptoBacktestRequest;
+      title?: string;
+      initialCash?: number;
+    },
+    actor = ownerId,
+  ): CryptoPaperAccountDetail {
+    const parsedRequest = cryptoBacktestRequestSchema.parse(input.request);
+    const detail = this.db
+      .transaction(() => {
+        const row = this.db
+          .prepare("SELECT * FROM crypto_paper_accounts WHERE owner_id=? AND id=?")
+          .get(ownerId, accountId) as AccountRow | undefined;
+        if (!row) throw httpError(404, "코인 모의계좌를 찾을 수 없습니다.");
+        if (row.revision !== input.expectedRevision) {
+          throw httpError(409, "계좌 상태가 변경되었습니다. 새로고침 후 다시 시도하세요.");
+        }
+        if (row.active) {
+          throw httpError(409, "자동매매를 끈 상태에서만 설정을 수정할 수 있습니다.");
+        }
+        const state = JSON.parse(row.checkpoint_json) as CryptoSessionState;
+        if (state.pending !== null) {
+          throw httpError(409, "대기 중인 주문이 있어 설정을 수정할 수 없습니다.");
+        }
+        const hasHolding = row.holding_json !== null || state.holding !== null;
+        const hasFills = !!this.db
+          .prepare("SELECT 1 FROM crypto_paper_fills WHERE account_id=? LIMIT 1")
+          .get(accountId);
+        const strategyChanged = row.strategy_id !== parsedRequest.strategyId;
+        const marketChanged = row.market !== parsedRequest.market;
+        const targetChanged = strategyChanged || marketChanged || row.timeframe !== parsedRequest.timeframe;
+        if (targetChanged && hasHolding) {
+          throw httpError(409, "보유 포지션이 없을 때만 전략·종목·봉 주기를 변경할 수 있습니다.");
+        }
+
+        const requestedCash = input.initialCash ?? row.initial_cash;
+        const cashChanged = requestedCash !== row.initial_cash;
+        if (cashChanged && (hasFills || hasHolding)) {
+          throw httpError(409, "초기 모의자금은 자동매매 OFF 상태에서 첫 체결 전까지만 변경할 수 있습니다.");
+        }
+
+        const nextInitialCash = cashChanged ? requestedCash : row.initial_cash;
+        const nextCash = cashChanged ? requestedCash : row.cash;
+        const nextRequest: CryptoBacktestRequest = { ...parsedRequest, initialCash: nextInitialCash };
+        const nextVersion = strategyChanged
+          ? this.latestFor(nextRequest.strategyId).version
+          : row.strategy_version;
+        const nextSourceRunId = targetChanged ? null : row.source_run_id;
+        const strategyDef = getCryptoStrategy(nextRequest.strategyId);
+        const nextTitle =
+          input.title !== undefined
+            ? input.title.trim() || `${strategyDef.name} · ${nextRequest.market} (${nextRequest.timeframe})`
+            : row.title;
+
+        // 체결 이력이 있으면 원장(cash, realizedPnl, totalFees, nextTradeSeq 등)과 보유 포지션을 보존하고,
+        // 캔들·신호 재생 상태만 초기화해 재활성화 시 워밍업 캔들을 새로 수집하도록 한다.
+        const nextState: CryptoSessionState = {
+          ...state,
+          cash: cashChanged ? requestedCash : state.cash,
+          dayStartEquity: cashChanged ? requestedCash : state.dayStartEquity,
+          peakEquity: cashChanged ? requestedCash : state.peakEquity,
+          lastBarMs: null,
+          recentCandles: [],
+          signalCheckpoint: undefined,
+          processedBars: 0,
+          pending: null,
+          ...(marketChanged ? { lastExitAtMs: null, utcDay: "", dailyLossLocked: false } : {}),
+        };
+
+        const now = this.now();
+        this.db
+          .prepare(
+            `UPDATE crypto_paper_accounts
+             SET title=?, source_run_id=?, strategy_id=?, strategy_version=?,
+                 market=?, timeframe=?, request_json=?, initial_cash=?, cash=?,
+                 checkpoint_json=?, last_bar_ms=NULL, valued_at_ms=?,
+                 warning=NULL, error=NULL, revision=revision+1, updated_at_ms=?
+             WHERE id=? AND revision=?`,
+          )
+          .run(
+            nextTitle,
+            nextSourceRunId,
+            nextRequest.strategyId,
+            nextVersion,
+            nextRequest.market,
+            nextRequest.timeframe,
+            JSON.stringify(nextRequest),
+            nextInitialCash,
+            nextCash,
+            JSON.stringify(nextState),
+            hasHolding ? row.valued_at_ms : null,
+            now,
+            accountId,
+            input.expectedRevision,
+          );
+        this.recordEvent(
+          accountId,
+          "INFO",
+          `모의투자 설정 변경 · ${strategyDef.name} · ${nextRequest.market} (${nextRequest.timeframe})`,
+        );
+        return this.get(ownerId, accountId)!;
+      })
+      .immediate();
+
+    this.onAudit?.(actor, "crypto.paper.updated", {
+      accountId: detail.id,
+      market: detail.market,
+      timeframe: detail.timeframe,
+      strategyId: detail.strategyId,
+    });
+    return detail;
   }
 
   /** 완료된 코인 백테스트 설정으로 새 독립 모의계좌(OFF)를 생성한다. */

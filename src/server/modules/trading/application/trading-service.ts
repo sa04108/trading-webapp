@@ -21,7 +21,8 @@ import { TradingDataRequired, type TradingDataNeed } from "./trading-data.js";
 import type { IntradayTradingSetup } from "../../../../shared/schemas/trading.js";
 import { advanceIntradaySession, cancelIntradayPending } from "../../../../runtime/modules/intraday/domain/session-engine.js";
 import { readRuntimeVersions } from "../../../../runtime/shared/runtime-versions.js";
-import { INTRADAY_STRATEGIES, intradayRunRequestSchema } from "../../../../shared/schemas/intraday-strategies.js";
+import { getIntradayStrategy, INTRADAY_STRATEGIES, intradayRunRequestSchema } from "../../../../shared/schemas/intraday-strategies.js";
+import type { IntradayRequest } from "../../../../shared/schemas/intraday.js";
 import { minuteSetup, nextMinuteWindow, readMinuteCheckpoint, recordMinuteBalance, recordMinuteOrders, settleMinuteWindow, startMinuteCheckpoint, upgradeMinuteCheckpoint, type IntradayPaperData } from "./intraday-paper-session.js";
 
 export interface StrategyArtifactStore {
@@ -188,7 +189,7 @@ export class TradingService {
     const account=this.db.select().from(paperTradingAccount).where(eq(paperTradingAccount.singleton,this.slot)).get();
     const filled=this.deps.database.sqlite.prepare("SELECT 1 FROM paper_trading_orders WHERE account_slot = ? AND json_extract(payload_json, '$.order.filledQuantity') > 0 LIMIT 1").get(this.slot);
     const row=this.current(), status=row?.status;
-    return {initialCashKrw:account?.initialCash??PAPER_TRADING_INITIAL_CASH_KRW,canEdit:!minuteSetup(row)&&(!status||status==="INACTIVE")&&!filled&&!this.pending().length&&Object.keys(JSON.parse(account?.holdingsJson??"{}")).length===0};
+    return {initialCashKrw:account?.initialCash??PAPER_TRADING_INITIAL_CASH_KRW,canEdit:(!status||status==="INACTIVE")&&!filled&&!this.pending().length&&Object.keys(JSON.parse(account?.holdingsJson??"{}")).length===0};
   }
   private setInitialCash(value:number|undefined,actor:string) {
     if(value===undefined)return;
@@ -407,15 +408,100 @@ export class TradingService {
   async update(input:TradingSetup,expectedRevision:number,actor:string,initialCashKrw?:number) {
     const current=this.current();
     const previousSetup=current?this.deployment(current):null;
-    const inherited=this.isPaper&&previousSetup&&input.sourceJobId===previousSetup.sourceJobId?{...input,paperCommissionProfileId:input.paperCommissionProfileId??previousSetup.paperCommissionProfileId,paperSlippageProfileId:input.paperSlippageProfileId??previousSetup.paperSlippageProfileId}:input;
-    const {setup}=await this.validate(inherited);
+    const strategyChanging=previousSetup!==null&&previousSetup.strategyId!==input.strategyId;
+    const inherited=this.isPaper&&previousSetup&&!strategyChanging&&input.sourceJobId===previousSetup.sourceJobId?{...input,paperCommissionProfileId:input.paperCommissionProfileId??previousSetup.paperCommissionProfileId,paperSlippageProfileId:input.paperSlippageProfileId??previousSetup.paperSlippageProfileId}:input;
+    const {setup,artifact}=await this.validate(inherited);
     this.change(expectedRevision,()=>{
       const row=this.requireInactive();const previous=this.deployment(row);
-      if(previous.sourceJobId!==setup.sourceJobId||previous.paperCommissionProfileId!==setup.paperCommissionProfileId||previous.paperSlippageProfileId!==setup.paperSlippageProfileId)throw new TradingError("백테스트 체결 비용 설정은 변경할 수 없습니다.");
-      if(previous.strategyId!==setup.strategyId||previous.artifactHash!==setup.artifactHash)throw new TradingError("전략 교체는 기존 전략 제거 후 등록하고, 버전 변경은 별도 기능을 사용하세요.");
+      const isStrategyChange=previous.strategyId!==setup.strategyId;
+      if (!isStrategyChange) {
+        if(previous.sourceJobId!==setup.sourceJobId||previous.paperCommissionProfileId!==setup.paperCommissionProfileId||previous.paperSlippageProfileId!==setup.paperSlippageProfileId)throw new TradingError("백테스트 체결 비용 설정은 변경할 수 없습니다.");
+        if(previous.artifactHash!==setup.artifactHash)throw new TradingError("전략 버전 변경은 별도 기능을 사용하세요.");
+      } else {
+        // 보유 포지션이 없을 때만 OFF 상태에서 전략 교체를 허용한다.
+        const paperAccount=this.isPaper?this.db.select().from(paperTradingAccount).where(eq(paperTradingAccount.singleton,this.slot)).get():null;
+        const holdingsCount=paperAccount?Object.keys(JSON.parse(paperAccount.holdingsJson??"{}")).length:0;
+        const managedCount=Object.keys(this.portfolio(row)).length;
+        if(holdingsCount>0||managedCount>0)throw new TradingError("보유 종목이 없을 때만 전략을 변경할 수 있습니다.","POSITION_OPEN",409);
+      }
       this.setInitialCash(initialCashKrw,actor);
-      this.db.update(tradingDeployments).set({setupJson:JSON.stringify(setup),checkpoint:null,lastDecisionAtMs:null,updatedAtMs:this.now(),returnBase:row.activatedAtMs===null?setup.budgetKrw:previous.budgetKrw===setup.budgetKrw?row.returnBase:null,activity:"설정 변경 · 비활성 유지"}).where(eq(tradingDeployments.id,row.id)).run();
-      this.event("사용자가 매매 파라미터·운용 설정 변경",actor);
+      const nextSetup: TradingSetup = isStrategyChange ? { ...setup, sourceJobId: null } : setup;
+      this.db.update(tradingDeployments).set({setupJson:JSON.stringify(nextSetup),name:artifact.name,version:artifact.version,checkpoint:null,lastDecisionAtMs:null,lastError:null,updatedAtMs:this.now(),returnBase:row.activatedAtMs===null?nextSetup.budgetKrw:previous.budgetKrw===nextSetup.budgetKrw?row.returnBase:null,activity:"설정 변경 · 비활성 유지"}).where(eq(tradingDeployments.id,row.id)).run();
+      this.event(isStrategyChange?`사용자가 모의투자 전략 변경: ${artifact.name} v${artifact.version}`:"사용자가 매매 파라미터·운용 설정 변경",actor);
+    });return this.snapshot();
+  }
+  /** OFF 상태 분봉 모의투자의 파라미터·체결조건(보유 없을 시 전략·종목·주기, 첫 체결 전 초기자금)을 수정한다. */
+  async updateIntraday(input:{expectedRevision:number;request:IntradayRequest;title?:string;initialCashKrw?:number},actor:string) {
+    const parsed=intradayRunRequestSchema.safeParse(input.request);
+    if(!parsed.success)throw new TradingError(parsed.error.issues[0]?.message??"현재 분봉 엔진에서 지원하지 않는 설정입니다.","UNSUPPORTED_EXECUTION",422);
+    const validatedRequest=parsed.data;
+    const artifact=getIntradayStrategy(validatedRequest.strategyId);
+    const executionVersion=readRuntimeVersions().executionVersion;
+    this.change(input.expectedRevision,()=>{
+      const row=this.requireInactive();
+      const previous=minuteSetup(row);
+      if(!previous)throw new TradingError("분봉 모의투자 계좌에서만 분봉 설정을 수정할 수 있습니다.");
+      const checkpoint=row.checkpoint?readMinuteCheckpoint(row):null;
+      if(checkpoint?.state.pending)throw new TradingError("진행 중인 주문이 있어 설정을 변경할 수 없습니다.","PENDING_ORDER",409);
+      const account=this.db.select().from(paperTradingAccount).where(eq(paperTradingAccount.singleton,this.slot)).get();
+      const holdingsCount=Object.keys(JSON.parse(account?.holdingsJson??"{}")).length;
+      const hasPosition=holdingsCount>0||(checkpoint?.state.quantity??0)>0;
+      const targetChanged=previous.request.strategyId!==validatedRequest.strategyId
+        ||previous.request.symbol!==validatedRequest.symbol
+        ||previous.request.timeframe!==validatedRequest.timeframe;
+      if(targetChanged&&hasPosition)throw new TradingError("보유 종목이 없을 때만 전략·종목·봉 주기를 변경할 수 있습니다.","POSITION_OPEN",409);
+      const requestedCash=input.initialCashKrw??Math.round(validatedRequest.initialCash);
+      this.setInitialCash(requestedCash,actor);
+      const effectiveCash=this.paperCapital()!.initialCashKrw;
+      const nextRequest: IntradayRequest={...validatedRequest,initialCash:effectiveCash};
+      const nextSetup: IntradayTradingSetup={
+        kind:"intraday",
+        sourceRunId:targetChanged?null:previous.sourceRunId,
+        executionVersion,
+        request:nextRequest,
+        title:input.title!==undefined?(input.title.trim()||undefined):previous.title,
+      };
+      // 기존 체결·주문 이력이 있으면 원장(cash, nextSignalId, 누적 손익·비용)을 보존해 decision_key 충돌을 막는다.
+      const hasOrders=!!this.deps.database.sqlite.prepare("SELECT 1 FROM trading_orders WHERE deployment_id = ? LIMIT 1").get(row.id)
+        ||!!this.deps.database.sqlite.prepare("SELECT 1 FROM paper_trading_orders WHERE account_slot = ? LIMIT 1").get(this.slot);
+      let nextCheckpoint: string | null=row.checkpoint;
+      if(checkpoint) {
+        if(!hasOrders&&(targetChanged||effectiveCash!==previous.request.initialCash)) {
+          nextCheckpoint=null;
+        } else {
+          nextCheckpoint=JSON.stringify({
+            ...checkpoint,
+            gapDate:undefined,
+            missingBars:undefined,
+            state:{
+              ...checkpoint.state,
+              dayBars:[],
+              signalCheckpoint:undefined,
+              day:"",
+              finalizedDay:"",
+              lastBarMs:null,
+              throughMs:null,
+              previousVolume:0,
+              dailyEntries:0,
+              lastExitAt:null,
+              stopped:false,
+              pending:null,
+            },
+          });
+        }
+      }
+      this.db.update(tradingDeployments).set({
+        setupJson:JSON.stringify(nextSetup),
+        name:artifact.name,
+        version:artifact.version,
+        checkpoint:nextCheckpoint,
+        lastDecisionAtMs:hasOrders?row.lastDecisionAtMs:null,
+        lastError:null,
+        updatedAtMs:this.now(),
+        returnBase:row.activatedAtMs===null?effectiveCash:row.returnBase,
+        activity:"설정 변경 · 비활성 유지",
+      }).where(eq(tradingDeployments.id,row.id)).run();
+      this.event("사용자가 분봉 모의투자 설정 변경",actor);
     });return this.snapshot();
   }
   async version(hash:string,parameters:Record<string,unknown>,expectedRevision:number,actor:string) {

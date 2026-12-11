@@ -3,6 +3,7 @@ import {
   cryptoPaperActiveSchema,
   cryptoPaperCreateSchema,
   cryptoPaperTitleSchema,
+  cryptoPaperUpdateSchema,
   cryptoPaperVersionSchema,
 } from '../../../../shared/crypto.js';
 import { z } from 'zod';
@@ -17,6 +18,7 @@ import { intradayCollectSchema, intradayRequestSchema } from '../../../../shared
 import { periodValidationConfigSchema } from '../../../../shared/schemas/period-validation.js';
 import {
   intradayTradingPresetSchema,
+  intradayTradingUpdateSchema,
   tradingPresetCreateSchema,
   tradingPresetTitleSchema,
   tradingRevisionSchema,
@@ -282,9 +284,14 @@ const revision = body('현재 expectedRevision을 지정합니다.', tradingRevi
 const activation = body('expectedRevision과 acknowledged=true를 지정합니다.', tradingRevisionSchema.extend({ acknowledged: z.literal(true) }));
 const presetScope = [query('presetId', 'string', '모의투자 목록에서 받은 ID. 생략하면 기존 기본 계좌를 사용합니다.')];
 add('운용', 'STOCK_DAILY', 'GET', '/trading/presets', '[주식] 모의투자 목록', 'presets는 활성·꺼짐·문제 순서, 같은 상태에서는 생성 시각순입니다. 제거된 전략은 목록에 표시되지 않으며 계좌와 거래 이력은 보존됩니다.');
-add('운용', 'STOCK_INTRADAY', 'POST', '/trading/intraday-presets', '[주식 분봉] 모의투자 생성', '완료된 분봉 백테스트의 종목·전략·체결 조건과 초기 자금으로 독립된 비활성 모의계좌를 만듭니다.', {
-  input: body('원본 분봉 백테스트 ID와 재시도 시 유지할 UUID, 선택적 이름.', intradayTradingPresetSchema),
+add('운용', 'STOCK_INTRADAY', 'POST', '/trading/intraday-presets', '[주식 분봉] 모의투자 생성', '완료된 분봉 백테스트 ID 또는 직접 입력한 분봉 전략·종목·체결 설정으로 독립된 비활성 모의계좌를 만듭니다.', {
+  input: body('원본 분봉 백테스트 ID 또는 직접 분봉 설정과 재시도 UUID, 선택적 이름·초기 모의자금.', intradayTradingPresetSchema),
   status: 201,
+  errors: [400, 404, 409, 422],
+});
+add('운용', 'STOCK_INTRADAY', 'PUT', '/trading/intraday-preset', '[주식 분봉] 모의투자 설정 변경', 'OFF 상태 분봉 모의투자의 파라미터·체결 조건을 수정합니다. 보유 포지션이 없으면 전략·종목·봉 주기 변경, 첫 체결 전이면 초기 모의자금 변경도 허용합니다.', {
+  params: presetScope,
+  input: body('수정할 분봉 설정, expectedRevision, 선택적 이름과 초기 모의자금.', intradayTradingUpdateSchema),
   errors: [400, 404, 409, 422],
 });
 add('운용', 'STOCK_DAILY', 'POST', '/trading/presets', '[주식 일봉] 모의투자 생성', '독립된 모의계좌와 비활성 전략을 생성하고 id와 snapshot을 반환합니다. title을 생략하면 전략 이름을 표시합니다.', {
@@ -351,9 +358,13 @@ add('운용', 'STOCK_DAILY', 'POST', '/trading/refresh', '[주식] 운용 상태
 });
 
 add('운용', 'CRYPTO', 'GET', '/crypto/paper/accounts', '[코인] 모의투자 계좌 목록', '사용자 소유의 코인 모의계좌 프리셋 목록을 활성·꺼짐·문제 순으로 반환합니다.', { errors: [] });
-add('운용', 'CRYPTO', 'POST', '/crypto/paper/accounts', '[코인] 모의투자 계좌 생성', '완료된 코인 백테스트 설정으로 새 독립 모의계좌를 OFF 상태로 생성합니다.', {
-  input: body('원본 백테스트 ID, 선택적 이름과 초기 모의자금.', cryptoPaperCreateSchema),
+add('운용', 'CRYPTO', 'POST', '/crypto/paper/accounts', '[코인] 모의투자 계좌 생성', '완료된 코인 백테스트 ID 또는 직접 입력한 전략·마켓·파라미터·체결 설정으로 새 독립 모의계좌를 OFF 상태로 생성합니다.', {
+  input: body('원본 백테스트 ID 또는 직접 코인 설정, 선택적 이름과 초기 모의자금.', cryptoPaperCreateSchema),
   status: 201,
+  errors: [400, 404, 409],
+});
+add('운용', 'CRYPTO', 'PUT', '/crypto/paper/accounts/:id', '[코인] 모의투자 설정 변경', 'OFF 상태 코인 모의계좌의 파라미터·체결 조건을 수정합니다. 보유 포지션이 없으면 전략·마켓·봉 주기 변경, 첫 체결 전이면 초기 모의자금 변경도 허용합니다.', {
+  input: body('expectedRevision, 수정할 코인 설정, 선택적 이름과 초기 모의자금.', cryptoPaperUpdateSchema),
   errors: [400, 404, 409],
 });
 add('운용', 'CRYPTO', 'GET', '/crypto/paper/accounts/:id', '[코인] 모의투자 계좌 상세', '계좌 잔고, 보유 포지션, 손익, 체결 내역, 활동 로그 및 전략 버전 상태를 반환합니다.');
