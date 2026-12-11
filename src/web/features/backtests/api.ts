@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api-client";
+import type { StrategyTradingMode } from "../../../shared/schemas/strategy-catalog.js";
 import type {
   SortDirection,
   TradeSortKey,
@@ -18,6 +19,9 @@ import {
 
 export interface StrategySummary {
   id: string;
+  tradingMode?: StrategyTradingMode;
+  tradingModeLabel?: string;
+  backtestEndpoint?: string;
   version: string;
   name: string;
   description: string;
@@ -32,14 +36,20 @@ export interface StrategySummary {
 }
 
 /**
- * 전략 목록. 네 화면(대시보드·목록·상세·위저드)이 공유한다 — 화면마다 같은 useQuery 를
- * 복사하면 캐시 키는 같은데 응답 타입이 갈라진다. 목록은 배포로만 바뀌므로
- * staleTime 을 길게 둔다.
+ * 주식 일봉 전략 목록. 네 화면(대시보드·목록·상세·위저드)이 공유한다 — 화면마다 같은 useQuery 를
+ * 복사하면 캐시 키는 같은데 응답 타입이 갈라진다. 서버가 3개 매매방식 전체를 내려주므로
+ * 일봉 화면에서는 STOCK_DAILY(또는 tradingMode 미포함 구형 응답)만 추려 사용한다.
  */
 export function useStrategies() {
   return useQuery({
     queryKey: ["strategies"],
     queryFn: () => api<{ strategies: StrategySummary[] }>("/strategies"),
+    select: (data) => ({
+      ...data,
+      strategies: data.strategies.filter(
+        (strategy) => strategy.tradingMode === undefined || strategy.tradingMode === "STOCK_DAILY",
+      ),
+    }),
     staleTime: 5 * 60_000,
   });
 }

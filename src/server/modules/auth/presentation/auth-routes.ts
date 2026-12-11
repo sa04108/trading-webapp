@@ -133,7 +133,7 @@ export function createRequireAuth(deps: AuthRouteDeps, options: { sessionOnly?: 
   ): Promise<void> => {
     const authorization = request.headers.authorization;
     if (authorization !== undefined) {
-      if (options.sessionOnly) { await reply.code(403).send({ error: "토큰 관리는 로그인한 브라우저 세션에서만 가능합니다." }); return; }
+      if (options.sessionOnly) { await reply.code(403).send({ error: "이 경로는 로그인한 브라우저 세션에서만 사용할 수 있습니다." }); return; }
       const token = /^Bearer (qpo_[A-Za-z0-9_-]{43})$/i.exec(authorization)?.[1];
       const authenticated = token ? deps.openApiTokens?.authenticate(token) : null;
       if (!authenticated) { await reply.code(401).send({ error: "유효한 OpenAPI 토큰이 필요합니다." }); return; }

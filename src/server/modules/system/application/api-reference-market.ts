@@ -7,112 +7,368 @@ import {
 } from '../../../../shared/crypto.js';
 import { z } from 'zod';
 import type { ApiReferenceMetadata } from './api-reference.js';
-import type { ApiEndpoint, ApiParameter } from '../../../../shared/schemas/api-reference.js';
+import type {
+  ApiEndpoint,
+  ApiParameter,
+  ApiReferenceGroup,
+  ApiTradingMode,
+} from '../../../../shared/schemas/api-reference.js';
 import { intradayCollectSchema, intradayRequestSchema } from '../../../../shared/schemas/intraday.js';
 import { periodValidationConfigSchema } from '../../../../shared/schemas/period-validation.js';
-import { intradayTradingPresetSchema, tradingPresetCreateSchema, tradingPresetTitleSchema, tradingRevisionSchema, tradingWriteSchema } from '../../../../shared/schemas/trading.js';
-import { symbolMasterUniverseDtoSchema, symbolMasterCoverageDtoSchema, symbolMasterSyncDtoSchema, symbolMasterEventDtoSchema } from '../../../../shared/schemas/symbol-master.js';
+import {
+  intradayTradingPresetSchema,
+  tradingPresetCreateSchema,
+  tradingPresetTitleSchema,
+  tradingRevisionSchema,
+  tradingWriteSchema,
+} from '../../../../shared/schemas/trading.js';
+import {
+  symbolMasterUniverseDtoSchema,
+  symbolMasterCoverageDtoSchema,
+  symbolMasterSyncDtoSchema,
+  symbolMasterEventDtoSchema,
+} from '../../../../shared/schemas/symbol-master.js';
 import { benchmarkIdSchema, benchmarkSelectionSchema } from '../../../../shared/schemas/benchmark.js';
-import { historyListBodySchema } from '../../../../shared/schemas/backtest-history.js';
+import {
+  strategyCatalogResponseSchema,
+  strategyParameterSchemaResponseSchema,
+} from '../../../../shared/schemas/strategy-catalog.js';
 
 const map: Record<string, ApiReferenceMetadata> = {};
 const schema = (value: z.ZodType) => z.toJSONSchema(value, { io: 'input' }) as Record<string, unknown>;
-const body = (description: string, value: z.ZodType): NonNullable<ApiEndpoint['requestBody']> => ({ contentType: 'application/json', description, schema: schema(value) });
-const query = (name: string, type: string, description: string, required = false): ApiParameter => ({ name, in: 'query', type, description, required });
-const add = (method: string, path: string, title: string, description: string, options: { input?: NonNullable<ApiEndpoint['requestBody']>; params?: ApiParameter[]; status?: number; errors?: number[]; responseSchema?: z.ZodType } = {}) => {
+const body = (description: string, value: z.ZodType): NonNullable<ApiEndpoint['requestBody']> => ({
+  contentType: 'application/json',
+  description,
+  schema: schema(value),
+});
+const query = (name: string, type: string, description: string, required = false): ApiParameter => ({
+  name,
+  in: 'query',
+  type,
+  description,
+  required,
+});
+const add = (
+  group: ApiReferenceGroup,
+  tradingMode: ApiTradingMode,
+  method: string,
+  path: string,
+  title: string,
+  description: string,
+  options: {
+    input?: NonNullable<ApiEndpoint['requestBody']>;
+    params?: ApiParameter[];
+    status?: number;
+    errors?: number[];
+    responseSchema?: z.ZodType;
+  } = {},
+) => {
   const { input, params, status = 200, errors = [400, 404], responseSchema } = options;
-  map[`${method} /api/v1${path}`] = { title, description, ...(input ? { requestBody: input } : {}), ...(params ? { parameters: params } : {}), responses: [{ status, description, ...(status === 204 ? {} : { contentType: 'application/json', ...(responseSchema ? { schema: schema(responseSchema) } : {}) }) }, ...errors.map(code => ({ status: code, description: ({ 400: '요청 값 또는 형식 오류.', 404: '대상 기록을 찾을 수 없습니다.', 409: '현재 상태 또는 버전에서 처리할 수 없습니다.', 429: '요청 또는 실행 한도 초과.', 503: '필요한 공급자 설정이 없습니다.' } as Record<number, string>)[code] ?? '요청 실패.' }))] };
+  map[`${method} /api/v1${path}`] = {
+    group,
+    tradingMode,
+    title,
+    description,
+    ...(input ? { requestBody: input } : {}),
+    ...(params ? { parameters: params } : {}),
+    responses: [
+      {
+        status,
+        description,
+        ...(status === 204
+          ? {}
+          : {
+              contentType: 'application/json',
+              ...(responseSchema ? { schema: schema(responseSchema) } : {}),
+            }),
+      },
+      ...errors.map((code) => ({
+        status: code,
+        description:
+          (
+            {
+              400: '요청 값 또는 형식 오류.',
+              404: '대상 기록을 찾을 수 없습니다.',
+              409: '현재 상태 또는 버전에서 처리할 수 없습니다.',
+              429: '요청 또는 실행 한도 초과.',
+              502: '외부 시장 데이터 공급자 응답 오류.',
+              503: '필요한 공급자 설정이 없습니다.',
+            } as Record<number, string>
+          )[code] ?? '요청 실패.',
+      })),
+    ],
+  };
 };
+
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const dateQuery = (name: string) => query(name, 'string', 'YYYY-MM-DD 날짜.', true);
-add('GET', '/market-data/risk-free-rate', '무위험 금리 상태', 'configured, syncing, series, coveredFrom, coveredTo, changeCount, historyVersion, lastAttemptAtMs 및 error를 반환합니다.', { errors: [] });
-add('POST', '/market-data/risk-free-rate/sync', '무위험 금리 동기화', '동기화를 비동기로 시작하고 현재 상태를 반환합니다.', { status: 202, errors: [503] });
-add('GET', '/markets', '지원 시장', '지원 시장의 markets 배열을 반환합니다.', { errors: [] });
-add('GET', '/symbols/info', '종목 정보', '코드별 종목 이름을 stocks 배열로 반환합니다. 정보 소스가 없으면 빈 배열입니다.', { params: [query('symbols', 'string', '쉼표로 구분한 종목 코드 1~1000개.', true)], errors: [400] });
-add('GET', '/symbol-master/universe', '기준일 종목 유니버스', 'date, covered 및 symbols를 반환합니다. 미수집이면 covered=false와 빈 배열입니다.', { params: [dateQuery('date')], errors: [400], responseSchema: symbolMasterUniverseDtoSchema });
-add('GET', '/symbol-master/coverage', '종목 마스터 보유 범위', 'ranges, tradingDates, lastSyncedAtMs와 backfill 상태를 반환합니다.', { errors: [], responseSchema: symbolMasterCoverageDtoSchema });
-add('GET', '/symbol-master/events', '종목 마스터 변경 이력', '기간 내 변경 events를 최신순 최대 500개 반환합니다.', { params: [dateQuery('from'), dateQuery('to')], errors: [400], responseSchema: z.object({ events: z.array(symbolMasterEventDtoSchema) }) });
-add('POST', '/symbol-master/sync', '종목 마스터 일자 동기화', '해당일 또는 직전 거래일까지 수집하고 requestedDate, effectiveTradingDate, ingestedDates를 반환합니다.', { input: body('동기화할 date.', z.object({ date })), errors: [400, 409, 429, 503], responseSchema: symbolMasterSyncDtoSchema });
-add('POST', '/symbol-master/backfill', '종목 마스터 기간 수집', '수집을 비동기로 시작하고 backfill 상태를 반환합니다. toDate 생략 시 현재일까지 수집합니다.', { input: body('시작일 fromDate와 선택적 종료일 toDate.', z.object({ fromDate: date, toDate: date.optional() })), status: 202, errors: [400] });
+
+// 전략 (주식 일봉·주식 분봉·코인 통합 카탈로그)
+add(
+  '전략',
+  'COMMON',
+  'GET',
+  '/strategies',
+  '전체 전략 목록',
+  '주식 일봉(STOCK_DAILY), 주식 분봉(STOCK_INTRADAY), 코인(CRYPTO) 3개 매매방식 정보(tradingModes)와 각 전략의 소속 분류·백테스트 엔드포인트를 포함한 strategies 배열을 반환합니다.',
+  {
+    params: [
+      query(
+        'tradingMode',
+        'STOCK_DAILY | STOCK_INTRADAY | CRYPTO',
+        '지정하면 해당 매매방식 전략만 필터링해 반환합니다. 생략하면 3개 매매방식 전체를 반환합니다.',
+      ),
+    ],
+    errors: [400],
+    responseSchema: strategyCatalogResponseSchema,
+  },
+);
+add(
+  '전략',
+  'COMMON',
+  'GET',
+  '/strategies/:strategyId/schema',
+  '전략 파라미터 스키마',
+  '주식 일봉·주식 분봉·코인 전체 전략 중 선택한 전략의 소속 매매방식(tradingMode), 백테스트 엔드포인트(backtestEndpoint)와 파라미터 JSON Schema를 반환합니다.',
+  {
+    errors: [404],
+    responseSchema: strategyParameterSchemaResponseSchema,
+  },
+);
+
+// 시장·종목 데이터
+add('시장·종목 데이터', 'COMMON', 'GET', '/market-data/risk-free-rate', '무위험 금리 상태', 'configured, syncing, series, coveredFrom, coveredTo, changeCount, historyVersion, lastAttemptAtMs 및 error를 반환합니다.', { errors: [] });
+add('시장·종목 데이터', 'COMMON', 'POST', '/market-data/risk-free-rate/sync', '무위험 금리 동기화', '동기화를 비동기로 시작하고 현재 상태를 반환합니다.', { status: 202, errors: [503] });
+add('시장·종목 데이터', 'COMMON', 'GET', '/markets', '지원 시장', '지원 시장의 markets 배열을 반환합니다.', { errors: [] });
+add('시장·종목 데이터', 'STOCK_DAILY', 'GET', '/symbols/info', '종목 정보', '코드별 종목 이름을 stocks 배열로 반환합니다. 정보 소스가 없으면 빈 배열입니다.', {
+  params: [query('symbols', 'string', '쉼표로 구분한 종목 코드 1~1000개.', true)],
+  errors: [400],
+});
+add('시장·종목 데이터', 'STOCK_DAILY', 'GET', '/symbol-master/universe', '기준일 종목 유니버스', 'date, covered 및 symbols를 반환합니다. 미수집이면 covered=false와 빈 배열입니다.', {
+  params: [dateQuery('date')],
+  errors: [400],
+  responseSchema: symbolMasterUniverseDtoSchema,
+});
+add('시장·종목 데이터', 'STOCK_DAILY', 'GET', '/symbol-master/coverage', '종목 마스터 보유 범위', 'ranges, tradingDates, lastSyncedAtMs와 backfill 상태를 반환합니다.', {
+  errors: [],
+  responseSchema: symbolMasterCoverageDtoSchema,
+});
+add('시장·종목 데이터', 'STOCK_DAILY', 'GET', '/symbol-master/events', '종목 마스터 변경 이력', '기간 내 변경 events를 최신순 최대 500개 반환합니다.', {
+  params: [dateQuery('from'), dateQuery('to')],
+  errors: [400],
+  responseSchema: z.object({ events: z.array(symbolMasterEventDtoSchema) }),
+});
+add('시장·종목 데이터', 'STOCK_DAILY', 'POST', '/symbol-master/sync', '종목 마스터 일자 동기화', '해당일 또는 직전 거래일까지 수집하고 requestedDate, effectiveTradingDate, ingestedDates를 반환합니다.', {
+  input: body('동기화할 date.', z.object({ date })),
+  errors: [400, 409, 429, 503],
+  responseSchema: symbolMasterSyncDtoSchema,
+});
+add('시장·종목 데이터', 'STOCK_DAILY', 'POST', '/symbol-master/backfill', '종목 마스터 기간 수집', '수집을 비동기로 시작하고 backfill 상태를 반환합니다. toDate 생략 시 현재일까지 수집합니다.', {
+  input: body('시작일 fromDate와 선택적 종료일 toDate.', z.object({ fromDate: date, toDate: date.optional() })),
+  status: 202,
+  errors: [400],
+});
 const benchmarkParams = [query('benchmarkId', 'string', '지원하는 벤치마크 ID.', true), dateQuery('from'), dateQuery('to')];
-add('GET', '/benchmarks', '벤치마크 데이터 상태', 'benchmarkId, points, covered 및 backfill 상태를 반환합니다.', { params: benchmarkParams, errors: [400] });
-add('POST', '/benchmarks/backfill', '벤치마크 기간 수집', '벤치마크 기간 수집을 시작하고 backfill 상태를 반환합니다.', { input: body('benchmarkId와 from/to 날짜.', z.object({ benchmarkId: benchmarkIdSchema, from: date, to: date })), status: 202, errors: [400] });
-add('GET', '/strategies', '전략 목록', '등록된 전략의 strategies 배열과 버전 및 설명을 반환합니다.', { errors: [] });
-add('GET', '/strategies/:strategyId/schema', '전략 파라미터 스키마', '선택한 전략의 JSON Schema를 schema로 반환합니다.', { errors: [404] });
-add('GET', '/intraday/data', '분봉 데이터 현황', 'configured, retentionDays, quoteScope, 저장된 symbols와 사용자별 collections를 반환합니다.');
-add('GET', '/intraday/symbols', '분봉 종목 검색', '검색어에 일치하는 symbols를 반환합니다.', { params: [query('q', 'string', '종목 코드 또는 이름 검색어 1~50자.', true)], errors: [400] });
-add('GET', '/intraday/chart', '분봉 차트', 'symbol, timeframe, bars, revision, gaps, totalBars 및 truncated를 반환합니다.', { params: [query('symbol', 'string', '6자리 종목 코드.', true), dateQuery('from'), dateQuery('to'), query('timeframe', 'string', '1m, 5m, 10m, 15m, 30m, 1h, 1d, 1w 또는 1mo.', true)] });
-add('POST', '/intraday/collections', '분봉 수집 시작', '요청 종목과 기간의 수집 작업을 시작하고 작업 상태를 반환합니다.', { input: body('종목과 수집 기간.', intradayCollectSchema), status: 202, errors: [400, 429] });
-add('DELETE', '/intraday/collections/:id', '분봉 수집 취소', '사용자 소유 수집 작업을 취소하고 상태를 반환합니다.');
-add('GET', '/intraday/runs/groups', '분봉 결과 그룹', '전략별 분봉 백테스트 이력 groups를 반환합니다.');
-add('GET', '/intraday/runs', '분봉 결과 목록', '사용자 소유 runs와 total, deletableCount, selectionCount를 반환합니다. CAGR 정렬은 지원하지 않습니다.', { params: [query('limit', 'integer', '페이지 크기 1~200 (기본 100).'), query('offset', 'integer', '첫 항목 오프셋 (기본 0).'), query('strategyId', 'string', '전략 ID 필터.'), query('sort', 'string', 'createdAt, periodEnd, duration 또는 returnPct (기본 createdAt).'), query('dir', 'string', 'asc 또는 desc (기본 desc).')], errors: [400] });
-add('POST', '/intraday/runs/list', '제외 항목을 반영한 분봉 결과 목록', 'GET /intraday/runs와 같은 목록을 조회하며 selectionCount는 삭제 가능한 최상위 실행 중 excludeIds를 제외한 개수입니다.', { input: body('조회 조건(strategyId, sort, dir, limit, offset)과 excludeIds(최대 10000개).', historyListBodySchema.extend({ limit: z.number().int().min(1).max(200).default(100) })), errors: [400] });
-add('POST', '/intraday/runs', '분봉 백테스트 제출', '분봉 백테스트를 대기열에 등록하고 실행 상태를 반환합니다.', { input: body('전략, 종목, 기간과 실행 설정.', intradayRequestSchema), status: 202, errors: [400, 429] });
-add('GET', '/intraday/runs/:id', '분봉 백테스트 상세', '사용자 소유 실행의 요청, 상태 및 완료 결과를 반환합니다.');
-add('DELETE', '/intraday/runs/:id', '분봉 백테스트 취소', '실행 취소를 요청하고 실행 상태를 반환합니다.');
-add('DELETE', '/intraday/history/:id', '분봉 결과 삭제', '종료된 사용자 소유 실행과 연결된 설정 탐색 실험·기간검증·하위 결과를 함께 삭제합니다. 실행 또는 정리 중인 작업이 있으면 전체 삭제를 거부합니다.', { status: 204, errors: [400, 404, 409] });
+add('시장·종목 데이터', 'COMMON', 'GET', '/benchmarks', '벤치마크 데이터 상태', 'benchmarkId, points, covered 및 backfill 상태를 반환합니다.', { params: benchmarkParams, errors: [400] });
+add('시장·종목 데이터', 'COMMON', 'POST', '/benchmarks/backfill', '벤치마크 기간 수집', '벤치마크 기간 수집을 시작하고 backfill 상태를 반환합니다.', {
+  input: body('benchmarkId와 from/to 날짜.', z.object({ benchmarkId: benchmarkIdSchema, from: date, to: date })),
+  status: 202,
+  errors: [400],
+});
+add('시장·종목 데이터', 'STOCK_INTRADAY', 'GET', '/intraday/data', '[주식 분봉] 데이터 현황', 'configured, retentionDays, quoteScope, 저장된 symbols와 사용자별 collections를 반환합니다.');
+add('시장·종목 데이터', 'STOCK_INTRADAY', 'GET', '/intraday/symbols', '[주식 분봉] 종목 검색', '검색어에 일치하는 symbols를 반환합니다.', {
+  params: [query('q', 'string', '종목 코드 또는 이름 검색어 1~50자.', true)],
+  errors: [400],
+});
+add('시장·종목 데이터', 'STOCK_INTRADAY', 'GET', '/intraday/chart', '[주식 분봉] 차트 시세', 'symbol, timeframe, bars, revision, gaps, totalBars 및 truncated를 반환합니다.', {
+  params: [
+    query('symbol', 'string', '6자리 종목 코드.', true),
+    dateQuery('from'),
+    dateQuery('to'),
+    query('timeframe', 'string', '1m, 5m, 10m, 15m, 30m, 1h, 1d, 1w 또는 1mo.', true),
+  ],
+});
+add('시장·종목 데이터', 'STOCK_INTRADAY', 'POST', '/intraday/collections', '[주식 분봉] 데이터 수집 시작', '요청 종목과 기간의 분봉 수집 작업을 시작하고 작업 상태를 반환합니다.', {
+  input: body('종목과 수집 기간.', intradayCollectSchema),
+  status: 202,
+  errors: [400, 429],
+});
+add('시장·종목 데이터', 'STOCK_INTRADAY', 'DELETE', '/intraday/collections/:id', '[주식 분봉] 데이터 수집 취소', '사용자 소유 분봉 수집 작업을 취소하고 상태를 반환합니다.');
+add('시장·종목 데이터', 'CRYPTO', 'GET', '/crypto/markets', '[코인] 업비트 원화 마켓', '현재 상장된 업비트 원화 마켓의 코드, 한글/영문 이름, 투자유의종목 여부를 반환합니다.', { errors: [502] });
+
+// 백테스트 — 주식 분봉
 const validation = body('HOLDOUT 또는 WALK_FORWARD 기간 설정과 선택적 최적화.', periodValidationConfigSchema);
-add('POST', '/intraday/runs/:id/validations/preview', '분봉 기간 검증 계획', '설정으로 분할 구간 및 실행량 plan을 반환합니다.', { input: validation });
-add('GET', '/intraday/runs/:id/validations', '분봉 기간 검증 목록', '원본의 experiments 배열을 반환합니다.');
-add('POST', '/intraday/runs/:id/validations', '분봉 기간 검증 시작', '검증 experiment를 저장하고 실행합니다.', { input: validation, status: 201, errors: [400, 404, 409, 429] });
-add('GET', '/intraday/validations/:id', '분봉 기간 검증 상세', '사용자 소유 experiment, 구간과 시험 결과를 반환합니다.');
-add('GET', '/intraday/validations/:id/trials/:trialId/daily', '분봉 검증 일별 보고서', '검증 시험의 일별 결과 report를 반환합니다.');
-add('POST', '/intraday/validations/:id/cancel', '분봉 기간 검증 취소', '검증과 하위 실행의 취소를 요청하고 experiment를 반환합니다.');
-add('DELETE', '/intraday/validations/:id', '분봉 기간 검증 삭제', '종료된 검증 실험을 삭제합니다.', { status: 204, errors: [400, 404, 409] });
-add('POST', '/intraday/runs/:id/clone', '분봉 결과 복제', '종료된 실행의 요청으로 새 분봉 실행을 제출합니다.', { status: 202, errors: [400, 404, 429] });
-add('GET', '/intraday/runs/:id/export', '분봉 결과 다운로드', '완료된 실행 전체를 JSON 파일로 반환합니다.');
-add('GET', '/intraday/runs/:id/benchmarks', '분봉 벤치마크 비교', '완료된 분봉 결과의 benchmarkIds, comparisons, backfill을 반환합니다.', { errors: [404, 409] });
-add('PATCH', '/intraday/runs/:id/benchmarks', '분봉 벤치마크 선택 저장', '분봉 백테스트의 중복 없는 benchmarkIds를 저장하고 선택값을 반환합니다.', { input: body('선택할 benchmarkIds. KOSPI, KOSDAQ, SP500, NASDAQCOM, NASDAQ100, DJIA, BTC, ETH 중 중복 없이 최대 8개.', benchmarkSelectionSchema), errors: [400, 404, 409] });
-add('GET', '/intraday/runs/:id/lineage', '분봉 결과 계보', 'kind, roleLabel, complete 및 items로 상위 결과 경로를 반환합니다.');
-add('GET', '/intraday/experiments/summary', '분봉 실험 집계', '원본별 search 및 validation 집계를 summaries로 반환합니다.', { params: [query('jobIds', 'string', '쉼표로 구분한 원본 ID, 최대 100개.', true)], errors: [400] });
+add('백테스트', 'STOCK_INTRADAY', 'GET', '/intraday/runs', '[주식 분봉] 백테스트 이력', '사용자 소유 분봉 runs와 total, deletableCount, selectionCount를 반환합니다. CAGR 정렬은 지원하지 않습니다.', {
+  params: [
+    query('limit', 'integer', '페이지 크기 1~200 (기본 100).'),
+    query('offset', 'integer', '첫 항목 오프셋 (기본 0).'),
+    query('strategyId', 'string', '주식 분봉 전략 ID 필터.'),
+    query('sort', 'string', 'createdAt, periodEnd, duration 또는 returnPct (기본 createdAt).'),
+    query('dir', 'string', 'asc 또는 desc (기본 desc).'),
+  ],
+  errors: [400],
+});
+add('백테스트', 'STOCK_INTRADAY', 'POST', '/intraday/runs', '[주식 분봉] 백테스트 제출', '주식 분봉 백테스트를 대기열에 등록하고 실행 상태를 반환합니다.', {
+  input: body('주식 분봉 전략, 종목, 기간과 실행 설정.', intradayRequestSchema),
+  status: 202,
+  errors: [400, 429],
+});
+add('백테스트', 'STOCK_INTRADAY', 'GET', '/intraday/runs/:id', '[주식 분봉] 백테스트 상세', '사용자 소유 분봉 실행의 요청, 상태 및 완료 결과를 반환합니다.');
+add('백테스트', 'STOCK_INTRADAY', 'DELETE', '/intraday/runs/:id', '[주식 분봉] 백테스트 취소', '분봉 백테스트 실행 취소를 요청하고 실행 상태를 반환합니다.');
+add('백테스트', 'STOCK_INTRADAY', 'DELETE', '/intraday/history/:id', '[주식 분봉] 백테스트 삭제', '종료된 사용자 소유 분봉 실행과 연결된 설정 탐색 실험·기간검증·하위 결과를 함께 삭제합니다. 실행 또는 정리 중인 작업이 있으면 전체 삭제를 거부합니다.', {
+  status: 204,
+  errors: [400, 404, 409],
+});
+add('백테스트', 'STOCK_INTRADAY', 'POST', '/intraday/runs/:id/clone', '[주식 분봉] 백테스트 복제', '종료된 분봉 실행의 요청으로 새 분봉 실행을 제출합니다.', { status: 202, errors: [400, 404, 429] });
+add('백테스트', 'STOCK_INTRADAY', 'GET', '/intraday/runs/:id/export', '[주식 분봉] 결과 다운로드', '완료된 분봉 실행 전체를 JSON 파일로 반환합니다.');
+add('백테스트', 'STOCK_INTRADAY', 'GET', '/intraday/runs/:id/benchmarks', '[주식 분봉] 벤치마크 비교', '완료된 분봉 결과의 benchmarkIds, comparisons, backfill을 반환합니다.', { errors: [404, 409] });
+add('백테스트', 'STOCK_INTRADAY', 'PATCH', '/intraday/runs/:id/benchmarks', '[주식 분봉] 벤치마크 선택 저장', '분봉 백테스트의 중복 없는 benchmarkIds를 저장하고 선택값을 반환합니다.', {
+  input: body('선택할 benchmarkIds. KOSPI, KOSDAQ, SP500, NASDAQCOM, NASDAQ100, DJIA, BTC, ETH 중 중복 없이 최대 8개.', benchmarkSelectionSchema),
+  errors: [400, 404, 409],
+});
+add('백테스트', 'STOCK_INTRADAY', 'GET', '/intraday/runs/:id/lineage', '[주식 분봉] 결과 계보', 'kind, roleLabel, complete 및 items로 상위 결과 경로를 반환합니다.');
+add('백테스트', 'STOCK_INTRADAY', 'POST', '/intraday/runs/:id/validations/preview', '[주식 분봉] 기간 검증 계획', '설정으로 분할 구간 및 실행량 plan을 반환합니다.', { input: validation });
+add('백테스트', 'STOCK_INTRADAY', 'GET', '/intraday/runs/:id/validations', '[주식 분봉] 기간 검증 목록', '원본 분봉 실행의 experiments 배열을 반환합니다.');
+add('백테스트', 'STOCK_INTRADAY', 'POST', '/intraday/runs/:id/validations', '[주식 분봉] 기간 검증 시작', '분봉 기간 검증 experiment를 저장하고 실행합니다.', {
+  input: validation,
+  status: 201,
+  errors: [400, 404, 409, 429],
+});
+add('백테스트', 'STOCK_INTRADAY', 'GET', '/intraday/validations/:id', '[주식 분봉] 기간 검증 상세', '사용자 소유 분봉 기간 검증 experiment, 구간과 시험 결과를 반환합니다.');
+add('백테스트', 'STOCK_INTRADAY', 'GET', '/intraday/validations/:id/trials/:trialId/daily', '[주식 분봉] 검증 일별 보고서', '분봉 검증 시험의 일별 결과 report를 반환합니다.');
+add('백테스트', 'STOCK_INTRADAY', 'POST', '/intraday/validations/:id/cancel', '[주식 분봉] 기간 검증 취소', '분봉 검증과 하위 실행의 취소를 요청하고 experiment를 반환합니다.');
+add('백테스트', 'STOCK_INTRADAY', 'DELETE', '/intraday/validations/:id', '[주식 분봉] 기간 검증 삭제', '종료된 분봉 검증 실험을 삭제합니다.', { status: 204, errors: [400, 404, 409] });
+
+// 백테스트 — 코인
+add('백테스트', 'CRYPTO', 'GET', '/crypto/backtests', '[코인] 백테스트 이력', '사용자 소유의 코인 백테스트 실행 목록과 total, deletableCount, selectionCount를 반환합니다.', {
+  params: [
+    query('strategyId', 'string', '코인 전략 ID 필터.'),
+    query('sort', 'string', '정렬 기준: createdAt, periodEnd, duration, returnPct (기본 createdAt).'),
+    query('dir', 'string', '정렬 방향: asc, desc (기본 desc).'),
+    query('limit', 'integer', '페이지 크기 1~100 (기본 30).'),
+    query('offset', 'integer', '오프셋 (기본 0).'),
+  ],
+  errors: [400],
+});
+add('백테스트', 'CRYPTO', 'POST', '/crypto/backtests', '[코인] 백테스트 제출', '업비트 확정 캔들을 수집하고 격리 워커에서 코인 백테스트를 실행합니다.', {
+  input: body('코인 전략, 마켓, 타임프레임, 기간, 파라미터 및 체결 설정.', cryptoBacktestRequestSchema),
+  status: 202,
+  errors: [400],
+});
+add('백테스트', 'CRYPTO', 'GET', '/crypto/backtests/:id', '[코인] 백테스트 상세', '수집·실행 상태, 성과 지표, 자산 곡선, 거래 내역 및 재현 정보를 반환합니다.');
+add('백테스트', 'CRYPTO', 'POST', '/crypto/backtests/:id/clone', '[코인] 백테스트 복제', '종료된 코인 백테스트의 요청 설정을 그대로 복제해 새 실행을 제출합니다.', { status: 202, errors: [404, 409] });
+add('백테스트', 'CRYPTO', 'GET', '/crypto/backtests/:id/export', '[코인] 결과 다운로드', '완료된 코인 백테스트 전체를 JSON 파일로 반환합니다.', { errors: [404, 409] });
+add('백테스트', 'CRYPTO', 'GET', '/crypto/backtests/:id/benchmarks', '[코인] 벤치마크 비교', '완료된 코인 결과의 benchmarkIds, comparisons, backfill을 반환합니다.', { errors: [404, 409] });
+add('백테스트', 'CRYPTO', 'PATCH', '/crypto/backtests/:id/benchmarks', '[코인] 벤치마크 선택 저장', '코인 백테스트의 중복 없는 benchmarkIds를 저장하고 선택값을 반환합니다.', {
+  input: body('선택할 benchmarkIds. KOSPI, KOSDAQ, SP500, NASDAQCOM, NASDAQ100, DJIA, BTC, ETH 중 중복 없이 최대 8개.', benchmarkSelectionSchema),
+  errors: [400, 404, 409],
+});
+add('백테스트', 'CRYPTO', 'DELETE', '/crypto/backtests/:id', '[코인] 백테스트 취소', '진행 중인 코인 백테스트를 취소합니다.', { status: 204, errors: [404, 409] });
+add('백테스트', 'CRYPTO', 'DELETE', '/crypto/history/:id', '[코인] 백테스트 삭제', '종료된 코인 백테스트 기록을 삭제합니다.', { status: 204, errors: [404, 409] });
+add('백테스트', 'CRYPTO', 'POST', '/crypto/backtests/:id/validations/preview', '[코인] 기간 검증 계획', '홀드아웃·워크포워드 설정으로 분할 구간 및 실행량 plan을 반환합니다.', { input: validation });
+add('백테스트', 'CRYPTO', 'GET', '/crypto/backtests/:id/validations', '[코인] 기간 검증 목록', '원본 코인 백테스트의 experiments 배열을 반환합니다.');
+add('백테스트', 'CRYPTO', 'POST', '/crypto/backtests/:id/validations', '[코인] 기간 검증 시작', '코인 기간 검증 experiment를 저장하고 실행합니다.', {
+  input: validation,
+  status: 201,
+  errors: [400, 404, 409, 429],
+});
+add('백테스트', 'CRYPTO', 'GET', '/crypto/validations/:id', '[코인] 기간 검증 상세', '사용자 소유 코인 기간 검증 experiment, 구간과 시험 결과를 반환합니다.');
+add('백테스트', 'CRYPTO', 'POST', '/crypto/validations/:id/cancel', '[코인] 기간 검증 취소', '코인 기간 검증과 하위 실행의 취소를 요청하고 experiment를 반환합니다.');
+add('백테스트', 'CRYPTO', 'DELETE', '/crypto/validations/:id', '[코인] 기간 검증 삭제', '종료된 코인 기간 검증 실험과 하위 실행을 삭제합니다.', { status: 204, errors: [404, 409] });
+add('백테스트', 'CRYPTO', 'GET', '/crypto/backtests/:id/lineage', '[코인] 결과 계보', 'kind, roleLabel, complete 및 items로 상위 결과 경로를 반환합니다.');
+
+// 운용 — 주식 모의·실전 운용 및 코인 모의투자 통합
 const revision = body('현재 expectedRevision을 지정합니다.', tradingRevisionSchema);
 const activation = body('expectedRevision과 acknowledged=true를 지정합니다.', tradingRevisionSchema.extend({ acknowledged: z.literal(true) }));
 const presetScope = [query('presetId', 'string', '모의투자 목록에서 받은 ID. 생략하면 기존 기본 계좌를 사용합니다.')];
-add('GET', '/trading/presets', '모의투자 목록', 'presets는 활성·꺼짐·문제 순서, 같은 상태에서는 생성 시각순입니다. 제거된 전략은 목록에 표시되지 않으며 계좌와 거래 이력은 보존됩니다.');
-add('POST', '/trading/intraday-presets', '분봉 모의투자 생성', '완료된 분봉 백테스트의 종목·전략·체결 조건과 초기 자금으로 독립된 비활성 모의계좌를 만듭니다.', { input: body('원본 분봉 백테스트 ID와 재시도 시 유지할 UUID, 선택적 이름.', intradayTradingPresetSchema), status: 201, errors: [400, 404, 409, 422] });
-add('POST', '/trading/presets', '모의투자 생성', '독립된 모의계좌와 비활성 전략을 생성하고 id와 snapshot을 반환합니다. title을 생략하면 전략 이름을 표시합니다.', { input: body('전략 설정, 선택적 초기 모의자금, expectedRevision=0, 재시도 시 유지할 UUID requestId.', tradingPresetCreateSchema), status: 201, errors: [400, 409, 422] });
-add('GET', '/trading', '운용 상태', 'revision, deployment, broker, account, performance, positions, orders, events 및 blockers를 반환합니다. dataPreparation은 현재 설정의 데이터 준비 상태(RUNNING/READY/FAILED)와 message이며 작업이 없으면 null입니다.', { params: presetScope });
-add('GET', '/trading/quotes/:symbol', '운용 종목 현재 시세', '종목의 symbol, price, timestampMs를 반환합니다. 유효한 시세를 조회할 수 없으면 QUOTE_UNAVAILABLE 오류를 반환합니다.', { params: [{ name: 'symbol', in: 'path', type: 'string', required: true, description: '영문 또는 숫자 6자리 종목 코드.' }], errors: [400, 503] });
-add('GET', '/trading/strategies', '실전 운용 전략 버전', '사용 가능한 전략 아티팩트의 strategies 배열을 반환합니다.');
-add('GET', '/trading/source/:jobId', '운용 설정 원본 결과', '백테스트 결과에서 운용 설정에 사용할 원본 정보를 반환합니다.');
-add('PATCH', '/trading/title', '모의투자 이름 변경', '선택한 모의투자의 표시 이름을 바꿉니다. 빈 이름은 전략 이름으로 표시합니다.', { params: presetScope, input: body('전략 ID, 개정 번호, 이전 이름과 새 이름.', tradingPresetTitleSchema), errors: [400, 404, 409] });
-add('POST', '/trading/strategy', '운용 전략 등록', '선택한 계좌에 전략을 비활성 상태로 등록하고 변경된 상태를 반환합니다.', { params: presetScope, input: body('전략 및 위험 설정과 expectedRevision.', tradingWriteSchema), errors: [400, 404, 409] });
-add('PUT', '/trading/strategy', '운용 전략 변경', '비활성 운용 전략 설정을 수정하고 변경된 상태를 반환합니다.', { params: presetScope, input: body('전략 및 위험 설정과 expectedRevision.', tradingWriteSchema), errors: [400, 404, 409] });
-add('DELETE', '/trading/strategy', '운용 전략 제거', '현재 수정 버전을 확인하고 비활성 전략을 제거합니다.', { params: presetScope, input: revision, errors: [400, 404, 409] });
-add('POST', '/trading/version', '운용 전략 버전 변경', '아티팩트 해시와 파라미터를 설정하고 변경된 상태를 반환합니다.', { params: presetScope, input: body('expectedRevision, 64자리 artifactHash 및 parameters 객체.', tradingRevisionSchema.extend({ artifactHash: z.string().regex(/^[a-f0-9]{64}$/), parameters: z.record(z.string(), z.unknown()) })), errors: [400, 404, 409] });
-add('POST', '/trading/activate', '운용 활성화', '명시적 확인과 현재 수정 버전으로 운용을 활성화합니다. 자료가 부족하거나 결손이면 필요한 수집·복구와 재검증을 모두 마친 뒤 바로 ACTIVE 상태로 전환합니다. Prefer: respond-async로 요청하면 202로 접수하며 GET /trading의 toggleJob과 dataPreparation으로 진행·완료·실패 사유를 확인합니다.', { params: presetScope, input: activation, errors: [400, 404, 409] });
-add('POST', '/trading/prepare', '매매 데이터 확인·복구', '자동매매 OFF 상태에서 고정 전략의 입력을 검사하고 필요한 종목·연도의 자료 수집 및 재검증을 비동기로 시작합니다. 현재 운용 상태를 반환하며 GET /trading의 dataPreparation으로 진행·실패 사유를 확인합니다. 같은 결손을 무한 재시도하지 않고 완료 후에도 OFF를 유지합니다.', { params: presetScope, input: revision, status: 202, errors: [400, 409] });
-add('POST', '/trading/deactivate', '실전 운용 비활성화', '신규 주문을 중단하고 미체결 취소와 대조를 시작합니다.', { params: presetScope, input: activation, errors: [400, 404, 409] });
-add('POST', '/trading/orders/:orderId/resolve', '불확실 주문 대조', '명시적 확인과 증권사 주문 ID 또는 null로 불확실한 주문을 대조합니다.', { params: presetScope, input: body('expectedRevision, acknowledged=true, brokerOrderId (문자열 또는 null).', tradingRevisionSchema.extend({ acknowledged: z.literal(true), brokerOrderId: z.string().trim().min(1).max(500).nullable() })), errors: [400, 404, 409] });
-add('POST', '/trading/refresh', '실전 운용 상태 새로고침', '증권사 계좌와 주문 상태를 새로 조회합니다.', { params: presetScope, input: body('빈 객체.', z.object({}).strict()), errors: [400, 409] });
-add('PUT', '/trading/account', '운용 계좌 선택', '현재 수정 버전으로 accountId를 선택합니다.', { input: body('expectedRevision과 accountId.', tradingRevisionSchema.extend({ accountId: z.string().min(1).max(200) })), errors: [400, 404, 409] });
-add('GET', '/crypto/strategies', '코인 전략 목록', '지원하는 24/7 업비트 현물 전략 정의와 기본 파라미터를 반환합니다.', { errors: [] });
-add('GET', '/crypto/markets', '업비트 원화 마켓', '현재 상장된 업비트 원화 마켓의 코드, 한글/영문 이름, 투자유의종목 여부를 반환합니다.', { errors: [502] });
-add('GET', '/crypto/backtests/groups', '코인 백테스트 전략 그룹', '전략별 코인 백테스트 건수를 groups 배열로 반환합니다.', { errors: [] });
-add('GET', '/crypto/backtests', '코인 백테스트 목록', '사용자 소유의 코인 백테스트 실행 목록과 total, deletableCount, selectionCount를 반환합니다.', { params: [query('strategyId', 'string', '전략 ID 필터.'), query('sort', 'string', '정렬 기준: createdAt, periodEnd, duration, returnPct (기본 createdAt).'), query('dir', 'string', '정렬 방향: asc, desc (기본 desc).'), query('limit', 'integer', '페이지 크기 1~100 (기본 30).'), query('offset', 'integer', '오프셋 (기본 0).')], errors: [400] });
-add('POST', '/crypto/backtests/list', '제외 항목을 반영한 코인 백테스트 목록', 'GET /crypto/backtests와 같은 목록을 조회하며 selectionCount는 삭제 가능한 최상위 실행 중 excludeIds를 제외한 개수입니다.', { input: body('조회 조건(strategyId, sort, dir, limit, offset)과 excludeIds(최대 10000개).', historyListBodySchema.extend({ limit: z.number().int().min(1).max(100).default(30) })), errors: [400] });
-add('POST', '/crypto/backtests', '코인 백테스트 실행', '업비트 확정 분봉을 수집하고 격리 워커에서 코인 백테스트를 실행합니다.', { input: body('전략, 마켓, 타임프레임, 기간, 파라미터 및 체결 설정.', cryptoBacktestRequestSchema), status: 202, errors: [400] });
-add('GET', '/crypto/backtests/:id', '코인 백테스트 상세', '수집·실행 상태, 성과 지표, 자산 곡선, 거래 내역 및 재현 정보를 반환합니다.');
-add('POST', '/crypto/backtests/:id/clone', '코인 백테스트 복제', '종료된 코인 백테스트의 요청 설정을 그대로 복제해 새 실행을 제출합니다.', { status: 202, errors: [404, 409] });
-add('GET', '/crypto/backtests/:id/export', '코인 백테스트 결과 다운로드', '완료된 코인 백테스트 전체를 JSON 파일로 반환합니다.', { errors: [404, 409] });
-add('GET', '/crypto/backtests/:id/benchmarks', '코인 벤치마크 비교', '완료된 코인 결과의 benchmarkIds, comparisons, backfill을 반환합니다.', { errors: [404, 409] });
-add('PATCH', '/crypto/backtests/:id/benchmarks', '코인 벤치마크 선택 저장', '코인 백테스트의 중복 없는 benchmarkIds를 저장하고 선택값을 반환합니다.', { input: body('선택할 benchmarkIds. KOSPI, KOSDAQ, SP500, NASDAQCOM, NASDAQ100, DJIA, BTC, ETH 중 중복 없이 최대 8개.', benchmarkSelectionSchema), errors: [400, 404, 409] });
-add('DELETE', '/crypto/backtests/:id', '코인 백테스트 취소', '진행 중인 코인 백테스트를 취소합니다.', { status: 204, errors: [404, 409] });
-add('POST', '/crypto/history/delete', '코인 백테스트 일괄 삭제', '선택한 종료 코인 백테스트 기록을 원자적으로 삭제합니다.', { input: body('삭제할 코인 백테스트 ID 배열(1~100개) 또는 전략 전체 선택(all=true, strategyId, excludeIds).', z.union([z.object({ ids: z.array(z.string().uuid()).min(1).max(100) }).strict(), z.object({ all: z.literal(true), strategyId: z.string().min(1).max(200), excludeIds: z.array(z.string().min(1).max(200)).max(10_000).default([]) }).strict()])), status: 204, errors: [400, 404, 409] });
-add('DELETE', '/crypto/history/:id', '코인 백테스트 삭제', '종료된 코인 백테스트 기록을 삭제합니다.', { status: 204, errors: [404, 409] });
-add('POST', '/crypto/backtests/:id/validations/preview', '코인 기간 검증 계획', '홀드아웃·워크포워드 설정으로 분할 구간 및 실행량 plan을 반환합니다.', { input: validation });
-add('GET', '/crypto/backtests/:id/validations', '코인 기간 검증 목록', '원본 코인 백테스트의 experiments 배열을 반환합니다.');
-add('POST', '/crypto/backtests/:id/validations', '코인 기간 검증 시작', '코인 기간 검증 experiment를 저장하고 실행합니다.', { input: validation, status: 201, errors: [400, 404, 409, 429] });
-add('GET', '/crypto/validations/:id', '코인 기간 검증 상세', '사용자 소유 코인 기간 검증 experiment, 구간과 시험 결과를 반환합니다.');
-add('POST', '/crypto/validations/:id/cancel', '코인 기간 검증 취소', '코인 기간 검증과 하위 실행의 취소를 요청하고 experiment를 반환합니다.');
-add('DELETE', '/crypto/validations/:id', '코인 기간 검증 삭제', '종료된 코인 기간 검증 실험과 하위 실행을 삭제합니다.', { status: 204, errors: [404, 409] });
-add('GET', '/crypto/backtests/:id/lineage', '코인 결과 계보', 'kind, roleLabel, complete 및 items로 상위 결과 경로를 반환합니다.');
-add('GET', '/crypto/experiments/summary', '코인 실험 집계', '원본별 validation 집계를 summaries로 반환합니다.', { params: [query('jobIds', 'string', '쉼표로 구분한 원본 ID, 최대 100개.', true)], errors: [400] });
-add('GET', '/crypto/paper/accounts', '코인 모의투자 계좌 목록', '사용자 소유의 코인 모의계좌 프리셋 목록을 활성·꺼짐·문제 순으로 반환합니다.', { errors: [] });
-add('POST', '/crypto/paper/accounts', '코인 모의투자 계좌 생성', '완료된 코인 백테스트 설정으로 새 독립 모의계좌를 OFF 상태로 생성합니다.', { input: body('원본 백테스트 ID, 선택적 이름과 초기 모의자금.', cryptoPaperCreateSchema), status: 201, errors: [400, 404, 409] });
-add('GET', '/crypto/paper/accounts/:id', '코인 모의투자 계좌 상세', '계좌 잔고, 보유 포지션, 손익, 체결 내역, 활동 로그 및 전략 버전 상태를 반환합니다.');
-add('POST', '/crypto/paper/accounts/:id/active', '코인 모의투자 ON/OFF', '확정 캔들 기반 코인 모의 자동매매를 시작하거나 중지합니다.', { input: body('자동매매 상태와 expectedRevision.', cryptoPaperActiveSchema), errors: [400, 404, 409] });
-add('PATCH', '/crypto/paper/accounts/:id/title', '코인 모의투자 이름 변경', '선택한 코인 모의계좌의 표시 이름을 변경합니다.', { input: body('새 이름과 expectedRevision.', cryptoPaperTitleSchema), errors: [400, 404, 409] });
-add('POST', '/crypto/paper/accounts/:id/version', '코인 모의투자 전략 버전 업데이트', 'OFF 상태 계좌에 호환되는 최신 전략 버전을 적용합니다.', { input: body('expectedRevision과 targetVersion.', cryptoPaperVersionSchema), errors: [400, 404, 409] });
-add('DELETE', '/crypto/paper/accounts/:id', '코인 모의투자 계좌 삭제', 'OFF 상태의 코인 모의계좌와 체결·이벤트 이력을 삭제합니다.', { status: 204, errors: [404, 409] });
+add('운용', 'STOCK_DAILY', 'GET', '/trading/presets', '[주식] 모의투자 목록', 'presets는 활성·꺼짐·문제 순서, 같은 상태에서는 생성 시각순입니다. 제거된 전략은 목록에 표시되지 않으며 계좌와 거래 이력은 보존됩니다.');
+add('운용', 'STOCK_INTRADAY', 'POST', '/trading/intraday-presets', '[주식 분봉] 모의투자 생성', '완료된 분봉 백테스트의 종목·전략·체결 조건과 초기 자금으로 독립된 비활성 모의계좌를 만듭니다.', {
+  input: body('원본 분봉 백테스트 ID와 재시도 시 유지할 UUID, 선택적 이름.', intradayTradingPresetSchema),
+  status: 201,
+  errors: [400, 404, 409, 422],
+});
+add('운용', 'STOCK_DAILY', 'POST', '/trading/presets', '[주식 일봉] 모의투자 생성', '독립된 모의계좌와 비활성 전략을 생성하고 id와 snapshot을 반환합니다. title을 생략하면 전략 이름을 표시합니다.', {
+  input: body('전략 설정, 선택적 초기 모의자금, expectedRevision=0, 재시도 시 유지할 UUID requestId.', tradingPresetCreateSchema),
+  status: 201,
+  errors: [400, 409, 422],
+});
+add('운용', 'STOCK_DAILY', 'GET', '/trading', '[주식] 운용 상태', 'revision, deployment, broker, account, performance, positions, orders, events 및 blockers를 반환합니다. dataPreparation은 현재 설정의 데이터 준비 상태(RUNNING/READY/FAILED)와 message이며 작업이 없으면 null입니다.', { params: presetScope });
+add('운용', 'STOCK_DAILY', 'GET', '/trading/quotes/:symbol', '[주식] 운용 종목 현재 시세', '종목의 symbol, price, timestampMs를 반환합니다. 유효한 시세를 조회할 수 없으면 QUOTE_UNAVAILABLE 오류를 반환합니다.', {
+  params: [{ name: 'symbol', in: 'path', type: 'string', required: true, description: '영문 또는 숫자 6자리 종목 코드.' }],
+  errors: [400, 503],
+});
+add('운용', 'STOCK_DAILY', 'GET', '/trading/strategies', '[주식] 실전 운용 전략 버전', '사용 가능한 전략 아티팩트의 strategies 배열을 반환합니다.');
+add('운용', 'STOCK_DAILY', 'PATCH', '/trading/title', '[주식] 모의투자 이름 변경', '선택한 모의투자의 표시 이름을 바꿉니다. 빈 이름은 전략 이름으로 표시합니다.', {
+  params: presetScope,
+  input: body('전략 ID, 개정 번호, 이전 이름과 새 이름.', tradingPresetTitleSchema),
+  errors: [400, 404, 409],
+});
+add('운용', 'STOCK_DAILY', 'POST', '/trading/strategy', '[주식] 운용 전략 등록', '선택한 계좌에 전략을 비활성 상태로 등록하고 변경된 상태를 반환합니다.', {
+  params: presetScope,
+  input: body('전략 및 위험 설정과 expectedRevision.', tradingWriteSchema),
+  errors: [400, 404, 409],
+});
+add('운용', 'STOCK_DAILY', 'PUT', '/trading/strategy', '[주식] 운용 전략 변경', '비활성 운용 전략 설정을 수정하고 변경된 상태를 반환합니다.', {
+  params: presetScope,
+  input: body('전략 및 위험 설정과 expectedRevision.', tradingWriteSchema),
+  errors: [400, 404, 409],
+});
+add('운용', 'STOCK_DAILY', 'DELETE', '/trading/strategy', '[주식] 운용 전략 제거', '현재 수정 버전을 확인하고 비활성 전략을 제거합니다.', {
+  params: presetScope,
+  input: revision,
+  errors: [400, 404, 409],
+});
+add('운용', 'STOCK_DAILY', 'POST', '/trading/version', '[주식] 운용 전략 버전 변경', '아티팩트 해시와 파라미터를 설정하고 변경된 상태를 반환합니다.', {
+  params: presetScope,
+  input: body('expectedRevision, 64자리 artifactHash 및 parameters 객체.', tradingRevisionSchema.extend({ artifactHash: z.string().regex(/^[a-f0-9]{64}$/), parameters: z.record(z.string(), z.unknown()) })),
+  errors: [400, 404, 409],
+});
+add('운용', 'STOCK_DAILY', 'POST', '/trading/activate', '[주식] 운용 활성화', '명시적 확인과 현재 수정 버전으로 운용을 활성화합니다. 자료가 부족하거나 결손이면 필요한 수집·복구와 재검증을 모두 마친 뒤 바로 ACTIVE 상태로 전환합니다. Prefer: respond-async로 요청하면 202로 접수하며 GET /trading의 toggleJob과 dataPreparation으로 진행·완료·실패 사유를 확인합니다.', {
+  params: presetScope,
+  input: activation,
+  errors: [400, 404, 409],
+});
+add('운용', 'STOCK_DAILY', 'POST', '/trading/prepare', '[주식] 매매 데이터 확인·복구', '자동매매 OFF 상태에서 고정 전략의 입력을 검사하고 필요한 종목·연도의 자료 수집 및 재검증을 비동기로 시작합니다. 현재 운용 상태를 반환하며 GET /trading의 dataPreparation으로 진행·실패 사유를 확인합니다. 같은 결손을 무한 재시도하지 않고 완료 후에도 OFF를 유지합니다.', {
+  params: presetScope,
+  input: revision,
+  status: 202,
+  errors: [400, 409],
+});
+add('운용', 'STOCK_DAILY', 'POST', '/trading/deactivate', '[주식] 운용 비활성화', '신규 주문을 중단하고 미체결 취소와 대조를 시작합니다.', {
+  params: presetScope,
+  input: activation,
+  errors: [400, 404, 409],
+});
+add('운용', 'STOCK_DAILY', 'POST', '/trading/orders/:orderId/resolve', '[주식] 불확실 주문 대조', '명시적 확인과 증권사 주문 ID 또는 null로 불확실한 주문을 대조합니다.', {
+  params: presetScope,
+  input: body('expectedRevision, acknowledged=true, brokerOrderId (문자열 또는 null).', tradingRevisionSchema.extend({ acknowledged: z.literal(true), brokerOrderId: z.string().trim().min(1).max(500).nullable() })),
+  errors: [400, 404, 409],
+});
+add('운용', 'STOCK_DAILY', 'POST', '/trading/refresh', '[주식] 운용 상태 새로고침', '증권사 계좌와 주문 상태를 새로 조회합니다.', {
+  params: presetScope,
+  input: body('빈 객체.', z.object({}).strict()),
+  errors: [400, 409],
+});
+
+add('운용', 'CRYPTO', 'GET', '/crypto/paper/accounts', '[코인] 모의투자 계좌 목록', '사용자 소유의 코인 모의계좌 프리셋 목록을 활성·꺼짐·문제 순으로 반환합니다.', { errors: [] });
+add('운용', 'CRYPTO', 'POST', '/crypto/paper/accounts', '[코인] 모의투자 계좌 생성', '완료된 코인 백테스트 설정으로 새 독립 모의계좌를 OFF 상태로 생성합니다.', {
+  input: body('원본 백테스트 ID, 선택적 이름과 초기 모의자금.', cryptoPaperCreateSchema),
+  status: 201,
+  errors: [400, 404, 409],
+});
+add('운용', 'CRYPTO', 'GET', '/crypto/paper/accounts/:id', '[코인] 모의투자 계좌 상세', '계좌 잔고, 보유 포지션, 손익, 체결 내역, 활동 로그 및 전략 버전 상태를 반환합니다.');
+add('운용', 'CRYPTO', 'POST', '/crypto/paper/accounts/:id/active', '[코인] 모의투자 ON/OFF', '확정 캔들 기반 코인 모의 자동매매를 시작하거나 중지합니다.', {
+  input: body('자동매매 상태와 expectedRevision.', cryptoPaperActiveSchema),
+  errors: [400, 404, 409],
+});
+add('운용', 'CRYPTO', 'PATCH', '/crypto/paper/accounts/:id/title', '[코인] 모의투자 이름 변경', '선택한 코인 모의계좌의 표시 이름을 변경합니다.', {
+  input: body('새 이름과 expectedRevision.', cryptoPaperTitleSchema),
+  errors: [400, 404, 409],
+});
+add('운용', 'CRYPTO', 'POST', '/crypto/paper/accounts/:id/version', '[코인] 모의투자 전략 버전 업데이트', 'OFF 상태 계좌에 호환되는 최신 전략 버전을 적용합니다.', {
+  input: body('expectedRevision과 targetVersion.', cryptoPaperVersionSchema),
+  errors: [400, 404, 409],
+});
+add('운용', 'CRYPTO', 'DELETE', '/crypto/paper/accounts/:id', '[코인] 모의투자 계좌 삭제', 'OFF 상태의 코인 모의계좌와 체결·이벤트 이력을 삭제합니다.', { status: 204, errors: [404, 409] });
+
 export const marketApiMetadata = map;

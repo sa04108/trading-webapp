@@ -42,8 +42,10 @@ export function registerIntradayRoutes(
   app: FastifyInstance,
   service: IntradayService,
   requireAuth: PreHandler,
+  requireSession: PreHandler = requireAuth,
 ): void {
   const auth = { preHandler: requireAuth };
+  const sessionAuth = { preHandler: requireSession };
   async function respond(reply: FastifyReply, action: () => unknown) {
     try {
       return await action();
@@ -94,7 +96,7 @@ export function registerIntradayRoutes(
       ),
     ),
   );
-  app.get("/intraday/runs/groups", auth, async (request, reply) =>
+  app.get("/intraday/runs/groups", sessionAuth, async (request, reply) =>
     respond(reply, () => ({ groups: service.listRunGroups(request.authUser!.id) })),
   );
   app.get("/intraday/runs", auth, async (request, reply) =>
@@ -107,7 +109,7 @@ export function registerIntradayRoutes(
       };
     }),
   );
-  app.post("/intraday/runs/list", auth, async (request, reply) =>
+  app.post("/intraday/runs/list", sessionAuth, async (request, reply) =>
     respond(reply, () => {
       const body = runHistoryListBodySchema.parse(request.body ?? {});
       const counts = service.countRunsSelection(request.authUser!.id, body.strategyId, body.excludeIds);

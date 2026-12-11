@@ -1,84 +1,196 @@
 import { z } from 'zod';
 import type { ApiReferenceMetadata } from './api-reference.js';
-import type { ApiEndpoint, ApiParameter } from '../../../../shared/schemas/api-reference.js';
+import type {
+  ApiEndpoint,
+  ApiParameter,
+  ApiReferenceGroup,
+  ApiTradingMode,
+} from '../../../../shared/schemas/api-reference.js';
 import { periodValidationConfigSchema } from '../../../../shared/schemas/period-validation.js';
 import { backtestRequestSchema } from '../../../../shared/schemas/backtest-request.js';
 import { backtestRefreshActionSchema } from '../../../../shared/schemas/backtest-refresh.js';
 import { preparationInputSchema } from '../../../../shared/schemas/backtest-preparation.js';
 import { benchmarkSelectionSchema } from '../../../../shared/schemas/benchmark.js';
-import { backtestWizardDraftWritePayloadSchemas } from '../../../../shared/schemas/backtest-wizard-draft.js';
-import { backtestDeletionRequestSchema, backtestDeletionConfirmSchema } from '../../../../shared/schemas/backtest-deletion.js';
-import { historyListBodySchema } from '../../../../shared/schemas/backtest-history.js';
 
 const map: Record<string, ApiReferenceMetadata> = {};
 const schema = (zod: z.ZodType) => z.toJSONSchema(zod, { io: 'input' }) as Record<string, unknown>;
-const body = (description: string, s?: Record<string, unknown>): NonNullable<ApiEndpoint['requestBody']> => ({ contentType: 'application/json', description, ...(s ? { schema: s } : {}) });
-const query = (name: string, type: string, description: string): ApiParameter => ({ name, in: 'query', type, required: false, description });
-const add = (method: string, path: string, title: string, result: string, options: { input?: NonNullable<ApiEndpoint['requestBody']>; params?: ApiParameter[]; status?: number; contentType?: string; errors?: number[] } = {}) => {
-  const { input, params, status = 200, contentType = 'application/json', errors = [] } = options;
-  map[`${method} /api/v1${path}`] = { title, description: result, ...(input ? { requestBody: input } : {}), ...(params ? { parameters: params } : {}), responses: [{ status, description: result, ...(status === 204 ? {} : { contentType }) }, ...errors.map(code => ({ status: code, description: ({ 400: '요청 형식 또는 값 오류.', 404: '해당 기록 없음.', 409: '현재 상태에서는 처리할 수 없거나 준비가 필요합니다.', 422: '설정 조합이 유효하지 않습니다.', 429: '작업 대기 한도 초과.', 503: '필요한 데이터 공급자를 사용할 수 없습니다.', 507: '사용 가능한 저장 공간 또는 자원이 부족합니다.' } as Record<number, string>)[code] ?? '요청 실패.' }))] };
+const body = (description: string, s?: Record<string, unknown>): NonNullable<ApiEndpoint['requestBody']> => ({
+  contentType: 'application/json',
+  description,
+  ...(s ? { schema: s } : {}),
+});
+const query = (name: string, type: string, description: string): ApiParameter => ({
+  name,
+  in: 'query',
+  type,
+  required: false,
+  description,
+});
+const add = (
+  method: string,
+  path: string,
+  title: string,
+  result: string,
+  options: {
+    group?: ApiReferenceGroup;
+    tradingMode?: ApiTradingMode;
+    input?: NonNullable<ApiEndpoint['requestBody']>;
+    params?: ApiParameter[];
+    status?: number;
+    contentType?: string;
+    errors?: number[];
+  } = {},
+) => {
+  const {
+    group = '백테스트',
+    tradingMode = 'STOCK_DAILY',
+    input,
+    params,
+    status = 200,
+    contentType = 'application/json',
+    errors = [],
+  } = options;
+  map[`${method} /api/v1${path}`] = {
+    group,
+    tradingMode,
+    title,
+    description: result,
+    ...(input ? { requestBody: input } : {}),
+    ...(params ? { parameters: params } : {}),
+    responses: [
+      { status, description: result, ...(status === 204 ? {} : { contentType }) },
+      ...errors.map((code) => ({
+        status: code,
+        description:
+          (
+            {
+              400: '요청 형식 또는 값 오류.',
+              404: '해당 기록 없음.',
+              409: '현재 상태에서는 처리할 수 없거나 준비가 필요합니다.',
+              422: '설정 조합이 유효하지 않습니다.',
+              429: '작업 대기 한도 초과.',
+              503: '필요한 데이터 공급자를 사용할 수 없습니다.',
+              507: '사용 가능한 저장 공간 또는 자원이 부족합니다.',
+            } as Record<number, string>
+          )[code] ?? '요청 실패.',
+      })),
+    ],
+  };
 };
-add('POST', '/backtests', '일봉 백테스트 제출', '준비된 유니버스와 데이터로 job을 생성하고 warnings를 반환합니다.', { input: body('전략, 유니버스, 기간, 자본 및 실행 설정.', schema(backtestRequestSchema)), params: [query('wizardId', 'string', '완료된 미리보기의 편집 가능한 위저드 ID, 1~128자.')], status: 201, errors: [400, 409, 422, 429, 503, 507] });
-add('GET', '/backtests', '백테스트 이력', 'jobs 배열과 total, deletableCount, selectionCount를 반환합니다. 실험 자식은 최상위 목록에서 제외됩니다.', { params: [query('limit', 'integer', '1~200, 기본 50.'), query('offset', 'integer', '0 이상, 기본 0.'), query('strategyId', 'string', '전략 ID 필터, 1~200자.'), query('sort', 'string', 'createdAt, periodEnd, duration, returnPct, cagrPct 중 하나. 기본 createdAt.'), query('dir', 'string', 'asc 또는 desc. 기본 desc.')], errors: [400] });
-add('POST', '/backtests/list', '제외 항목을 반영한 백테스트 이력', 'GET /backtests와 같은 목록을 조회하며 selectionCount는 삭제 가능한 최상위 이력 중 excludeIds를 제외한 개수입니다.', { input: body('조회 조건(strategyId, sort, dir, limit, offset)과 excludeIds(최대 10000개).', schema(historyListBodySchema)), errors: [400] });
-add('GET', '/backtests/groups', '백테스트 전략별 집계', 'groups 배열을 반환합니다.');
-add('GET', '/backtests/profiles', '비용 프로파일', 'commissionProfiles와 slippageProfiles 배열을 반환합니다.');
-add('GET', '/backtests/:id', '백테스트 상세', 'job, run, metrics, provenancePin과 universeRebalancing을 반환합니다.');
-add('GET', '/backtests/:id/warnings', '경고 다운로드', '완료 결과의 warnings 배열을 JSON 파일로 반환합니다.');
-add('POST', '/backtests/:id/cancel', '백테스트 취소', '작업 취소를 요청하고 status를 반환합니다.', { errors: [409] });
-add('POST', '/backtests/:id/clone', '백테스트 복제', '원본을 복제해 job과 warnings를 반환합니다.', { status: 201 });
-add('POST', '/backtests/:id/clone-configured', '설정 변경 복제', '요청 설정으로 복제해 job과 warnings를 반환합니다. 원본 준비 결과를 재사용할 수 없으면 미리보기가 필요합니다.', { input: body('새 일봉 백테스트 설정.', schema(backtestRequestSchema)), params: [query('wizardId', 'string', '완료된 미리보기의 편집 가능한 위저드 ID, 1~128자.')], status: 201, errors: [400, 404, 409, 422, 429, 503, 507] });
-add('GET', '/backtests/:id/clone-draft', '복제 초안', '원본 요청, 전략 정보, blockers와 reusablePreview를 반환합니다.');
-add('DELETE', '/backtests/:id', '백테스트 삭제', '종료된 결과와 연결된 설정 탐색 실험·기간검증·하위 결과를 함께 삭제합니다. 진행 중인 관련 작업이 있으면 전체 삭제를 거부합니다.', { status: 204, errors: [404, 409] });
-add('POST', '/backtests/deletion-preview', '백테스트 삭제 범위 확인', '중복을 제외한 backtestCount, configurationSearchCount, periodValidationCount, blockers와 확인용 token을 반환합니다. 실험의 자식 결과를 선택하면 해당 실험과 형제 결과도 포함됩니다. 일반 복제 결과는 독립적입니다.', { input: body('일봉·분봉 mode와 선택한 ids(1~100개) 또는 전략 전체 선택(all=true, strategyId, excludeIds).', schema(backtestDeletionRequestSchema)), errors: [400, 404] });
-add('POST', '/backtests/delete', '백테스트 일괄 삭제', '확인한 결과·실험을 하나의 트랜잭션으로 삭제합니다. 삭제 범위가 바뀌면 409를 반환하므로 미리보기를 다시 확인해야 합니다.', { input: body('미리보기의 mode, ids 또는 전략 전체 선택(all=true, strategyId, excludeIds) 및 token.', schema(backtestDeletionConfirmSchema)), status: 204, errors: [400, 404, 409] });
-add('GET', '/backtests/:id/trades', '거래 목록', 'trades 배열과 필터 기준 total을 반환합니다.', { params: [query('limit', 'integer', '1~500, 기본 100.'), query('offset', 'integer', '0 이상, 기본 0.'), query('symbol', 'string', '종목 코드 필터.'), query('sort', 'string', 'EXIT_TS, ENTRY_TS, QUANTITY, NET_PNL, RETURN_PCT 또는 HOLDING_TIME. 기본 EXIT_TS.'), query('dir', 'string', 'ASC 또는 DESC. 기본 ASC.')], errors: [400, 404] });
-add('GET', '/backtests/:id/series', '백테스트 차트 시계열', 'equity, drawdown, monthly, symbols, totalEquityPoints를 반환합니다.', { errors: [404] });
-add('GET', '/backtests/:id/export', '백테스트 결과 다운로드', 'job과 전체 결과 및 benchmarkIds를 JSON 파일로 반환합니다.');
-add('GET', '/backtests/:id/events', '백테스트 진행 이벤트', '진행 스냅샷과 변경을 SSE로 전송합니다.', { contentType: 'text/event-stream' });
-add('GET', '/backtests/history-extras', '백테스트 실험 집계', '요청한 원본들의 기간 검증, 탐색 집계를 summaries 배열로 반환합니다.', { params: [{ ...query('jobIds', 'string', '쉼표로 구분한 작업 ID 목록, 최대 100개.'), required: true }], errors: [400] });
-add('GET', '/backtests/:id/lineage', '백테스트 결과 계보', 'kind, roleLabel, complete와 items 경로를 반환합니다.');
-add('POST', '/backtests/universe-preview', '유니버스 준비', '준비된 미리보기는 200, 비동기 preparation job은 202로 반환합니다.', { input: body('universeRule, period, strategyId, parameters 및 선택적 sourceJobId, wizardId, completedPreparationJobId.', schema(preparationInputSchema.extend({ sourceJobId: z.string().min(1).optional(), wizardId: z.string().min(1).max(128).optional(), completedPreparationJobId: z.string().min(1).optional() }))), errors: [400, 409, 422, 503] });
-map['POST /api/v1/backtests/universe-preview']!.responses!.push({ status: 202, description: '준비 중인 job 객체.', contentType: 'application/json' });
-add('GET', '/backtests/preparation-jobs/:id', '준비 작업 상세', '준비 상태와 진행률을 job으로 반환합니다.');
-add('POST', '/backtests/preparation-jobs/:id/cancel', '준비 작업 취소', '준비 작업 취소를 요청하고 job을 반환합니다.');
-add('GET', '/backtests/preparation-jobs/:id/events', '준비 진행 이벤트', '준비 작업 상태를 SSE로 전송합니다.', { contentType: 'text/event-stream' });
-add('POST', '/backtests/wizards', '백테스트 위저드 생성', '사용자별 wizard를 생성합니다.', { input: body('선택적 sourceJobId 문자열.', schema(z.object({ sourceJobId: z.string().min(1).max(128).optional() }))), status: 201 });
-add('GET', '/backtests/wizards/:id', '위저드 조회', '사용자별 wizard와 재개 단계·링크를 반환합니다. 서버 부팅 후 버전 변경으로 자동 재준비하면 recovery에 상태(PREPARING·WAITING_INPUT·FAILED), message, error가 표시됩니다. 완료 뒤에는 사용자 실행 확인을 기다립니다.');
-add('POST', '/backtests/wizards/:id/cancel', '위저드 취소', '위저드를 취소하고 wizard를 반환합니다.');
-const draftQuery = [query('wizardId', 'string', '위저드 ID, 1~128자. 지정하면 sourceJobId보다 우선합니다.'), query('sourceJobId', 'string', '복제 원본 ID, 1~128자.')];
-add('GET', '/backtests/wizard-draft/:step', '위저드 초안 조회', '단계별 draft를 반환합니다. step은 strategy, period, universe, capital 중 하나입니다.', { params: draftQuery, errors: [400, 404] });
-add('PUT', '/backtests/wizard-draft/:step', '위저드 초안 저장', '단계에 해당하는 draft를 저장해 반환합니다. step은 strategy, period, universe, capital 중 하나입니다.', { params: draftQuery, input: body('step별 초안 객체. 각 스키마는 해당 단계에서만 허용됩니다.', { anyOf: Object.values(backtestWizardDraftWritePayloadSchemas).map(value => schema(value)) }), errors: [400, 404, 409] });
-add('DELETE', '/backtests/wizard-draft', '위저드 초안 삭제', '사용자별 초안을 삭제합니다. wizardId를 지정한 위저드는 이 경로 대신 위저드 취소를 사용합니다.', { params: [...draftQuery, query('all', 'string', 'true면 모든 초안 삭제. sourceJobId와 함께 사용 불가.')], status: 204, errors: [400, 409] });
+
+// 주식 일봉 백테스트 실행·조회·관리
+add('POST', '/backtests', '[주식 일봉] 백테스트 제출', '준비된 유니버스와 데이터로 일봉 백테스트 job을 생성하고 warnings를 반환합니다.', {
+  input: body('주식 일봉 전략, 유니버스, 기간, 자본 및 실행 설정.', schema(backtestRequestSchema)),
+  status: 201,
+  errors: [400, 409, 422, 429, 503, 507],
+});
+add('GET', '/backtests', '[주식 일봉] 백테스트 이력', '일봉 백테스트 jobs 배열과 total, deletableCount, selectionCount를 반환합니다. 실험 자식은 최상위 목록에서 제외됩니다.', {
+  params: [
+    query('limit', 'integer', '1~200, 기본 50.'),
+    query('offset', 'integer', '0 이상, 기본 0.'),
+    query('strategyId', 'string', '주식 일봉 전략 ID 필터, 1~200자.'),
+    query('sort', 'string', 'createdAt, periodEnd, duration, returnPct, cagrPct 중 하나. 기본 createdAt.'),
+    query('dir', 'string', 'asc 또는 desc. 기본 desc.'),
+  ],
+  errors: [400],
+});
+add('GET', '/backtests/profiles', '[주식 일봉] 비용 프로파일', '일봉 백테스트에 사용할 commissionProfiles와 slippageProfiles 배열을 반환합니다.');
+add('GET', '/backtests/:id', '[주식 일봉] 백테스트 상세', '일봉 백테스트의 job, run, metrics, provenancePin과 universeRebalancing을 반환합니다.');
+add('GET', '/backtests/:id/warnings', '[주식 일봉] 경고 다운로드', '완료된 일봉 백테스트의 warnings 배열을 JSON 파일로 반환합니다.');
+add('POST', '/backtests/:id/cancel', '[주식 일봉] 백테스트 취소', '일봉 백테스트 작업 취소를 요청하고 status를 반환합니다.', { errors: [409] });
+add('POST', '/backtests/:id/clone', '[주식 일봉] 백테스트 복제', '원본 일봉 백테스트를 복제해 job과 warnings를 반환합니다.', { status: 201 });
+add('POST', '/backtests/:id/clone-configured', '[주식 일봉] 설정 변경 복제', '요청 설정으로 일봉 백테스트를 복제해 job과 warnings를 반환합니다. 원본 준비 결과를 재사용할 수 없으면 미리보기가 필요합니다.', {
+  input: body('새 주식 일봉 백테스트 설정.', schema(backtestRequestSchema)),
+  status: 201,
+  errors: [400, 404, 409, 422, 429, 503, 507],
+});
+add('DELETE', '/backtests/:id', '[주식 일봉] 백테스트 삭제', '종료된 일봉 결과와 연결된 설정 탐색 실험·기간검증·하위 결과를 함께 삭제합니다. 진행 중인 관련 작업이 있으면 전체 삭제를 거부합니다.', {
+  status: 204,
+  errors: [404, 409],
+});
+add('GET', '/backtests/:id/trades', '[주식 일봉] 거래 목록', '일봉 백테스트의 trades 배열과 필터 기준 total을 반환합니다.', {
+  params: [
+    query('limit', 'integer', '1~500, 기본 100.'),
+    query('offset', 'integer', '0 이상, 기본 0.'),
+    query('symbol', 'string', '종목 코드 필터.'),
+    query('sort', 'string', 'EXIT_TS, ENTRY_TS, QUANTITY, NET_PNL, RETURN_PCT 또는 HOLDING_TIME. 기본 EXIT_TS.'),
+    query('dir', 'string', 'ASC 또는 DESC. 기본 ASC.'),
+  ],
+  errors: [400, 404],
+});
+add('GET', '/backtests/:id/series', '[주식 일봉] 차트 시계열', '일봉 백테스트의 equity, drawdown, monthly, symbols, totalEquityPoints를 반환합니다.', { errors: [404] });
+add('GET', '/backtests/:id/export', '[주식 일봉] 결과 다운로드', '일봉 백테스트 job과 전체 결과 및 benchmarkIds를 JSON 파일로 반환합니다.');
+add('GET', '/backtests/:id/lineage', '[주식 일봉] 결과 계보', 'kind, roleLabel, complete와 items 경로를 반환합니다.');
+
+// 주식 일봉 유니버스 준비
+add('POST', '/backtests/universe-preview', '[주식 일봉] 유니버스 준비', '준비된 미리보기는 200, 비동기 preparation job은 202로 반환합니다.', {
+  input: body(
+    'universeRule, period, strategyId, parameters 및 선택적 sourceJobId, completedPreparationJobId.',
+    schema(
+      preparationInputSchema.extend({
+        sourceJobId: z.string().min(1).optional(),
+        completedPreparationJobId: z.string().min(1).optional(),
+      }),
+    ),
+  ),
+  errors: [400, 409, 422, 503],
+});
+map['POST /api/v1/backtests/universe-preview']!.responses!.push({
+  status: 202,
+  description: '준비 중인 job 객체.',
+  contentType: 'application/json',
+});
+add('GET', '/backtests/preparation-jobs/:id', '[주식 일봉] 준비 작업 상세', '유니버스 준비 상태와 진행률을 job으로 반환합니다.');
+add('POST', '/backtests/preparation-jobs/:id/cancel', '[주식 일봉] 준비 작업 취소', '유니버스 준비 작업 취소를 요청하고 job을 반환합니다.');
+
+// 주식 일봉 기간 검증
 const validationInput = body('HOLDOUT 또는 WALK_FORWARD 기간 검증 설정.', schema(periodValidationConfigSchema));
-add('POST', '/backtests/:id/validations/preview', '기간 검증 계획', 'plan, requiresRefresh, refreshReason을 반환합니다.', { input: validationInput });
-add('POST', '/backtests/:id/validations', '기간 검증 시작', 'experiment를 생성합니다.', { input: validationInput, status: 201 });
-add('GET', '/backtests/:id/validations', '기간 검증 목록', '원본의 experiments 배열을 반환합니다.');
-add('GET', '/backtest-validations/:id', '기간 검증 상세', 'experiment와 시험 결과를 반환합니다.');
-add('POST', '/backtest-validations/:id/cancel', '기간 검증 취소', '취소 요청 후 experiment를 반환합니다.');
-add('DELETE', '/backtest-validations/:id', '기간 검증 삭제', '종료된 검증 실험을 삭제합니다.', { status: 204 });
-add('POST', '/backtests/:id/refresh-and-run', '데이터 갱신 후 실행', '데이터 준비를 시작하고 job을 반환합니다. requestId는 중복 요청을 식별합니다.', { input: body('requestId UUID와 action 객체.', schema(z.object({ requestId: z.string().uuid(), action: backtestRefreshActionSchema }))), status: 202 });
-add('GET', '/backtests/refresh-jobs/:id', '갱신 작업 조회', '사용자 소유 갱신 job을 반환합니다.');
-add('POST', '/backtests/refresh-jobs/:id/cancel', '갱신 작업 취소', '갱신 작업을 취소하고 job을 반환합니다.');
-add('POST', '/backtests/refresh-jobs/:id/retry', '갱신 작업 재시도', '기존 설정으로 재시도한 job을 반환합니다.', { status: 202 });
-add('GET', '/backtests/:id/benchmarks', '벤치마크 비교', '완료 결과의 benchmarkIds, comparisons, backfill을 반환합니다.', { errors: [404, 409] });
-add('PATCH', '/backtests/:id/benchmarks', '벤치마크 선택 저장', '중복 없는 benchmarkIds를 저장하고 선택값을 반환합니다.', { input: body('선택할 benchmarkIds. KOSPI, KOSDAQ, SP500, NASDAQCOM, NASDAQ100, DJIA, BTC, ETH 중 중복 없이 최대 8개.', schema(benchmarkSelectionSchema)), errors: [400, 404, 409] });
-add('GET', '/configuration-searches/:id', '설정 탐색 상세', 'experiment의 설정, 샘플 items, 상태와 결과 링크를 반환합니다.');
-add('POST', '/configuration-searches/:id/start', '설정 탐색 시작', '저장한 미리보기를 실행합니다. 같은 실험을 반복 시작해도 새 자식이 중복 생성되지 않습니다.', { status: 202 });
-add('POST', '/configuration-searches/:id/cancel', '설정 탐색 취소', '대기 및 실행 중 자식의 취소를 요청하고 experiment를 반환합니다.');
-add('DELETE', '/configuration-searches/:id', '설정 탐색 삭제', '미시작 또는 종료된 실험과 그 자식 결과를 삭제합니다.', { status: 204 });
-add('GET', '/jobs', '작업 센터 목록', 'jobs, total, activeCount, finishedCount, selectionCount 및 페이지 정보를 반환합니다.', { params: [query('limit', 'integer', '1~100, 기본 50.'), query('offset', 'integer', '0~1000000, 기본 0.'), query('status', 'string', 'all, active, finished 또는 error. 기본 all.')], errors: [400] });
-add('POST', '/jobs/list', '제외 항목을 반영한 작업 목록', 'GET /jobs와 같은 목록을 조회하며 selectionCount는 필터에 맞는 종료 이력 중 실제 존재하는 제외 ID를 뺀 개수입니다. 제외 항목이 삭제되거나 만료되어도 정확히 계산합니다. 긴 ID 목록을 URL에 넣지 않도록 본문으로 전달합니다.', { input: body('조회 필터·페이지 및 excludeIds(최대 10000개). 목록은 제외 항목도 포함하고 selectionCount에만 제외를 적용합니다.', schema(z.object({ status: z.enum(['all', 'active', 'finished', 'error']).default('all'), limit: z.number().int().min(1).max(100).default(50), offset: z.number().int().min(0).max(1000000).default(0), excludeIds: z.array(z.string().min(1).max(200)).max(10000).default([]) }).strict())), errors: [400] });
-add('GET', '/jobs/:id', '작업 센터 상세', '소유한 job을 반환합니다.');
-add('POST', '/jobs/:id/cancel', '작업 센터 취소', '대상 작업의 취소를 요청하고 job을 반환합니다.');
-add('DELETE', '/jobs', '작업 센터 이력 제거', '종료된 작업 센터 이력을 사용자별로 숨깁니다. all=true는 페이지 상한 없이 필터에 맞는 전체 종료 이력에 적용합니다. 활성 작업과 원본 결과는 유지되며 반복 요청도 허용합니다.', { input: body('ids: 1~100개의 작업 센터 ID. 또는 all: true와 status(기본 all), excludeIds(최대 10000개, 기본 빈 배열).', schema(z.union([z.object({ ids: z.array(z.string().min(1).max(200)).min(1).max(100) }), z.object({ all: z.literal(true), status: z.enum(['all', 'active', 'finished', 'error']).default('all'), excludeIds: z.array(z.string().min(1).max(200)).max(10000).default([]) }).strict()]))), status: 204, errors: [400, 404, 409] });
-add('GET', '/notifications', '알림 목록', 'notifications 배열과 필터에 맞는 전체 개수 total을 반환합니다.');
-add('POST', '/notifications/list', '제외 항목을 반영한 알림 목록', 'GET /notifications와 같은 notifications, total과 실제 존재하는 제외 ID를 뺀 selectionCount를 반환합니다. 목록은 제외 항목도 포함하며 최대 200개, 집계는 전체 대상입니다.', { input: body('severity(생략하면 전체)와 excludeIds(최대 10000개, 기본 빈 배열).', schema(z.object({ severity: z.enum(['info', 'error']).optional(), excludeIds: z.array(z.string().min(1).max(200)).max(10000).default([]) }).strict())), errors: [400] });
-add('GET', '/notifications/:id', '알림 상세', '지정한 알림의 전체 본문을 포함한 단건 notification을 반환합니다.', { errors: [404] });
-add('GET', '/notifications/unread-count', '읽지 않은 알림 수', 'count를 반환합니다.');
-add('POST', '/notifications/read-all', '모든 알림 읽음', '모든 알림을 읽음 처리합니다.', { status: 204 });
-add('DELETE', '/notifications', '알림 삭제', 'ids에 지정된 알림 또는 all=true이면 조회 상한 없이 전체 알림을 삭제합니다. severity 필터와 excludeIds를 지정할 수 있으며 반복 요청도 허용합니다.', { input: body('ids: 하나 이상의 문자열 배열. 또는 all: true와 severity(생략하면 전체), excludeIds(최대 10000개, 기본 빈 배열).', schema(z.union([z.object({ ids: z.array(z.string().min(1)).min(1) }), z.object({ all: z.literal(true), severity: z.enum(['info', 'error']).optional(), excludeIds: z.array(z.string().min(1).max(200)).max(10000).default([]) }).strict()]))), status: 204, errors: [400] });
-add('GET', '/notifications/events', '알림 이벤트', '새 알림과 동기화 신호를 SSE로 전송합니다.', { contentType: 'text/event-stream' });
-add('GET', '/symbols/library', '관심 및 최근 종목', '사용자별 종목 라이브러리를 반환합니다.');
-add('PATCH', '/symbols/library/:symbol', '관심 및 최근 종목 수정', '종목 코드는 6자리입니다. 수정한 종목 라이브러리를 반환합니다.', { input: body('favorite: boolean 또는 viewed: true 중 하나 이상.', { ...schema(z.object({ favorite: z.boolean().optional(), viewed: z.literal(true).optional() }).strict()), anyOf: [{ required: ['favorite'] }, { required: ['viewed'] }] }), errors: [400, 409] });
+add('POST', '/backtests/:id/validations/preview', '[주식 일봉] 기간 검증 계획', '일봉 기간 검증의 plan, requiresRefresh, refreshReason을 반환합니다.', { input: validationInput });
+add('POST', '/backtests/:id/validations', '[주식 일봉] 기간 검증 시작', '일봉 기간 검증 experiment를 생성합니다.', { input: validationInput, status: 201 });
+add('GET', '/backtests/:id/validations', '[주식 일봉] 기간 검증 목록', '원본 일봉 백테스트의 experiments 배열을 반환합니다.');
+add('GET', '/backtest-validations/:id', '[주식 일봉] 기간 검증 상세', '일봉 기간 검증 experiment와 시험 결과를 반환합니다.');
+add('POST', '/backtest-validations/:id/cancel', '[주식 일봉] 기간 검증 취소', '취소 요청 후 일봉 기간 검증 experiment를 반환합니다.');
+add('DELETE', '/backtest-validations/:id', '[주식 일봉] 기간 검증 삭제', '종료된 일봉 기간 검증 실험을 삭제합니다.', { status: 204 });
+
+// 주식 일봉 데이터 갱신 후 재실행
+add('POST', '/backtests/:id/refresh-and-run', '[주식 일봉] 데이터 갱신 후 실행', '최신 데이터 준비를 시작하고 완료 후 후속 작업을 실행하는 job을 반환합니다. requestId는 중복 요청을 식별합니다.', {
+  input: body('requestId UUID와 action 객체.', schema(z.object({ requestId: z.string().uuid(), action: backtestRefreshActionSchema }))),
+  status: 202,
+});
+add('GET', '/backtests/refresh-jobs/:id', '[주식 일봉] 갱신 작업 조회', '사용자 소유 갱신 job을 반환합니다.');
+add('POST', '/backtests/refresh-jobs/:id/cancel', '[주식 일봉] 갱신 작업 취소', '갱신 작업을 취소하고 job을 반환합니다.');
+add('POST', '/backtests/refresh-jobs/:id/retry', '[주식 일봉] 갱신 작업 재시도', '기존 설정으로 재시도한 갱신 job을 반환합니다.', { status: 202 });
+
+// 주식 일봉 벤치마크 비교
+add('GET', '/backtests/:id/benchmarks', '[주식 일봉] 벤치마크 비교', '완료된 일봉 결과의 benchmarkIds, comparisons, backfill을 반환합니다.', { errors: [404, 409] });
+add('PATCH', '/backtests/:id/benchmarks', '[주식 일봉] 벤치마크 선택 저장', '일봉 백테스트의 중복 없는 benchmarkIds를 저장하고 선택값을 반환합니다.', {
+  input: body('선택할 benchmarkIds. KOSPI, KOSDAQ, SP500, NASDAQCOM, NASDAQ100, DJIA, BTC, ETH 중 중복 없이 최대 8개.', schema(benchmarkSelectionSchema)),
+  errors: [400, 404, 409],
+});
+
+// 작업 센터 (작업 분류)
+add('GET', '/jobs/:id', '작업 상세', '소유한 job을 반환합니다.', { group: '작업', tradingMode: 'COMMON' });
+add('POST', '/jobs/:id/cancel', '작업 취소', '대상 작업의 취소를 요청하고 job을 반환합니다.', { group: '작업', tradingMode: 'COMMON' });
+add('DELETE', '/jobs', '작업 이력 제거', '종료된 작업 센터 이력을 사용자별로 숨깁니다. all=true는 페이지 상한 없이 필터에 맞는 전체 종료 이력에 적용합니다. 활성 작업과 원본 결과는 유지되며 반복 요청도 허용합니다.', {
+  group: '작업',
+  tradingMode: 'COMMON',
+  input: body(
+    'ids: 1~100개의 작업 센터 ID. 또는 all: true와 status(기본 all), excludeIds(최대 10000개, 기본 빈 배열).',
+    schema(
+      z.union([
+        z.object({ ids: z.array(z.string().min(1).max(200)).min(1).max(100) }),
+        z
+          .object({
+            all: z.literal(true),
+            status: z.enum(['all', 'active', 'finished', 'error']).default('all'),
+            excludeIds: z.array(z.string().min(1).max(200)).max(10000).default([]),
+          })
+          .strict(),
+      ]),
+    ),
+  ),
+  status: 204,
+  errors: [400, 404, 409],
+});
+
 export const backtestApiMetadata = map;

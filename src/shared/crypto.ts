@@ -176,6 +176,15 @@ export const cryptoOversoldReboundParamsSchema = cryptoCommonRiskSchema.extend({
   btcRegimeEmaDays: z.number().int().min(0).max(200).default(0),
 });
 
+/** 전략별 파라미터 JSON Schema 생성에 공용으로 쓰는 코인 파라미터 스키마 맵. */
+export const CRYPTO_PARAMETER_SCHEMAS = {
+  "crypto-donchian-breakout": cryptoDonchianParamsSchema,
+  "crypto-vol-target-trend": cryptoVolTargetTrendParamsSchema,
+  "crypto-squeeze-breakout": cryptoSqueezeBreakoutParamsSchema,
+  "crypto-btc-rs-breakout": cryptoBtcRsBreakoutParamsSchema,
+  "crypto-oversold-rebound": cryptoOversoldReboundParamsSchema,
+} as const satisfies Readonly<Record<CryptoStrategyId, z.ZodType>>;
+
 export const cryptoExecutionSchema = z.object({
   /** 업비트 KRW 마켓 기본 수수료 5bps (0.05%). */
   feeBps: z.number().finite().min(0).max(500).default(5),

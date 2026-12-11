@@ -400,8 +400,9 @@ export function registerBacktestRoutes(
   app: FastifyInstance,
   deps: BacktestRouteDeps,
   requireAuth: PreHandler,
+  requireSession: PreHandler = requireAuth,
 ): { validations: PeriodValidationService; refreshJobs: BacktestRefreshService; searchAdapter: ConfigurationSearchAdapter } {
-  registerBacktestExperimentRoutes(app, deps.database, requireAuth);
+  registerBacktestExperimentRoutes(app, deps.database, requireAuth, requireSession);
   const {
     queue,
     orchestrator,
@@ -427,13 +428,13 @@ export function registerBacktestRoutes(
     if (error instanceof BacktestDeletionError) return reply.code(error.statusCode).send({ error: error.message });
     throw error;
   };
-  app.post("/backtests/deletion-preview", { preHandler: requireAuth }, (request, reply) => {
+  app.post("/backtests/deletion-preview", { preHandler: requireSession }, (request, reply) => {
     const parsed = backtestDeletionRequestSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "삭제할 백테스트 목록이 올바르지 않습니다." });
     try { return deletions.previewSelection(request.authUser!.id, parsed.data); }
     catch (error) { return deletionError(reply, error); }
   });
-  app.post("/backtests/delete", { preHandler: requireAuth }, (request, reply) => {
+  app.post("/backtests/delete", { preHandler: requireSession }, (request, reply) => {
     const parsed = backtestDeletionConfirmSchema.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "삭제할 백테스트 목록과 확인 정보가 올바르지 않습니다." });
     try {
@@ -913,7 +914,7 @@ export function registerBacktestRoutes(
     },
   );
 
-  app.get("/backtests/groups", { preHandler: requireAuth }, () => ({
+  app.get("/backtests/groups", { preHandler: requireSession }, () => ({
     groups: queue.listTopLevelGroups(),
   }));
 
@@ -935,7 +936,7 @@ export function registerBacktestRoutes(
     };
   });
 
-  app.post("/backtests/list", { preHandler: requireAuth }, async (request, reply) => {
+  app.post("/backtests/list", { preHandler: requireSession }, async (request, reply) => {
     const parsedBody = historyListBodySchema.safeParse(request.body ?? {});
     if (!parsedBody.success) {
       return reply
@@ -1267,7 +1268,7 @@ export function registerBacktestRoutes(
    */
   app.get(
     "/backtests/:id/clone-draft",
-    { preHandler: requireAuth },
+    { preHandler: requireSession },
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const job = queue.getJob(id);
@@ -1411,7 +1412,7 @@ export function registerBacktestRoutes(
   /** SSE 진행률 (스펙 §14). 연결이 끊기면 클라이언트는 polling 으로 fallback 한다. */
   app.get(
     "/backtests/:id/events",
-    { preHandler: requireAuth },
+    { preHandler: requireSession },
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const job = queue.getJob(id);

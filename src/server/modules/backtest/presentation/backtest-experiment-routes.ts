@@ -99,9 +99,13 @@ export function backtestLineage(database: DatabaseHandle, id: string, ownerId?: 
   return { items, kind, roleLabel, complete };
 }
 
-export function registerBacktestExperimentRoutes(app: FastifyInstance, database: DatabaseHandle,
-  requireAuth: (request: FastifyRequest, reply: FastifyReply) => Promise<void>) {
-  app.get("/backtests/history-extras", { preHandler: requireAuth }, async (request, reply) => {
+export function registerBacktestExperimentRoutes(
+  app: FastifyInstance,
+  database: DatabaseHandle,
+  requireAuth: (request: FastifyRequest, reply: FastifyReply) => Promise<void>,
+  requireSession: (request: FastifyRequest, reply: FastifyReply) => Promise<void> = requireAuth,
+) {
+  app.get("/backtests/history-extras", { preHandler: requireSession }, async (request, reply) => {
     const parsed = z.object({ jobIds: z.string().min(1).max(13_000).transform((value) => value.split(",")).pipe(z.array(z.string().min(1).max(128)).max(100)) }).safeParse(request.query);
     if (!parsed.success) return reply.code(400).send({ error: "INVALID_JOB_IDS" });
     return { summaries: historyExtras(database, [...new Set(parsed.data.jobIds)], request.authUser!.id) };

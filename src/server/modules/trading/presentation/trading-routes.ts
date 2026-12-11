@@ -25,8 +25,14 @@ async function respond(reply: FastifyReply, operation: () => unknown): Promise<u
   }
 }
 
-export function registerTradingRoutes(app: FastifyInstance, presets: TradingPresets, requireAuth: PreHandler): void {
+export function registerTradingRoutes(
+  app: FastifyInstance,
+  presets: TradingPresets,
+  requireAuth: PreHandler,
+  requireSession: PreHandler = requireAuth,
+): void {
   const auth = { preHandler: requireAuth };
+  const sessionAuth = { preHandler: requireSession };
   const scope = z.object({ presetId: z.string().uuid().optional() }).strict();
   const account = (request: FastifyRequest) => {
     const {presetId} = scope.parse(request.query);
@@ -47,7 +53,7 @@ export function registerTradingRoutes(app: FastifyInstance, presets: TradingPres
   }));
   app.get("/trading/quotes/:symbol", auth, async (request, reply) => respond(reply, () => account(request).quote(quoteParamsSchema.parse(request.params).symbol)));
   app.get("/trading/strategies", auth, async (_request, reply) => respond(reply, () => ({ strategies: presets.defaultAccount.artifacts() })));
-  app.get("/trading/source/:jobId", auth, async (request, reply) => respond(reply, () => presets.defaultAccount.source(sourceParamsSchema.parse(request.params).jobId)));
+  app.get("/trading/source/:jobId", sessionAuth, async (request, reply) => respond(reply, () => presets.defaultAccount.source(sourceParamsSchema.parse(request.params).jobId)));
   app.post("/trading/strategy", auth, async (request, reply) => respond(reply, () => {
     const { expectedRevision, initialCashKrw, ...setup } = tradingWriteSchema.parse(request.body);
     return account(request).register(setup, expectedRevision, request.authUser!.id, initialCashKrw);
