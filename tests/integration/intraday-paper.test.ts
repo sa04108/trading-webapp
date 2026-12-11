@@ -227,3 +227,87 @@ it("보관 기간이 지난 이전 실행의 설정을 가져와 오늘 확정�
   expect(f.intraday.paperBars.mock.calls).toEqual([["005930", at("09:01"), at("10:02")]]);
   expect(service.snapshot().orders).toMatchObject([{ side: "BUY", quantity: 94, filledQuantity: 10 }]);
 });
+
+it("백테스트 없이 분봉 모의투자를 직접 생성하고 OFF 상태에서 설정·종목·초기자금을 수정한다", async () => {
+  const f = fixture();
+  const created = await f.presets.createIntraday(
+    {
+      request,
+      requestId: "a26fe604-8498-4b73-a93f-f9eb07c20010",
+      title: "직접 분봉",
+      initialCashKrw: 20_000_000,
+    },
+    "owner",
+  );
+  expect(created.snapshot.deployment).toMatchObject({
+    status: "INACTIVE",
+    sourceRunId: null,
+    title: "직접 분봉",
+  });
+  expect(created.snapshot.paperCapital).toEqual({ initialCashKrw: 20_000_000, canEdit: true });
+  expect(f.presets.list().presets).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: created.id, kind: "intraday", symbol: "005930", timeframe: request.timeframe }),
+    ]),
+  );
+
+  // 첫 체결 전 OFF 상태에서는 종목·파라미터·초기자금을 모두 변경할 수 있다.
+  const service = f.presets.forPreset(created.id);
+  const edited = await service.updateIntraday(
+    {
+      expectedRevision: created.snapshot.revision,
+      request: {
+        ...request,
+        symbol: "000660",
+        parameters: { ...request.parameters, stopLossPct: 2.5 },
+      },
+      title: "수정된 분봉",
+      initialCashKrw: 30_000_000,
+    },
+    "owner",
+  );
+  expect(edited.deployment).toMatchObject({
+    title: "수정된 분봉",
+    request: { symbol: "000660", initialCash: 30_000_000, parameters: expect.objectContaining({ stopLossPct: 2.5 }) },
+  });
+  expect(edited.paperCapital).toEqual({ initialCashKrw: 30_000_000, canEdit: true });
+
+  // 종목을 다시 005930으로 돌려 체결시킨 뒤 OFF 하면 보유 중 종목 변경·초기자금 변경은 차단되고 파라미터 수정은 원장을 유지한다.
+  const reverted = await service.updateIntraday(
+    { expectedRevision: edited.revision, request: { ...request, symbol: "005930" } },
+    "owner",
+  );
+  await service.activate(reverted.revision, "owner");
+  f.setNow(at("10:03"));
+  await service.tick();
+  const activeSnap = service.snapshot();
+  expect(activeSnap.positions).toHaveLength(1);
+  const deactivated = await service.deactivate(activeSnap.revision, "owner");
+  expect(deactivated.paperCapital?.canEdit).toBe(false);
+
+  await expect(
+    service.updateIntraday(
+      { expectedRevision: deactivated.revision, request: { ...request, symbol: "000660" } },
+      "owner",
+    ),
+  ).rejects.toMatchObject({ code: "POSITION_OPEN" });
+
+  await expect(
+    service.updateIntraday(
+      { expectedRevision: deactivated.revision, request, initialCashKrw: 50_000_000 },
+      "owner",
+    ),
+  ).rejects.toThrow("첫 체결 전");
+
+  const paramOnly = await service.updateIntraday(
+    {
+      expectedRevision: deactivated.revision,
+      request: { ...request, parameters: { ...request.parameters, takeProfitPct: 5 } },
+    },
+    "owner",
+  );
+  expect(paramOnly.deployment).toMatchObject({
+    request: { parameters: expect.objectContaining({ takeProfitPct: 5 }) },
+  });
+  expect(paramOnly.positions).toHaveLength(1);
+});

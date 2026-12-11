@@ -53,6 +53,7 @@ export function registerBacktestPreparationRoutes(
   app: FastifyInstance,
   deps: BacktestPreparationRouteDeps,
   requireAuth: PreHandler,
+  requireSession: PreHandler = requireAuth,
 ): void {
   const { orchestrator } = deps;
   const activeStreams = new Set<() => void>();
@@ -196,7 +197,7 @@ export function registerBacktestPreparationRoutes(
 
   app.get(
     "/backtests/preparation-jobs/:id/events",
-    { preHandler: requireAuth },
+    { preHandler: requireSession },
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const initial = orchestrator.get(id);

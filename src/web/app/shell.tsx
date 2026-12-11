@@ -24,7 +24,7 @@ import { queryClient } from "./query-client";
 
 const NAV_ITEMS = [
   { to: "/", label: "대시보드", icon: LayoutDashboard, end: true },
-  { to: "/trading", label: "매매", icon: CandlestickChart, end: false },
+  { to: "/trading", label: "모의투자", icon: CandlestickChart, end: false },
   { to: "/backtests", label: "백테스트", icon: FlaskConical, end: false },
   { to: "/datasets", label: "데이터", icon: Database, end: false },
   { to: "/settings", label: "설정", icon: Settings, end: false },

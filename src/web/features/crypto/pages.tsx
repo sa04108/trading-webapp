@@ -51,6 +51,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { BacktestBreadcrumbs } from "../backtests/backtest-breadcrumbs";
 import { BacktestHeader, NewBacktestButton } from "../backtests/backtest-header";
+import { BacktestEditorShell } from "../backtests/backtest-editor-shell";
 import { BacktestProgressCard } from "../backtests/backtest-progress-card";
 import { useBacktestHistoryExtras } from "../backtests/experiment-api";
 import { ExperimentSummary } from "../backtests/experiment-summary";
@@ -635,151 +636,16 @@ function CryptoNewEditor({
   };
 
   return (
-    <div className="space-y-4">
-      <BacktestHeader mode="crypto" title="새 백테스트" />
-      <p className="text-sm text-muted-foreground">
-        업비트 KRW 현물 24시간 확정 분봉을 기준으로 시뮬레이션합니다. 필요한 캔들은 실행 시
-        자동으로 수집·캐시합니다.
-      </p>
-      <ErrorAlert
-        error={cloneError || submit.error || (validation ? new Error(validation) : null)}
-      />
-
-      <div className="space-y-2">
-        <Field label="종목 선택 (업비트 KRW 마켓)">
-          <div className="flex flex-wrap items-center gap-2">
-            {CRYPTO_MAJOR_MARKETS.map((market) => (
-              <Button
-                key={market}
-                type="button"
-                size="sm"
-                variant={request.market === market ? "default" : "outline"}
-                onClick={() => setRequest((prev) => ({ ...prev, market }))}
-              >
-                {market}
-              </Button>
-            ))}
-            <Input
-              className="w-40"
-              aria-label="마켓 직접 입력"
-              value={request.market}
-              onChange={(e) =>
-                setRequest((prev) => ({ ...prev, market: e.target.value.trim().toUpperCase() }))
-              }
-              placeholder="KRW-BTC"
-            />
-          </div>
-        </Field>
-        <p className="text-sm text-muted-foreground">
-          선택 종목:{" "}
-          {selectedMarketInfo
-            ? `${selectedMarketInfo.koreanName} (${request.market})`
-            : request.market || "없음"}
-          {selectedMarketInfo?.warning ? (
-            <Badge variant="destructive" className="ml-2">
-              투자유의
-            </Badge>
-          ) : null}
-        </p>
-        <details className="pt-1">
-          <summary className="cursor-pointer text-xs text-muted-foreground">
-            업비트 전체 원화 마켓에서 검색
-          </summary>
-          <Input
-            className="mt-2"
-            aria-label="업비트 마켓 검색"
-            placeholder="한글명 또는 마켓 코드 검색 (예: 비트코인, SOL)"
-            value={marketSearch}
-            onChange={(e) => setMarketSearch(e.target.value)}
-          />
-          {marketsQuery.isError ? (
-            <p role="alert" className="mt-2 text-xs text-destructive">
-              마켓 조회 실패: {errorText(marketsQuery.error)}
-            </p>
-          ) : null}
-          {marketsQuery.data ? (
-            <div className="mt-2 grid max-h-48 grid-cols-2 gap-1.5 overflow-auto sm:grid-cols-3 lg:grid-cols-4">
-              {marketsQuery.data.markets
-                .filter((item) =>
-                  `${item.market} ${item.koreanName} ${item.englishName}`
-                    .toLowerCase()
-                    .includes(marketSearch.trim().toLowerCase()),
-                )
-                .map((item) => (
-                  <button
-                    key={item.market}
-                    type="button"
-                    onClick={() => setRequest((prev) => ({ ...prev, market: item.market }))}
-                    className={cn(
-                      "flex items-center justify-between rounded border px-2 py-1 text-left text-xs",
-                      request.market === item.market
-                        ? "border-primary bg-accent"
-                        : "border-border hover:bg-muted",
-                    )}
-                  >
-                    <span className="truncate">
-                      {item.koreanName} ({item.market})
-                    </span>
-                    {item.warning ? (
-                      <Badge variant="destructive" className="ml-1 shrink-0 text-[10px]">
-                        유의
-                      </Badge>
-                    ) : null}
-                  </button>
-                ))}
-            </div>
-          ) : null}
-        </details>
-      </div>
-
-      <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="시작일 (UTC)">
-          <Input
-            type="date"
-            max={todayUtc()}
-            value={request.startDate}
-            onChange={(e) => setRequest((prev) => ({ ...prev, startDate: e.target.value }))}
-          />
-        </Field>
-        <Field label="종료일 (UTC)">
-          <Input
-            type="date"
-            max={todayUtc()}
-            value={request.endDate}
-            onChange={(e) => setRequest((prev) => ({ ...prev, endDate: e.target.value }))}
-          />
-        </Field>
-        <Field label="봉 주기">
-          <Select
-            value={request.timeframe}
-            onValueChange={(value) =>
-              setRequest((prev) => ({ ...prev, timeframe: value as CryptoTimeframe }))
-            }
-          >
-            <SelectTrigger className="h-9 w-full rounded-md bg-background px-3" aria-label="봉 주기">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {strategy.timeframes.map((tf) => (
-                <SelectItem key={tf} value={tf}>
-                  {timeframeLabel(tf)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
-      </div>
-      {request.timeframe === "5m" || request.timeframe === "15m" ? (
-        <Alert role="status">
-          <AlertDescription>
-            {timeframeLabel(request.timeframe)} 주기는 거래 빈도가 높아 수수료·슬리피지 부담이 크게
-            누적됩니다. 1시간봉(1h) 이상 사용을 권장합니다.
-          </AlertDescription>
-        </Alert>
-      ) : null}
-
-      <Card>
-        <CardContent className="space-y-3 py-4">
+    <BacktestEditorShell
+      mode="crypto"
+      subtitle="업비트 KRW 현물 24시간 확정 분봉을 기준으로 시뮬레이션합니다. 필요한 캔들은 실행 시 자동으로 수집·캐시합니다."
+      alerts={
+        <ErrorAlert
+          error={cloneError || submit.error || (validation ? new Error(validation) : null)}
+        />
+      }
+      strategySection={
+        <>
           <Field label="코인 전략">
             <Select
               value={request.strategyId}
@@ -824,7 +690,7 @@ function CryptoNewEditor({
             {maxBacktestDays.toLocaleString("ko-KR")}일입니다.
           </p>
           <div className="grid gap-3 sm:grid-cols-3">
-            {[...strategy.fields, ...CRYPTO_RISK_FIELDS].map((field) => (
+            {strategy.fields.map((field) => (
               <div key={field.key}>
                 {numberField(
                   field.label,
@@ -837,6 +703,147 @@ function CryptoNewEditor({
                 )}
               </div>
             ))}
+          </div>
+        </>
+      }
+      targetSection={
+        <>
+          <div className="space-y-2">
+            <Field label="종목 선택 (업비트 KRW 마켓)">
+              <div className="flex flex-wrap items-center gap-2">
+                {CRYPTO_MAJOR_MARKETS.map((market) => (
+                  <Button
+                    key={market}
+                    type="button"
+                    size="sm"
+                    variant={request.market === market ? "default" : "outline"}
+                    onClick={() => setRequest((prev) => ({ ...prev, market }))}
+                  >
+                    {market}
+                  </Button>
+                ))}
+                <Input
+                  className="w-40"
+                  aria-label="마켓 직접 입력"
+                  value={request.market}
+                  onChange={(e) =>
+                    setRequest((prev) => ({ ...prev, market: e.target.value.trim().toUpperCase() }))
+                  }
+                  placeholder="KRW-BTC"
+                />
+              </div>
+            </Field>
+            <p className="text-sm text-muted-foreground">
+              선택 종목:{" "}
+              {selectedMarketInfo
+                ? `${selectedMarketInfo.koreanName} (${request.market})`
+                : request.market || "없음"}
+              {selectedMarketInfo?.warning ? (
+                <Badge variant="destructive" className="ml-2">
+                  투자유의
+                </Badge>
+              ) : null}
+            </p>
+            <details className="pt-1">
+              <summary className="cursor-pointer text-xs text-muted-foreground">
+                업비트 전체 원화 마켓에서 검색
+              </summary>
+              <Input
+                className="mt-2"
+                aria-label="업비트 마켓 검색"
+                placeholder="한글명 또는 마켓 코드 검색 (예: 비트코인, SOL)"
+                value={marketSearch}
+                onChange={(e) => setMarketSearch(e.target.value)}
+              />
+              {marketsQuery.isError ? (
+                <p role="alert" className="mt-2 text-xs text-destructive">
+                  마켓 조회 실패: {errorText(marketsQuery.error)}
+                </p>
+              ) : null}
+              {marketsQuery.data ? (
+                <div className="mt-2 grid max-h-48 grid-cols-2 gap-1.5 overflow-auto sm:grid-cols-3 lg:grid-cols-4">
+                  {marketsQuery.data.markets
+                    .filter((item) =>
+                      `${item.market} ${item.koreanName} ${item.englishName}`
+                        .toLowerCase()
+                        .includes(marketSearch.trim().toLowerCase()),
+                    )
+                    .map((item) => (
+                      <button
+                        key={item.market}
+                        type="button"
+                        onClick={() => setRequest((prev) => ({ ...prev, market: item.market }))}
+                        className={cn(
+                          "flex items-center justify-between rounded border px-2 py-1 text-left text-xs",
+                          request.market === item.market
+                            ? "border-primary bg-accent"
+                            : "border-border hover:bg-muted",
+                        )}
+                      >
+                        <span className="truncate">
+                          {item.koreanName} ({item.market})
+                        </span>
+                        {item.warning ? (
+                          <Badge variant="destructive" className="ml-1 shrink-0 text-[10px]">
+                            유의
+                          </Badge>
+                        ) : null}
+                      </button>
+                    ))}
+                </div>
+              ) : null}
+            </details>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Field label="시작일 (UTC)">
+              <Input
+                type="date"
+                max={todayUtc()}
+                value={request.startDate}
+                onChange={(e) => setRequest((prev) => ({ ...prev, startDate: e.target.value }))}
+              />
+            </Field>
+            <Field label="종료일 (UTC)">
+              <Input
+                type="date"
+                max={todayUtc()}
+                value={request.endDate}
+                onChange={(e) => setRequest((prev) => ({ ...prev, endDate: e.target.value }))}
+              />
+            </Field>
+            <Field label="봉 주기">
+              <Select
+                value={request.timeframe}
+                onValueChange={(value) =>
+                  setRequest((prev) => ({ ...prev, timeframe: value as CryptoTimeframe }))
+                }
+              >
+                <SelectTrigger className="h-9 w-full rounded-md bg-background px-3" aria-label="봉 주기">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {strategy.timeframes.map((tf) => (
+                    <SelectItem key={tf} value={tf}>
+                      {timeframeLabel(tf)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          </div>
+          {request.timeframe === "5m" || request.timeframe === "15m" ? (
+            <Alert role="status">
+              <AlertDescription>
+                {timeframeLabel(request.timeframe)} 주기는 거래 빈도가 높아 수수료·슬리피지 부담이 크게
+                누적됩니다. 1시간봉(1h) 이상 사용을 권장합니다.
+              </AlertDescription>
+            </Alert>
+          ) : null}
+        </>
+      }
+      executionSection={
+        <>
+          <div className="grid gap-3 sm:grid-cols-3">
             {numberField(
               "초기 자금 (원)",
               request.initialCash,
@@ -844,65 +851,104 @@ function CryptoNewEditor({
               "100000",
               { min: 10_000, max: 1e15 },
             )}
+            {CRYPTO_RISK_FIELDS.map((field) => (
+              <div key={field.key}>
+                {numberField(
+                  field.label,
+                  (request.parameters as Record<string, number>)[field.key] ??
+                    strategy.defaults[field.key] ??
+                    0,
+                  (n) => setParam(field.key, n),
+                  String(field.step ?? 1),
+                  { min: field.min, max: field.max },
+                )}
+              </div>
+            ))}
           </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardContent className="space-y-3 py-4">
-          <h3 className="font-semibold">체결 및 비용 가정</h3>
-          <p className="text-sm text-muted-foreground">
-            수수료와 슬리피지는 수정 가능한 모의 가정이며, 업비트 최소 주문금액 5,000원·호가
-            단위·수량 소수 8자리를 적용합니다.
-          </p>
-          <div className="grid gap-3 sm:grid-cols-3">
-            {numberField(
-              "수수료 (bps)",
-              request.execution.feeBps,
-              (n) => setExecution("feeBps", n),
-              "0.5",
-              { min: 0, max: 500 },
-            )}
-            {numberField(
-              "슬리피지 (bps)",
-              request.execution.slippageBps,
-              (n) => setExecution("slippageBps", n),
-              "0.5",
-              { min: 0, max: 500 },
-            )}
-            {numberField(
-              "최대 거래대금 참여율 (%)",
-              request.execution.maxParticipationPct,
-              (n) => setExecution("maxParticipationPct", n),
-              "1",
-              { min: 0.5, max: 100 },
-            )}
+          <div className="space-y-3 border-t pt-4">
+            <div>
+              <h4 className="text-sm font-semibold">체결 및 비용 가정</h4>
+              <p className="text-xs text-muted-foreground">
+                수수료와 슬리피지는 수정 가능한 모의 가정이며, 업비트 최소 주문금액 5,000원·호가
+                단위·수량 소수 8자리를 적용합니다.
+              </p>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              {numberField(
+                "수수료 (bps)",
+                request.execution.feeBps,
+                (n) => setExecution("feeBps", n),
+                "0.5",
+                { min: 0, max: 500 },
+              )}
+              {numberField(
+                "슬리피지 (bps)",
+                request.execution.slippageBps,
+                (n) => setExecution("slippageBps", n),
+                "0.5",
+                { min: 0, max: 500 },
+              )}
+              {numberField(
+                "최대 거래대금 참여율 (%)",
+                request.execution.maxParticipationPct,
+                (n) => setExecution("maxParticipationPct", n),
+                "1",
+                { min: 0.5, max: 100 },
+              )}
+            </div>
           </div>
-        </CardContent>
-      </Card>
-
-      <Button
-        disabled={submit.isPending}
-        onClick={() => {
-          const parsed = cryptoBacktestRequestSchema.safeParse(request);
-          if (!parsed.success) {
-            setValidation(parsed.error.issues.map((issue) => issue.message).join(" · "));
-            return;
-          }
-          if (parsed.data.endDate > todayUtc()) {
-            setValidation("종료일은 오늘(UTC)을 초과할 수 없습니다.");
-            return;
-          }
-          setValidation("");
-          submit.mutate(parsed.data);
-        }}
-      >
-        {submit.isPending ? (
-          <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />
-        ) : null}
-        {submit.isPending ? "실행 요청 중…" : "백테스트 실행"}
-      </Button>
-    </div>
+        </>
+      }
+      reviewSection={
+        <>
+          <dl className="divide-y text-sm">
+            {[
+              ["전략", strategy.name],
+              [
+                "대상 마켓",
+                selectedMarketInfo
+                  ? `${selectedMarketInfo.koreanName} (${request.market})`
+                  : request.market || "미선택",
+              ],
+              ["봉 주기", timeframeLabel(request.timeframe)],
+              ["기간 (UTC)", `${request.startDate} ~ ${request.endDate}`],
+              ["초기 자금", formatKrw(request.initialCash)],
+              [
+                "손절 / 익절",
+                `${request.parameters.stopLossPct}% / ${request.parameters.takeProfitPct}%`,
+              ],
+            ].map(([label, value]) => (
+              <div key={label} className="flex justify-between gap-3 py-2">
+                <dt className="text-muted-foreground">{label}</dt>
+                <dd className="text-right font-medium tabular-nums">{value}</dd>
+              </div>
+            ))}
+          </dl>
+          <Button
+            className="w-full"
+            disabled={submit.isPending}
+            onClick={() => {
+              const parsed = cryptoBacktestRequestSchema.safeParse(request);
+              if (!parsed.success) {
+                setValidation(parsed.error.issues.map((issue) => issue.message).join(" · "));
+                return;
+              }
+              if (parsed.data.endDate > todayUtc()) {
+                setValidation("종료일은 오늘(UTC)을 초과할 수 없습니다.");
+                return;
+              }
+              setValidation("");
+              submit.mutate(parsed.data);
+            }}
+          >
+            {submit.isPending ? (
+              <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />
+            ) : null}
+            {submit.isPending ? "실행 요청 중…" : "백테스트 실행"}
+          </Button>
+        </>
+      }
+    />
   );
 }
 

@@ -8,8 +8,14 @@ import { intradayValidationTrials, intradayValidations } from "../../../shared/d
 import { IntradayError, type IntradayService } from "../application/intraday-service.js";
 import { IntradayValidationService } from "../application/intraday-validation-service.js";
 
-export function registerIntradayValidationRoutes(app: FastifyInstance, database: DatabaseHandle, runs: IntradayService, requireAuth: (request: FastifyRequest, reply: FastifyReply) => Promise<void>) {
-  const service = new IntradayValidationService(database, runs), auth = { preHandler: requireAuth };
+export function registerIntradayValidationRoutes(
+  app: FastifyInstance,
+  database: DatabaseHandle,
+  runs: IntradayService,
+  requireAuth: (request: FastifyRequest, reply: FastifyReply) => Promise<void>,
+  requireSession: (request: FastifyRequest, reply: FastifyReply) => Promise<void> = requireAuth,
+) {
+  const service = new IntradayValidationService(database, runs), auth = { preHandler: requireAuth }, sessionAuth = { preHandler: requireSession };
   const pump = () => { void service.pump().catch(e => app.log.error({ err: e }, "분봉 검증 진행 실패")); };
   const timer = setInterval(pump, 1000); timer.unref();
   app.addHook("onReady", async () => { pump(); });
@@ -53,7 +59,7 @@ export function registerIntradayValidationRoutes(app: FastifyInstance, database:
     const lineage: BacktestLineage = { kind, roleLabel, complete, items };
     return lineage;
   }));
-  app.get("/intraday/experiments/summary", auth, async (request, reply) => respond(reply, () => {
+  app.get("/intraday/experiments/summary", sessionAuth, async (request, reply) => respond(reply, () => {
     const raw = (request.query as { jobIds?: string }).jobIds; if (!raw || raw.length > 13000) throw new IntradayError("잘못된 작업 ID입니다.", 400);
     const ids = [...new Set(raw.split(","))]; if (ids.length > 100 || ids.some(x => !x || x.length > 128)) throw new IntradayError("잘못된 작업 ID입니다.", 400);
     return { summaries: intradayHistoryExtras(database, request.authUser!.id, ids) };

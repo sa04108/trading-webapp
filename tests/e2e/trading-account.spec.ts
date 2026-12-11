@@ -71,17 +71,17 @@ test("전략이 외부에서 교체되어도 초안을 유지하고 명시적 �
     return route.fulfill({ json: current });
   });
   await page.goto("/trading");
-  await expect(page.getByText(/초기 모의 자금 100,000,000원/)).toBeVisible();
-  await page.getByRole("button", { name: "매매 설정" }).click();
+  await expect(page.getByText(/초기 모의자금 100,000,000원/)).toBeVisible();
+  await page.getByRole("button", { name: "모의투자 설정" }).click();
   const capital = page.getByLabel("초기 모의자금 (원)", { exact: true });
-  const dialog = page.getByRole("dialog", { name: "매매 설정" });
+  const dialog = page.getByRole("dialog", { name: "모의투자 설정" });
   await expect(dialog.getByLabel("유니버스 시장")).toHaveText("코스피");
   const close = dialog.getByRole("button", { name: "Close", exact: true });
   const save = dialog.getByRole("button", { name: "설정 저장", exact: true });
   await expect(dialog).toBeInViewport({ ratio: 1 });
   await expect(close).toBeInViewport({ ratio: 1 });
   await expect(save).toBeInViewport({ ratio: 1 });
-  await expectResponsiveGroups(page, dialog, "전략 및 유니버스", "자금 및 운용 한도");
+  await expectResponsiveGroups(page, dialog, "1. 전략 및 파라미터", "3. 자금 · 체결 및 리스크");
   await dialog.getByLabel("난수 시드").scrollIntoViewIfNeeded();
   await expect(save).toBeInViewport({ ratio: 1 });
   await expect(close).toBeInViewport({ ratio: 1 });
@@ -97,7 +97,7 @@ test("전략이 외부에서 교체되어도 초안을 유지하고 명시적 �
   await expect(capital).toHaveValue("150000000");
   current = { ...current, revision: 18, deployment: { ...current.deployment!, id: "deployment-b", budgetKrw: 30_000_000 } };
   await page.clock.runFor(5_100);
-  await expect(page.getByRole("alert")).toContainText("작성 중인 입력은 유지했습니다");
+  await expect(page.getByRole("alert")).toContainText("최신 설정을 불러온 뒤 다시 저장해 주세요");
   await expect(budget).toHaveValue("27000000");
   await expect(page.getByRole("button", { name: "설정 저장", exact: true })).toBeDisabled();
   expect(saved).toBeUndefined();
@@ -108,10 +108,10 @@ test("전략이 외부에서 교체되어도 초안을 유지하고 명시적 �
   await budget.fill("31000000");
   await page.getByRole("button", { name: "설정 저장", exact: true }).click();
   await expect.poll(() => saved).toMatchObject({ method: "PUT", body: { budgetKrw: 31_000_000, initialCashKrw: 150_000_000, expectedRevision: 18 } });
-  await expect(page.getByText(/초기 모의 자금 150,000,000원/)).toBeVisible();
+  await expect(page.getByText(/초기 모의자금 150,000,000원/)).toBeVisible();
   current = { ...current, paperCapital: { initialCashKrw: 150_000_000, canEdit: false } };
   await page.clock.runFor(5_100);
-  await page.getByRole("button", { name: "매매 설정" }).click();
+  await page.getByRole("button", { name: "모의투자 설정" }).click();
   await expect(capital).toBeDisabled();
   await expect(page.getByText("진행 중인 주문이 있거나 첫 체결 이후에는 초기 모의자금을 변경할 수 없습니다.")).toBeVisible();
   await expect(budget).toBeEnabled();
@@ -161,7 +161,7 @@ test("자동 매매는 양방향 확인 후 전환하고 ON에서는 설정을 �
   current = { ...current, revision: 18, toggleJob: null, paperCapital: { ...current.paperCapital!, canEdit: false }, deployment: { ...current.deployment!, status: "ACTIVE" } };
   await page.goto("/trading");
   await expect(page.getByRole("button", { name: "자동 매매 ON" })).toBeVisible();
-  await page.getByRole("button", { name: "매매 설정" }).click();
+  await page.getByRole("button", { name: "모의투자 설정" }).click();
   await expect(page.getByLabel("운용 예산 (원)", { exact: true })).toBeDisabled();
   await expect(page.getByLabel("초기 모의자금 (원)", { exact: true })).toBeDisabled();
   await expect(page.getByText("자동매매 OFF 상태에서 변경할 수 있습니다.")).toBeVisible();
@@ -267,21 +267,21 @@ test("모의투자를 만들고 계좌별 자금과 설정을 분리한다", asy
     return body.id;
   };
   const firstId = await create(first, "11000000");
-  await expect(page.getByText(/초기 모의 자금 11,000,000원/)).toBeVisible();
+  await expect(page.getByText(/초기 모의자금 11,000,000원/)).toBeVisible();
   const secondId = await create(second, "22000000", "코스닥");
-  await expect(page.getByText(/초기 모의 자금 22,000,000원/)).toBeVisible();
+  await expect(page.getByText(/초기 모의자금 22,000,000원/)).toBeVisible();
   await page.goto("/");
-  const firstLink = page.getByRole("link", { name: `${first} · 꺼짐` });
-  const secondLink = page.getByRole("link", { name: `${second} · 꺼짐` });
+  const firstLink = page.getByRole("link", { name: new RegExp(`${first}.*꺼짐`) });
+  const secondLink = page.getByRole("link", { name: new RegExp(`${second}.*꺼짐`) });
   await expect(firstLink).toBeVisible();
   await expect(secondLink).toBeVisible();
   await firstLink.click();
   await expect(page).toHaveURL(new RegExp(`presetId=${firstId}`));
-  await expect(page.getByText(/초기 모의 자금 11,000,000원/)).toBeVisible();
+  await expect(page.getByText(/초기 모의자금 11,000,000원/)).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.getByLabel("모의투자 선택").selectOption(secondId);
-  await expect(page.getByText(/초기 모의 자금 22,000,000원/)).toBeVisible();
-  await page.getByRole("button", { name: "매매 설정" }).click();
+  await expect(page.getByText(/초기 모의자금 22,000,000원/)).toBeVisible();
+  await page.getByRole("button", { name: "모의투자 설정" }).click();
   await expect(page.getByLabel("모의투자 이름 (선택)")).toHaveValue(second);
   await page.getByLabel("운용 예산 (원)").fill("9000000");
   const saved = page.waitForResponse((res) => res.request().method() === "PUT" && new URL(res.url()).pathname === "/api/v1/trading/strategy");
@@ -303,16 +303,16 @@ test("모의투자를 만들고 계좌별 자금과 설정을 분리한다", asy
   }
 });
 
-// 분봉 계좌에서는 원본 설정만 표시하고 일봉 전용 변경 동작을 제공하지 않는다.
-test("분봉 모의투자는 고정 설정을 표시하고 확인 후 켠다", async ({ page }) => {
+// 분봉 계좌는 주식 분봉 탭으로 자동 이동하고 OFF 상태에서 설정을 편집·확인한 뒤 켤 수 있다.
+test("분봉 모의투자는 주식 분봉 탭에서 설정을 표시하고 확인 후 켠다", async ({ page }) => {
   await login(page);
-  await mockPresetList(page, "minute-preset");
+  await page.route("**/api/v1/trading/presets", (route) => route.fulfill({ json: { presets: [{ id: "minute-preset", title: "분봉 전략", status: "INACTIVE", createdAtMs: 1, kind: "intraday", timeframe: "5m", strategyId: "intraday-orb", symbol: "005930" }], archived: [], defaultAccountPresetId: "minute-preset" } }));
   let current: TradingSnapshot = { ...snapshot, deployment: {
-    id: "minute-preset", kind: "intraday", name: "분봉 전략", strategyId: "intraday-ema", version: "1", status: "INACTIVE",
+    id: "minute-preset", kind: "intraday", name: "시초가 범위 돌파", strategyId: "intraday-orb", version: "2.0.0", status: "INACTIVE",
     timeframe: "5m", sourceRunId: "run-1", executionVersion: "execution-1", createdAtMs: 1, updatedAtMs: 1,
     activatedAtMs: null, lastDecisionAtMs: null, lastError: null, activity: "대기",
-    request: { mode: "intraday", strategyId: "intraday-ema", symbol: "005930", timeframe: "5m", period: { from: "2026-01-02", to: "2026-01-02" }, initialCash: 10_000_000,
-      parameters: { fast: 12, slow: 26, allocationPct: 95, stopLossPct: 3, takeProfitPct: 6 },
+    request: { mode: "intraday", strategyId: "intraday-orb", symbol: "005930", timeframe: "5m", period: { from: "2026-01-02", to: "2026-01-02" }, initialCash: 10_000_000,
+      parameters: { maxDailyEntries: 1, cooldownMinutes: 30, maxHoldingMinutes: 120, openingMinutes: 15, entryWindowMinutes: 150, breakoutBps: 5, volumeMultiplier: 1, allocationPct: 50, stopLossPct: 1.5, takeProfitPct: 3 },
       execution: { holdingPolicy: "DAY_ONLY", commissionBps: 1.5, taxBps: 20, slippageBps: 5, latencyMs: 1000, orderExpiryMinutes: 3, maxParticipationPct: 1 } },
   } };
   await page.route("**/api/v1/trading?presetId=minute-preset", (route) => route.fulfill({ json: current }));
@@ -322,19 +322,16 @@ test("분봉 모의투자는 고정 설정을 표시하고 확인 후 켠다", a
     return route.fulfill({ json: current });
   });
   await page.goto("/trading?presetId=minute-preset");
+  await expect(page).toHaveURL(/\/trading\/intraday\?presetId=minute-preset/);
   await expect(page.getByText(/확정된 1분 OHLCV로 모의 체결/)).toBeVisible();
   await expect(page.getByText("호환되는 전략 버전은 활성화할 때와 다음 실행 전에 자동 적용됩니다.")).toBeVisible();
   await expect(page.getByRole("button", { name: "데이터 확인·복구" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "전략 버전 업데이트" })).toHaveCount(0);
-  await page.getByRole("button", { name: "매매 설정" }).click();
-  const dialog = page.getByRole("dialog", { name: "매매 설정" });
-  await expectResponsiveGroups(page, dialog, "고정 전략 파라미터", "고정 체결 조건");
-  await expect(dialog.getByRole("button", { name: "이름 저장" })).toBeInViewport({ ratio: 1 });
+  await page.getByRole("button", { name: "모의투자 설정" }).click();
+  const dialog = page.getByRole("dialog", { name: "모의투자 설정" });
   await expect(dialog).toBeInViewport({ ratio: 1 });
-  await expect(dialog).toContainText("005930");
-  await expect(dialog).toContainText("2026-01-02");
-  await expect(dialog).toContainText("수수료 1.5bps");
-  await expect(dialog.getByRole("button", { name: "설정 저장" })).toHaveCount(0);
+  await expect(dialog.getByLabel("종목 (이름 또는 6자리 코드)")).toHaveValue("005930");
+  await expect(dialog.getByRole("button", { name: "설정 저장" })).toBeVisible();
   await dialog.getByRole("button", { name: "Close" }).click();
   await page.getByRole("button", { name: "자동 매매 OFF" }).click();
   await page.getByRole("button", { name: "켜기", exact: true }).click();
@@ -359,14 +356,14 @@ test("제거한 모의투자는 목록과 북마크에서 사라지고 빈 화�
   await page.route("**/api/v1/trading?*", route => removed ? route.fulfill({ status: 404, json: { error: "없음" } }) : route.fulfill({ json: current }));
   await page.route("**/api/v1/trading", route => route.fulfill({ json: removed ? { ...current, deployment: null } : current }));
   await page.goto(`/trading?presetId=${id}`);
-  await page.getByRole("button", { name: "전략 제거" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "제거", exact: true }).click();
-  await expect(page.getByText("등록된 모의투자가 없습니다. 새 모의투자를 만들어 주세요.")).toBeVisible();
+  await page.getByRole("button", { name: "모의투자 삭제" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "모의투자 삭제", exact: true }).click();
+  await expect(page.getByText(/등록된 주식 일봉 모의투자가 없습니다/)).toBeVisible();
   await expect(page.getByText(/12,345,678/)).toHaveCount(0);
   await expect(page.getByRole("option", { name: /삭제 대상/ })).toHaveCount(0);
   await page.goto(`/trading?presetId=${id}`);
   await expect(page).not.toHaveURL(new RegExp(id));
-  await expect(page.getByText("등록된 모의투자가 없습니다. 새 모의투자를 만들어 주세요.")).toBeVisible();
+  await expect(page.getByText(/등록된 주식 일봉 모의투자가 없습니다/)).toBeVisible();
   await page.getByRole("button", { name: "새 모의투자" }).click();
-  await expect(page.getByRole("dialog", { name: "매매 설정" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "새 모의투자 설정" })).toBeVisible();
 });

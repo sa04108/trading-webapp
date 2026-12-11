@@ -14,9 +14,11 @@ export function registerCryptoValidationRoutes(
   runs: CryptoBacktestService,
   requireAuth: AuthPreHandler,
   onFinished?: (experiment: PeriodValidationDto) => void,
+  requireSession: AuthPreHandler = requireAuth,
 ): CryptoValidationService {
   const service = new CryptoValidationService(database, runs, onFinished);
   const auth = { preHandler: requireAuth };
+  const sessionAuth = { preHandler: requireSession };
 
   const pump = () => {
     void service.pump().catch((err) => app.log.error({ err }, "코인 검증 진행 실패"));
@@ -108,7 +110,7 @@ export function registerCryptoValidationRoutes(
     respond(reply, () => service.lineage(request.authUser!.id, paramId(request))),
   );
 
-  app.get("/crypto/experiments/summary", auth, async (request, reply) =>
+  app.get("/crypto/experiments/summary", sessionAuth, async (request, reply) =>
     respond(reply, () => {
       const raw = (request.query as { jobIds?: string }).jobIds;
       if (!raw || raw.length > 13_000) {

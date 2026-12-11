@@ -35,6 +35,12 @@ export function useExperimentSource(id: string, mode: ExperimentMode) {
   const strategies = useQuery({
     queryKey: ["strategies"],
     queryFn: () => api<{ strategies: StrategySummary[] }>("/strategies"),
+    select: (data) => ({
+      ...data,
+      strategies: data.strategies.filter(
+        (strategy) => strategy.tradingMode === undefined || strategy.tradingMode === "STOCK_DAILY",
+      ),
+    }),
     enabled: mode === "daily",
     staleTime: 5 * 60_000,
   });

@@ -77,7 +77,7 @@ test("일봉 결과에서 새 모의투자의 설정을 자동으로 연다", as
   await page.route("**/api/v1/trading", (route) => route.fulfill({ json: { ...snapshot, deployment: null } }));
   await page.goto(`/backtests/${sourceId}`);
   await page.getByRole("button", { name: "이 설정으로 매매 준비" }).click();
-  const dialog = page.getByRole("dialog", { name: "매매 설정" });
+  const dialog = page.getByRole("dialog", { name: "모의투자 설정" });
   await expect(dialog.getByLabel("초기 모의자금 (원)")).toHaveValue("10000000");
   await expect(dialog.getByLabel("운용 예산 (원)")).toHaveValue("10000000");
   expect(requests).toEqual([{ ...setupValue, initialCashKrw: 10_000_000, expectedRevision: 0, requestId: expect.any(String) }]);

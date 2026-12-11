@@ -36,6 +36,7 @@ export function registerJobCenterRoutes(
   intradayValidations?: IntradayValidationService,
   searches?: ConfigurationSearchService,
   cryptoValidations?: CryptoValidationService,
+  requireSession: (request: FastifyRequest, reply: FastifyReply) => Promise<void> = requireAuth,
 ): void {
   const history = new BackgroundJobHistory(container.database, container.clock, container.logger,
     [container.symbolMasterBackfill, container.benchmarkService], (job) => {
@@ -66,7 +67,7 @@ export function registerJobCenterRoutes(
     const query = querySchema.parse(request.query);
     return service.list(request.authUser!.id, query.status, query.limit, query.offset);
   }));
-  app.post("/jobs/list", { preHandler: requireAuth }, (request, reply) => handle(request, reply, () => {
+  app.post("/jobs/list", { preHandler: requireSession }, (request, reply) => handle(request, reply, () => {
     const { status, limit, offset, excludeIds } = listBodySchema.parse(request.body);
     return service.list(request.authUser!.id, status, limit, offset, excludeIds);
   }));

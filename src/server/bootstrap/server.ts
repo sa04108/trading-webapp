@@ -155,14 +155,15 @@ export async function buildServer(
       );
       registerAuthRoutes(api, authDeps);
       registerSymbolRoutes(api, container.symbolInfoService, requireAuth);
-      registerSymbolLibraryRoutes(api, container.symbolLibraryService, requireAuth);
+      registerSymbolLibraryRoutes(api, container.symbolLibraryService, requireSession);
       registerStrategyRoutes(api, container.strategyRegistry, requireAuth);
-      registerTradingRoutes(api, container.tradingService, requireAuth);
+      registerTradingRoutes(api, container.tradingService, requireAuth, requireSession);
       registerCryptoRoutes(
         api,
         container.cryptoBacktestService,
         container.cryptoPaperService,
         requireAuth,
+        requireSession,
       );
       const cryptoValidations = registerCryptoValidationRoutes(
         api,
@@ -192,6 +193,7 @@ export async function buildServer(
             api.log.warn({ err: error }, "코인 기간 검증 종료 알림 생성 실패");
           }
         },
+        requireSession,
       );
       stopCryptoValidations = () => cryptoValidations.stop();
       const benchmarkComparisons = new BenchmarkComparisonService(
@@ -200,14 +202,14 @@ export async function buildServer(
         container.resultsService,
       );
       registerCryptoBenchmarkRoutes(api, benchmarkComparisons, container.cryptoBacktestService, requireAuth);
-      registerIntradayRoutes(api, container.intradayService, requireAuth);
+      registerIntradayRoutes(api, container.intradayService, requireAuth, requireSession);
       registerIntradayBenchmarkRoutes(api, benchmarkComparisons, container.intradayService, requireAuth);
-      const intradayValidations = registerIntradayValidationRoutes(api, container.database, container.intradayService, requireAuth);
+      const intradayValidations = registerIntradayValidationRoutes(api, container.database, container.intradayService, requireAuth, requireSession);
       stopIntradayValidations = () => intradayValidations.stop();
       registerBacktestWizardDraftRoutes(
         api,
         container.backtestWizardDraftService,
-        requireAuth,
+        requireSession,
         container.backtestWizardService,
       );
       const { validations, refreshJobs, searchAdapter } = registerBacktestRoutes(
@@ -275,6 +277,7 @@ export async function buildServer(
           },
         },
         requireAuth,
+        requireSession,
       );
       const configurationSearches = new ConfigurationSearchService({
         database: container.database, clock: container.clock,
@@ -301,13 +304,14 @@ export async function buildServer(
           progress: container.agentCoordinator,
         },
         requireAuth,
+        requireSession,
       );
       registerNotificationRoutes(
         api,
         container.notificationService,
-        requireAuth,
+        requireSession,
       );
-      registerJobCenterRoutes(api, container, validations, requireAuth, refreshJobs, intradayValidations, configurationSearches, cryptoValidations);
+      registerJobCenterRoutes(api, container, validations, requireAuth, refreshJobs, intradayValidations, configurationSearches, cryptoValidations, requireSession);
       registerSymbolMasterRoutes(
         api,
         {

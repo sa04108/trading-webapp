@@ -45,7 +45,8 @@ export const router = createBrowserRouter([
         element: <AppShell />,
         children: [
           { index: true, element: <DashboardPage /> },
-          { path: "trading", element: <TradingPage /> },
+          { path: "trading", element: <TradingPage mode="daily" /> },
+          { path: "trading/intraday", element: <TradingPage mode="intraday" /> },
           { path: "trading/crypto", element: <CryptoPaperPage /> },
           { path: "backtests", element: <BacktestsPage /> },
           { path: "backtests/compare", element: <BacktestComparePage mode="daily" /> },

@@ -5,9 +5,9 @@ import {
   cryptoPaperActiveSchema,
   cryptoPaperCreateSchema,
   cryptoPaperTitleSchema,
+  cryptoPaperUpdateSchema,
   cryptoPaperVersionSchema,
 } from "../../../shared/crypto.js";
-import { CRYPTO_STRATEGIES } from "../../../shared/crypto-strategies.js";
 import { historyListBodySchema, historyQuerySchema } from "../../../shared/schemas/backtest-history.js";
 import type { CryptoBacktestService } from "./crypto-backtest-service.js";
 import type { CryptoPaperService } from "./crypto-paper-service.js";
@@ -43,12 +43,10 @@ export function registerCryptoRoutes(
   backtests: CryptoBacktestService,
   paper: CryptoPaperService,
   requireAuth: AuthPreHandler,
+  requireSession: AuthPreHandler = requireAuth,
 ): void {
   const auth = { preHandler: requireAuth };
-
-  app.get("/crypto/strategies", auth, async () => ({
-    strategies: CRYPTO_STRATEGIES,
-  }));
+  const sessionAuth = { preHandler: requireSession };
 
   app.get("/crypto/markets", auth, async (_request, reply) => {
     try {
@@ -60,7 +58,7 @@ export function registerCryptoRoutes(
     }
   });
 
-  app.get("/crypto/backtests/groups", auth, async (request) => ({
+  app.get("/crypto/backtests/groups", sessionAuth, async (request) => ({
     groups: backtests.listGroups(request.authUser!.id),
   }));
 
@@ -72,7 +70,7 @@ export function registerCryptoRoutes(
     return backtests.list(request.authUser!.id, query.data);
   });
 
-  app.post("/crypto/backtests/list", auth, async (request, reply) => {
+  app.post("/crypto/backtests/list", sessionAuth, async (request, reply) => {
     const body = cryptoHistoryListBodySchema.safeParse(request.body ?? {});
     if (!body.success) {
       return reply.code(400).send({ error: body.error.issues[0]?.message ?? "목록 조회 조건이 올바르지 않습니다." });
@@ -118,7 +116,7 @@ export function registerCryptoRoutes(
     return reply.code(409).send({ error: "이미 종료된 백테스트입니다." });
   });
 
-  app.post("/crypto/history/delete", auth, async (request, reply) => {
+  app.post("/crypto/history/delete", sessionAuth, async (request, reply) => {
     const parsed = cryptoBatchDeleteSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: "삭제할 백테스트 목록을 확인하세요." });
@@ -144,11 +142,31 @@ export function registerCryptoRoutes(
   app.post("/crypto/paper/accounts", auth, async (request, reply) => {
     const parsed = cryptoPaperCreateSchema.safeParse(request.body);
     if (!parsed.success) {
-      return reply.code(400).send({ error: "원본 백테스트와 계좌 설정을 확인하세요." });
+      return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "모의투자 설정을 확인하세요." });
     }
-    const account = paper.createFromRun(request.authUser!.id, parsed.data, request.authUser!.username);
+    const account = "request" in parsed.data
+      ? paper.createDirect(request.authUser!.id, parsed.data, request.authUser!.username)
+      : paper.createFromRun(request.authUser!.id, parsed.data, request.authUser!.username);
     return reply.code(201).send({ account });
   });
+
+  app.put<{ Params: { id: string } }>(
+    "/crypto/paper/accounts/:id",
+    auth,
+    async (request, reply) => {
+      const parsed = cryptoPaperUpdateSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "수정할 모의투자 설정을 확인하세요." });
+      }
+      const account = paper.update(
+        request.authUser!.id,
+        request.params.id,
+        parsed.data,
+        request.authUser!.username,
+      );
+      return { account };
+    },
+  );
 
   app.get<{ Params: { id: string } }>("/crypto/paper/accounts/:id", auth, async (request, reply) => {
     const account = paper.get(request.authUser!.id, request.params.id);

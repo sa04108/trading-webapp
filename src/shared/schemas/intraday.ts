@@ -77,63 +77,79 @@ const requestBase = z
       .strict(),
   })
   .strict();
+const intradayEmaParamsSchema = z
+  .object({
+    ...riskParameters,
+    fast: z.number().int().min(2).max(119),
+    slow: z.number().int().min(3).max(120),
+    volumePeriod: z.number().int().min(2).max(60).optional(),
+    volumeMultiplier: z.number().min(1).max(5).optional(),
+  })
+  .strict()
+  .refine(
+    (p) => p.fast < p.slow,
+    "단기 EMA는 장기 EMA보다 작아야 합니다.",
+  );
+
+const intradayOrbParamsSchema = z
+  .object({
+    ...riskParameters,
+    openingMinutes: z.number().int().min(5).max(60),
+    entryWindowMinutes: z.number().int().min(15).max(180),
+    breakoutBps: z.number().min(0).max(100),
+    volumeMultiplier: z.number().min(1).max(5),
+  })
+  .strict()
+  .refine(
+    (p) => p.openingMinutes < p.entryWindowMinutes,
+    "진입 제한 시간은 시초 범위 형성 시간보다 길어야 합니다.",
+  );
+
+const intradayVwapReclaimParamsSchema = z
+  .object({
+    ...riskParameters,
+    trendPeriod: z.number().int().min(3).max(120),
+    volumePeriod: z.number().int().min(2).max(60),
+    volumeMultiplier: z.number().min(1).max(5),
+  })
+  .strict();
+
+const intradayBollingerRsiParamsSchema = z
+  .object({
+    ...riskParameters,
+    bandPeriod: z.number().int().min(3).max(120),
+    bandStdDev: z.number().min(1).max(3),
+    rsiPeriod: z.number().int().min(2).max(60),
+    oversold: z.number().min(5).max(45),
+    recoveryBars: z.number().int().min(1).max(6).optional(),
+  })
+  .strict();
+
+/** 전략별 파라미터 JSON Schema 생성과 검증에 공용으로 쓰는 분봉 파라미터 스키마 맵. */
+export const INTRADAY_PARAMETER_SCHEMAS = {
+  "intraday-ema": intradayEmaParamsSchema,
+  "intraday-orb": intradayOrbParamsSchema,
+  "intraday-vwap-reclaim": intradayVwapReclaimParamsSchema,
+  "intraday-bollinger-rsi": intradayBollingerRsiParamsSchema,
+} as const;
+
 export const intradayRequestSchema = z
   .discriminatedUnion("strategyId", [
     requestBase.extend({
       strategyId: z.literal("intraday-ema"),
-      parameters: z
-        .object({
-          ...riskParameters,
-          fast: z.number().int().min(2).max(119),
-          slow: z.number().int().min(3).max(120),
-          volumePeriod: z.number().int().min(2).max(60).optional(),
-          volumeMultiplier: z.number().min(1).max(5).optional(),
-        })
-        .strict()
-        .refine(
-          (p) => p.fast < p.slow,
-          "단기 EMA는 장기 EMA보다 작아야 합니다.",
-        ),
+      parameters: intradayEmaParamsSchema,
     }),
     requestBase.extend({
       strategyId: z.literal("intraday-orb"),
-      parameters: z
-        .object({
-          ...riskParameters,
-          openingMinutes: z.number().int().min(5).max(60),
-          entryWindowMinutes: z.number().int().min(15).max(180),
-          breakoutBps: z.number().min(0).max(100),
-          volumeMultiplier: z.number().min(1).max(5),
-        })
-        .strict()
-        .refine(
-          (p) => p.openingMinutes < p.entryWindowMinutes,
-          "진입 제한 시간은 시초 범위 형성 시간보다 길어야 합니다.",
-        ),
+      parameters: intradayOrbParamsSchema,
     }),
     requestBase.extend({
       strategyId: z.literal("intraday-vwap-reclaim"),
-      parameters: z
-        .object({
-          ...riskParameters,
-          trendPeriod: z.number().int().min(3).max(120),
-          volumePeriod: z.number().int().min(2).max(60),
-          volumeMultiplier: z.number().min(1).max(5),
-        })
-        .strict(),
+      parameters: intradayVwapReclaimParamsSchema,
     }),
     requestBase.extend({
       strategyId: z.literal("intraday-bollinger-rsi"),
-      parameters: z
-        .object({
-          ...riskParameters,
-          bandPeriod: z.number().int().min(3).max(120),
-          bandStdDev: z.number().min(1).max(3),
-          rsiPeriod: z.number().int().min(2).max(60),
-          oversold: z.number().min(5).max(45),
-          recoveryBars: z.number().int().min(1).max(6).optional(),
-        })
-        .strict(),
+      parameters: intradayBollingerRsiParamsSchema,
     }),
   ])
   .superRefine((r, ctx) => {
