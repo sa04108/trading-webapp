@@ -362,7 +362,7 @@ export function createSubmissionValidator(deps: SubmissionValidationDeps) {
         status: 422,
         errors: [
           "종목 마스터가 백테스트 기간 전체를 커버하지 않습니다 — " +
-            "유니버스 미리보기에서 기간 전체 동기화를 완료한 뒤 다시 제출하세요.",
+            "유니버스 미리보기를 다시 실행해 기간 데이터 준비를 완료한 뒤 다시 제출하세요.",
         ],
       };
     }

@@ -1,0 +1,127 @@
+import { z } from "zod";
+import type { SymbolLibrary } from "./symbol-library.js";
+
+/** 기본 폴백 종목(삼성전자). */
+export const DEFAULT_QUOTE_FALLBACK_SYMBOL = "005930";
+
+/** 최근 시세에서 지원하는 자산 유형. */
+export const QUOTE_ASSET_TYPES = ["stock", "coin"] as const;
+export type QuoteAssetType = (typeof QUOTE_ASSET_TYPES)[number];
+
+/** 최근 시세에서 지원하는 봉 주기(분봉 드롭다운 + 1시간·4시간·일·주·월). */
+export const QUOTE_TIMEFRAMES = [
+  "1m",
+  "5m",
+  "10m",
+  "15m",
+  "30m",
+  "1h",
+  "4h",
+  "1d",
+  "1w",
+  "1mo",
+] as const;
+export type QuoteTimeframe = (typeof QUOTE_TIMEFRAMES)[number];
+export const quoteTimeframeSchema = z.enum(QUOTE_TIMEFRAMES);
+
+/** 분봉 드롭다운에 묶어 표시하는 주기 목록. */
+export const QUOTE_MINUTE_TIMEFRAMES: readonly QuoteTimeframe[] = [
+  "1m",
+  "5m",
+  "10m",
+  "15m",
+  "30m",
+];
+
+export const STOCK_SYMBOL_REGEX = /^\d{6}$/;
+export const COIN_SYMBOL_REGEX = /^KRW-[A-Z0-9]+$/;
+
+/** 국내 주식 6자리 코드 또는 업비트 원화 마켓 심볼. */
+export const quoteSymbolSchema = z
+  .string()
+  .refine(
+    (value) => STOCK_SYMBOL_REGEX.test(value) || COIN_SYMBOL_REGEX.test(value),
+    "국내 종목 코드 6자리 또는 업비트 원화 마켓 심볼(KRW-*)을 입력하세요.",
+  );
+
+export const quoteAssetFilterSchema = z.enum(["all", "stock", "coin"]);
+export type QuoteAssetFilter = z.infer<typeof quoteAssetFilterSchema>;
+
+/** 심볼 형식으로 자산 유형을 판별한다. */
+export function getQuoteAssetType(symbol: string): QuoteAssetType | null {
+  if (STOCK_SYMBOL_REGEX.test(symbol)) return "stock";
+  if (COIN_SYMBOL_REGEX.test(symbol)) return "coin";
+  return null;
+}
+
+/** 최근 시세 차트 봉(OHLCV). */
+export interface QuoteBar {
+  /** 캔들 기준 시각(UTC epoch ms). */
+  timeMs: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+/** 온디맨드 페이지네이션 차트 응답. */
+export interface QuoteCandlesResponse {
+  symbol: string;
+  assetType: QuoteAssetType;
+  timeframe: QuoteTimeframe;
+  bars: QuoteBar[];
+  /** 이전(더 과거) 구간을 요청할 때 전달하는 커서(epoch ms). 없으면 null. */
+  nextBeforeMs: number | null;
+  hasMore: boolean;
+}
+
+/** 현재가 및 오늘 하루 등락 정보(수정가격 우선 기준). */
+export interface QuoteTickerResponse {
+  symbol: string;
+  assetType: QuoteAssetType;
+  price: number;
+  change: number;
+  changePct: number;
+  atMs: number | null;
+}
+
+/** URL 파라미터가 없을 때 마지막 조회 → 관심 첫 번째 → 삼성전자 순으로 기본 종목을 결정한다. */
+export function resolveInitialQuoteSymbol(
+  urlSymbol: string,
+  library: SymbolLibrary | undefined,
+): string {
+  if (getQuoteAssetType(urlSymbol) !== null) return urlSymbol;
+  const lastViewed = library?.recent[0]?.symbol;
+  if (lastViewed && getQuoteAssetType(lastViewed) !== null) return lastViewed;
+  const firstFavorite = library?.favorites[0]?.symbol;
+  if (firstFavorite && getQuoteAssetType(firstFavorite) !== null) return firstFavorite;
+  return DEFAULT_QUOTE_FALLBACK_SYMBOL;
+}
+
+/**
+ * 최신순 페이지 배열을 시간 오름차순 단일 봉 배열로 병합한다.
+ * 페이지 경계에서 동일 버킷(주봉·월봉·시간봉 등)이 겹치면 OHLCV를 합쳐 연속성을 유지한다.
+ */
+export function mergeQuoteBarPages(pages: readonly QuoteCandlesResponse[]): QuoteBar[] {
+  const byTime = new Map<number, QuoteBar>();
+  for (let i = pages.length - 1; i >= 0; i--) {
+    const page = pages[i]!;
+    for (const bar of page.bars) {
+      const prev = byTime.get(bar.timeMs);
+      if (!prev) {
+        byTime.set(bar.timeMs, { ...bar });
+      } else {
+        byTime.set(bar.timeMs, {
+          timeMs: bar.timeMs,
+          open: prev.open,
+          high: Math.max(prev.high, bar.high),
+          low: Math.min(prev.low, bar.low),
+          close: bar.close,
+          volume: prev.volume + bar.volume,
+        });
+      }
+    }
+  }
+  return [...byTime.values()].sort((a, b) => a.timeMs - b.timeMs);
+}

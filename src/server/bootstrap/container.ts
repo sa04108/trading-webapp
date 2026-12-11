@@ -54,6 +54,13 @@ import {
 } from "../modules/auth/infrastructure/sqlite-repositories.js";
 import { SymbolInfoService } from "../modules/market-data/application/symbol-info-service.js";
 import { SymbolLibraryService } from "../modules/market-data/application/symbol-library-service.js";
+import { RecentQuotesService } from "../modules/market-data/application/recent-quotes-service.js";
+import { TossRecentQuotesSource } from "../modules/broker/infrastructure/toss/toss-recent-quotes-source.js";
+import {
+  fetchUpbitChartCandlesPage,
+  fetchUpbitTickerSummary,
+  listUpbitKrwMarkets,
+} from "../modules/crypto/upbit-client.js";
 import type { SymbolService } from "../../runtime/modules/market-data/application/symbol-service.js";
 import { CandleCoverageService } from "../../runtime/modules/market-data/application/candle-coverage-service.js";
 import type { CandleRepository } from "../../runtime/modules/market-data/application/ports.js";
@@ -132,6 +139,7 @@ export interface Container {
   readonly symbolService: SymbolService;
   readonly symbolInfoService: SymbolInfoService;
   readonly symbolLibraryService: SymbolLibraryService;
+  readonly recentQuotesService: RecentQuotesService;
   readonly strategyRegistry: StrategyRegistry;
   readonly tradingService: TradingPresets;
   readonly intradayService: IntradayService;
@@ -279,7 +287,7 @@ export function createContainer(
         body:
           `${event.message}\n` +
           `${event.usageDateKst} (KST) 기록 호출 수: ${event.callsUsed.toLocaleString("ko-KR")}회`,
-        link: event.api === "KRX" ? "/datasets/master" : null,
+        link: null,
       });
     },
   });
@@ -363,6 +371,17 @@ export function createContainer(
       rememberNames: (stocks) => symbolLibraryService.rememberNames(stocks),
     },
   );
+  const recentQuotesService = new RecentQuotesService({
+    symbolLibrary: symbolLibraryService,
+    lookupStocks: (codes) => symbolInfoService.lookup(codes),
+    stockSource: new TossRecentQuotesSource(tossClient ?? null),
+    cryptoSource: {
+      listMarkets: (signal) => listUpbitKrwMarkets(signal),
+      fetchCandlesPage: (market, timeframe, options) => fetchUpbitChartCandlesPage(market, timeframe, options),
+      fetchTicker: (market, signal) => fetchUpbitTickerSummary(market, signal),
+    },
+    now: () => clock.now(),
+  });
   const intradayService = createIntradayService({ database, dataRoot: config.dataRoot, client: tossClient, symbolInfo: symbolInfoService,
     search: (query) => symbolLibraryService.search(query, (codes) => symbolInfoService.lookup(codes)),
     onTerminal: createIntradayNotificationListener({ notify: safeNotify, logger }),
@@ -665,6 +684,7 @@ export function createContainer(
     symbolService,
     symbolInfoService,
     symbolLibraryService,
+    recentQuotesService,
     strategyRegistry,
     tradingService,
     intradayService,

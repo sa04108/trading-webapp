@@ -143,20 +143,20 @@ export function DashboardPage() {
                 <p>
                   등록 종목 {info.registeredSymbolCount}개 —{" "}
                   <Link
-                    to="/datasets/master"
+                    to="/datasets/chart"
                     className="underline underline-offset-4"
                   >
-                    종목 마스터 보기
+                    차트 보기
                   </Link>
                 </p>
               ) : (
                 <p className="text-muted-foreground">
                   등록된 종목이 없습니다.{" "}
                   <Link
-                    to="/datasets/master"
+                    to="/datasets/chart"
                     className="underline underline-offset-4"
                   >
-                    종목 마스터에서 시작하기
+                    데이터 화면으로 이동
                   </Link>
                 </p>
               )

@@ -27,7 +27,6 @@ import {
 import {
   symbolMasterUniverseDtoSchema,
   symbolMasterCoverageDtoSchema,
-  symbolMasterSyncDtoSchema,
   symbolMasterEventDtoSchema,
 } from '../../../../shared/schemas/symbol-master.js';
 import { benchmarkIdSchema, benchmarkSelectionSchema } from '../../../../shared/schemas/benchmark.js';
@@ -159,16 +158,6 @@ add('시장·종목 데이터', 'STOCK_DAILY', 'GET', '/symbol-master/events', '
   params: [dateQuery('from'), dateQuery('to')],
   errors: [400],
   responseSchema: z.object({ events: z.array(symbolMasterEventDtoSchema) }),
-});
-add('시장·종목 데이터', 'STOCK_DAILY', 'POST', '/symbol-master/sync', '종목 마스터 일자 동기화', '해당일 또는 직전 거래일까지 수집하고 requestedDate, effectiveTradingDate, ingestedDates를 반환합니다.', {
-  input: body('동기화할 date.', z.object({ date })),
-  errors: [400, 409, 429, 503],
-  responseSchema: symbolMasterSyncDtoSchema,
-});
-add('시장·종목 데이터', 'STOCK_DAILY', 'POST', '/symbol-master/backfill', '종목 마스터 기간 수집', '수집을 비동기로 시작하고 backfill 상태를 반환합니다. toDate 생략 시 현재일까지 수집합니다.', {
-  input: body('시작일 fromDate와 선택적 종료일 toDate.', z.object({ fromDate: date, toDate: date.optional() })),
-  status: 202,
-  errors: [400],
 });
 const benchmarkParams = [query('benchmarkId', 'string', '지원하는 벤치마크 ID.', true), dateQuery('from'), dateQuery('to')];
 add('시장·종목 데이터', 'COMMON', 'GET', '/benchmarks', '벤치마크 데이터 상태', 'benchmarkId, points, covered 및 backfill 상태를 반환합니다.', { params: benchmarkParams, errors: [400] });

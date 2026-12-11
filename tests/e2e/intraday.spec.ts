@@ -154,158 +154,93 @@ test("분봉 일별 검증은 선택한 OOS만 조회하고 조기 종료를 별
   expect(reads).toEqual(["trial-0", "trial-1"]);
 });
 
-// 빈 차트만 검사하면 수집 폴링이 확대·이동한 차트를 다시 만드는 회귀를 잡지 못한다.
-test("수집 폴링은 차트와 스크롤을 유지하고 사용자 조회는 최신 데이터를 가져온다", async ({ page }) => {
+test("최근 시세는 일봉 기본·분봉 드롭다운·4시간봉과 주식·코인 통합 검색 및 당일 등락을 표시한다", async ({ page }) => {
   await login(page);
   const stock = { symbol: "005930", name: "삼성전자", market: "KOSPI" };
-  let polls = 0;
-  let releasePoll: (() => void) | undefined;
-  const requests: string[] = [];
-  await page.route("**/api/v1/symbols/library**", (route) => route.fulfill({ json: { favorites: [stock], recent: [] } }));
-  await page.route("**/api/v1/intraday/data", async (route) => {
-    const poll = polls++;
-    if (poll > 0) await new Promise<void>((resolve) => { releasePoll = resolve; });
-    const status = poll === 0 ? "QUEUED" : poll < 3 ? "RUNNING" : "COMPLETED";
-    await route.fulfill({ json: {
-      configured: true, retentionDays: 365, quoteScope: "TOSS_UNSPECIFIED",
-      symbols: [{ symbol: stock.symbol, bars: 150 + poll, firstEndMs: at, lastEndMs: at + 149 * 300000, revision: `revision-${poll}`, updatedAtMs: at }],
-      collections: [{ id: "collect-1", symbol: stock.symbol, period: request.period, status, fetchedBars: 150, pages: 1, oldestEndMs: at, error: null, createdAtMs: at, updatedAtMs: at }],
-    } });
-  });
-  await page.route("**/api/v1/intraday/chart?**", (route) => {
-    const timeframe = new URL(route.request().url()).searchParams.get("timeframe")!;
-    requests.push(timeframe);
-    const price = 70000 + requests.length * 1000;
-    const bars = Array.from({ length: 150 }, (_, i) => ({ endMs: at + i * 300000, open: price + i, high: price + i + 20, low: price + i - 20, close: price + i + 10, volume: 1000 + i }));
-    return route.fulfill({ json: { symbol: stock.symbol, timeframe, bars, revision: `chart-${requests.length}`, gaps: [], totalBars: bars.length, truncated: false } });
-  });
-  await page.goto("/datasets/intraday?symbol=005930");
-  const status = page.getByRole("status", { name: "분봉 수집 상태" });
-  await expect(status).toHaveText(/수집 대기/);
-  await expect(page.getByText("71,159원", { exact: true })).toBeVisible();
-  const chart = page.getByRole("img", { name: /가격 캔들 및 거래량 차트/ });
-  await chart.scrollIntoViewIfNeeded();
-  const canvas = chart.locator("canvas").first();
-  const bitmap = () => canvas.evaluate((element: HTMLCanvasElement) => element.toDataURL());
-  const before = await bitmap();
-  const box = (await chart.boundingBox())!;
-  await page.mouse.move(box.x + box.width / 2, box.y + 100);
-  await page.mouse.wheel(0, -300);
-  await page.mouse.move(0, 0);
-  await expect.poll(bitmap).not.toBe(before);
-  const zoomed = await bitmap();
-  await page.mouse.move(box.x + box.width / 2, box.y + 100);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width / 2 + 60, box.y + 100, { steps: 5 });
-  await page.mouse.up();
-  await page.mouse.move(0, 0);
-  await expect.poll(bitmap).not.toBe(zoomed);
-  const moved = await bitmap();
-  const scroll = await page.evaluate(() => window.scrollY);
-  expect(scroll).toBeGreaterThan(0);
-  const node = await canvas.elementHandle();
-  for (let poll = 1; poll <= 3; poll++) {
-    await expect.poll(() => polls).toBeGreaterThan(poll);
-    const release = releasePoll!;
-    releasePoll = undefined;
-    release();
-    if (poll < 3) await expect(status).toHaveText(/수집 중/);
-    else await expect(status).toBeEmpty();
-    await expect(page.getByText(new RegExp(`보관 범위:.*${150 + poll}개`))).toBeVisible();
-    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(scroll);
-    expect(await bitmap()).toBe(moved);
-    expect(await canvas.evaluate((element, original) => element === original, node)).toBe(true);
-    expect(requests).toEqual(["5m"]);
-    await expect(page.getByText("71,159원", { exact: true })).toBeVisible();
-  }
-  await page.getByRole("button", { name: "1분", exact: true }).click();
-  await expect(page.getByText("72,159원", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "5분", exact: true }).click();
-  await expect(page.getByText("73,159원", { exact: true })).toBeVisible();
-  expect(requests).toEqual(["5m", "1m", "5m"]);
-  await page.getByRole("button", { name: "1주", exact: true }).click();
-  await expect(page.getByText("74,159원", { exact: true })).toBeVisible();
-  expect(requests).toEqual(["5m", "1m", "5m", "5m"]);
-});
+  const coin = { symbol: "KRW-BTC", name: "비트코인", market: "UPBIT" };
+  let favorites: { symbol: string; name: string; market: string }[] = [];
+  let recent: { symbol: string; name: string; market: string }[] = [];
+  const candleRequests: { symbol: string; timeframe: string }[] = [];
 
-test("수집과 준비 실패를 각 화면에서 확인한다", async ({ page }) => {
-  await login(page);
-  let collected = false;
-  let favorite = false;
-  let viewed = false;
-  const stock = { symbol: "005930", name: "삼성전자", market: "KOSPI" };
-  const collection = {
-    id: "collect-1",
-    symbol: "005930",
-    period: request.period,
-    status: "FAILED",
-    fetchedBars: 0,
-    pages: 0,
-    oldestEndMs: null,
-    error: "수집 연결 실패",
-    createdAtMs: at,
-    updatedAtMs: at,
-  };
-  await page.route("**/api/v1/intraday/data", (route) =>
-    route.fulfill({
-      json: {
-        configured: true,
-        retentionDays: 365,
-        quoteScope: "TOSS_UNSPECIFIED",
-        symbols: [],
-        collections: collected ? [collection] : [],
-      },
-    }),
-  );
-  await page.route("**/api/v1/intraday/symbols?**", (route) =>
-    route.fulfill({ json: { symbols: [stock] } }),
-  );
   await page.route("**/api/v1/symbols/library**", (route) => {
     if (route.request().method() === "PATCH") {
-      const body = route.request().postDataJSON();
-      if (body.favorite !== undefined) favorite = body.favorite;
-      if (body.viewed) viewed = true;
+      const code = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-1)!);
+      const body = route.request().postDataJSON() as { favorite?: boolean; viewed?: true };
+      const entry = code === coin.symbol ? coin : stock;
+      if (body.favorite === true) favorites = [entry, ...favorites.filter((item) => item.symbol !== code)];
+      if (body.favorite === false) favorites = favorites.filter((item) => item.symbol !== code);
+      if (body.viewed) recent = [entry, ...recent.filter((item) => item.symbol !== code)];
     }
-    return route.fulfill({ json: { favorites: favorite ? [stock] : [], recent: viewed ? [stock] : [] } });
+    return route.fulfill({ json: { favorites, recent } });
   });
-  await page.route("**/api/v1/intraday/chart?**", (route) =>
-    route.fulfill({
+  await page.route("**/api/v1/quotes/symbols?**", (route) => {
+    const url = new URL(route.request().url());
+    const assetType = url.searchParams.get("assetType");
+    const list = assetType === "coin" ? [coin] : assetType === "stock" ? [stock] : [stock, coin];
+    return route.fulfill({ json: { symbols: list } });
+  });
+  await page.route("**/api/v1/quotes/ticker?**", (route) => {
+    const sym = new URL(route.request().url()).searchParams.get("symbol")!;
+    if (sym === coin.symbol) {
+      return route.fulfill({ json: { symbol: coin.symbol, assetType: "coin", price: 142850000, change: -2150000, changePct: -1.48, atMs: at } });
+    }
+    return route.fulfill({ json: { symbol: stock.symbol, assetType: "stock", price: 71400, change: 1200, changePct: 1.71, atMs: at } });
+  });
+  await page.route("**/api/v1/quotes/candles?**", (route) => {
+    const url = new URL(route.request().url());
+    const sym = url.searchParams.get("symbol")!;
+    const timeframe = url.searchParams.get("timeframe")!;
+    candleRequests.push({ symbol: sym, timeframe });
+    const base = sym === coin.symbol ? 142000000 : 70000;
+    const bars = Array.from({ length: 40 }, (_, i) => ({
+      timeMs: at - (40 - i) * 86_400_000,
+      open: base + i * 10,
+      high: base + i * 10 + 50,
+      low: base + i * 10 - 30,
+      close: base + i * 10 + 20,
+      volume: 1000 + i,
+    }));
+    return route.fulfill({
       json: {
-        symbol: "005930",
-        timeframe: "5m",
-        bars: [],
-        revision: "",
-        gaps: [],
-        totalBars: 0,
-        truncated: false,
+        symbol: sym,
+        assetType: sym === coin.symbol ? "coin" : "stock",
+        timeframe,
+        bars,
+        nextBeforeMs: null,
+        hasMore: false,
       },
-    }),
-  );
-  await page.route("**/api/v1/intraday/collections", (route) => {
-    collected = true;
-    return route.fulfill({ json: collection });
+    });
   });
-  await page.goto("/datasets/intraday");
-  await page.getByLabel("종목 검색 (이름 또는 6자리 코드)").fill("005930");
-  await page.getByRole("button", { name: /삼성전자 005930/ }).click();
-  await expect(page.getByRole("tab", { name: "관심 종목" })).toHaveAttribute("aria-selected", "true");
-  await page.getByRole("button", { name: "관심 종목 추가", exact: true }).click();
-  await expect(page.getByRole("button", { name: "삼성전자 관심 종목 해제" })).toBeVisible();
-  await page.getByRole("tab", { name: "최근 조회 종목" }).click();
-  await expect(page.getByRole("tab", { name: "최근 조회 종목" })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("button", { name: /삼성전자 005930/ })).toBeVisible();
-  await page.getByRole("button", { name: "1주", exact: true }).click();
-  const startDate = await page.getByLabel("시작일").inputValue();
-  const endDate = await page.getByLabel("종료일").inputValue();
-  expect(Date.parse(endDate) - Date.parse(startDate)).toBe(6 * 86400000);
-  await page.getByRole("button", { name: "데이터 수집" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "수집 시작" }).click();
-  await expect(page.getByText("분봉 데이터 수집을 시작했습니다.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "작업 보기" })).toBeVisible();
-  await expect(page.getByText("수집 연결 실패")).toHaveCount(0);
-  await expect(page).toHaveURL(/\/datasets\/intraday/);
-  await expect(page.getByRole("button", { name: "수집 취소" })).toHaveCount(0);
 
+  await page.goto("/datasets/chart");
+  await expect(page).toHaveURL(/\/datasets\/chart\?symbol=005930$/);
+  await expect(page.getByRole("heading", { name: "삼성전자", exact: true })).toBeVisible();
+  await expect(page.getByText("71,400원", { exact: true })).toBeVisible();
+  await expect(page.getByText("+1,200원 (+1.71%)", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "데이터 수집" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "이 조건으로 백테스트" })).toHaveCount(0);
+  await expect(page.getByLabel("시작일")).toHaveCount(0);
+  expect(candleRequests[0]).toEqual({ symbol: "005930", timeframe: "1d" });
+
+  // 분봉 드롭다운과 4시간봉 전환
+  await page.getByRole("button", { name: "분봉 주기 선택" }).click();
+  await page.getByRole("menuitemradio", { name: "5분" }).click();
+  await expect.poll(() => candleRequests.at(-1)).toEqual({ symbol: "005930", timeframe: "5m" });
+  await page.getByRole("button", { name: "4시간", exact: true }).click();
+  await expect.poll(() => candleRequests.at(-1)).toEqual({ symbol: "005930", timeframe: "4h" });
+
+  // 코인 검색·선택 및 관심/최근 반영
+  await page.getByLabel("종목 검색 (이름, 종목 코드, 코인 심볼)").fill("비트");
+  await page.getByRole("button", { name: /비트코인/ }).click();
+  await expect(page).toHaveURL(/\/datasets\/chart\?symbol=KRW-BTC$/);
+  await expect(page.getByRole("heading", { name: "비트코인", exact: true })).toBeVisible();
+  await expect(page.getByText("142,850,000원", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "관심 종목 추가", exact: true }).click();
+  await expect(page.getByRole("button", { name: "비트코인 관심 종목 해제" })).toBeVisible();
+});
+
+test("분봉 백테스트 준비 실패와 진행 상태를 상세 화면에서 확인한다", async ({ page }) => {
+  await login(page);
   // 기존 실패 화면 검사만으로는 응답 대기·준비·계산 중 피드백의 누락을 잡을 수 없다.
   let phase = "QUEUED";
   let release!: () => void;
@@ -332,141 +267,6 @@ test("수집과 준비 실패를 각 화면에서 확인한다", async ({ page }
   await expect(page.getByRole("alert").filter({ hasText: "데이터 준비 실패" })).toBeVisible();
   await expect(progress).toHaveCount(0);
   await expect(page.getByRole("button", { name: "실행 취소" })).toHaveCount(0);
-});
-
-// 기존 최근 시세 검사는 관심·최근 탭만 다루므로 보관 종목 탭의 0봉 제외·정렬·종목명 보강·키보드 전환 회귀를 놓친다.
-test("데이터 있는 종목 탭은 보관된 종목만 갱신순으로 보여주고 선택·관심 등록을 이어간다", async ({ page }) => {
-  await login(page);
-  const directory: Record<string, { symbol: string; name: string; market: string }> = {
-    "000660": { symbol: "000660", name: "SK하이닉스", market: "KOSPI" },
-    "005930": { symbol: "005930", name: "삼성전자", market: "KOSPI" },
-  };
-  let favorites: { symbol: string; name: string; market: string }[] = [];
-  let recent: { symbol: string; name: string; market: string }[] = [];
-  let infoCalls = 0;
-  let storedSymbols = [
-    {
-      symbol: "005930",
-      bars: 380,
-      firstEndMs: Date.parse("2026-01-02T09:01:00+09:00"),
-      lastEndMs: Date.parse("2026-01-02T15:20:00+09:00"),
-      revision: "rev-samsung",
-      updatedAtMs: 1_000,
-    },
-    {
-      symbol: "000660",
-      bars: 1200,
-      firstEndMs: Date.parse("2026-01-02T09:01:00+09:00"),
-      lastEndMs: Date.parse("2026-01-05T15:20:00+09:00"),
-      revision: "rev-hynix",
-      updatedAtMs: 2_000,
-    },
-    {
-      symbol: "035420",
-      bars: 0,
-      firstEndMs: null,
-      lastEndMs: null,
-      revision: "rev-empty",
-      updatedAtMs: 3_000,
-    },
-  ];
-  await page.route("**/api/v1/intraday/data", (route) =>
-    route.fulfill({
-      json: {
-        configured: true,
-        retentionDays: 365,
-        quoteScope: "TOSS_UNSPECIFIED",
-        symbols: storedSymbols,
-        collections: [],
-      },
-    }),
-  );
-  await page.route("**/api/v1/symbols/info?**", (route) => {
-    infoCalls += 1;
-    const requested = new URL(route.request().url()).searchParams.get("symbols");
-    expect(requested).toBe("000660,005930");
-    return route.fulfill({
-      json: {
-        stocks: [
-          { symbol: "000660", name: "SK하이닉스", englishName: null, market: "KOSPI", status: "ACTIVE" },
-          { symbol: "005930", name: "삼성전자", englishName: null, market: "KOSPI", status: "ACTIVE" },
-        ],
-      },
-    });
-  });
-  await page.route("**/api/v1/symbols/library**", (route) => {
-    if (route.request().method() === "PATCH") {
-      const code = new URL(route.request().url()).pathname.split("/").at(-1)!;
-      const body = route.request().postDataJSON() as { favorite?: boolean; viewed?: true };
-      const entry = directory[code] ?? { symbol: code, name: code, market: "" };
-      if (body.favorite === true) favorites = [entry, ...favorites.filter((item) => item.symbol !== code)];
-      if (body.favorite === false) favorites = favorites.filter((item) => item.symbol !== code);
-      if (body.viewed) recent = [entry, ...recent.filter((item) => item.symbol !== code)];
-    }
-    return route.fulfill({ json: { favorites, recent } });
-  });
-  await page.route("**/api/v1/intraday/chart?**", (route) => {
-    const code = new URL(route.request().url()).searchParams.get("symbol")!;
-    return route.fulfill({
-      json: { symbol: code, timeframe: "5m", bars: [], revision: "rev", gaps: [], totalBars: 0, truncated: false },
-    });
-  });
-
-  await page.goto("/datasets/intraday");
-  const favoritesTab = page.getByRole("tab", { name: "관심 종목" });
-  const recentTab = page.getByRole("tab", { name: "최근 조회 종목" });
-  const storedTab = page.getByRole("tab", { name: "데이터 있는 종목" });
-  await expect(favoritesTab).toHaveAttribute("aria-selected", "true");
-  const [favBox, recentBox, storedBox] = await Promise.all([
-    favoritesTab.boundingBox(),
-    recentTab.boundingBox(),
-    storedTab.boundingBox(),
-  ]);
-  expect(favBox && recentBox && storedBox).not.toBeNull();
-  expect(Math.abs(favBox!.y - recentBox!.y)).toBeLessThanOrEqual(2);
-  expect(Math.abs(favBox!.y - storedBox!.y)).toBeLessThanOrEqual(2);
-  expect(infoCalls).toBe(0);
-
-  await favoritesTab.focus();
-  await page.keyboard.press("End");
-  await expect(storedTab).toHaveAttribute("aria-selected", "true");
-  await expect(storedTab).toBeFocused();
-
-  const panel = page.getByRole("tabpanel", { name: "데이터 있는 종목" });
-  const itemButtons = panel.getByRole("button", { name: /\d{6}/ });
-  await expect(itemButtons).toHaveCount(2);
-  await expect(itemButtons.nth(0)).toContainText("SK하이닉스");
-  await expect(itemButtons.nth(0)).toContainText("000660 · KOSPI");
-  await expect(itemButtons.nth(0)).toContainText("2026-01-02 ~ 2026-01-05 · 1,200개");
-  await expect(itemButtons.nth(1)).toContainText("삼성전자");
-  await expect(itemButtons.nth(1)).toContainText("005930 · KOSPI");
-  await expect(itemButtons.nth(1)).toContainText("2026-01-02 · 380개");
-  await expect(panel).not.toContainText("035420");
-  expect(infoCalls).toBe(1);
-
-  await itemButtons.nth(0).click();
-  await expect(page).toHaveURL(/\/datasets\/intraday\?symbol=000660$/);
-  await expect(page.getByRole("heading", { name: "SK하이닉스", exact: true })).toBeVisible();
-  await expect(page.getByText(/보관 범위:.*1,200개/)).toBeVisible();
-
-  await panel.getByRole("button", { name: "SK하이닉스 관심 종목 추가" }).click();
-  await expect(panel.getByRole("button", { name: "SK하이닉스 관심 종목 해제" })).toBeVisible();
-  expect(infoCalls).toBe(1);
-
-  await storedTab.focus();
-  await page.keyboard.press("Home");
-  await expect(favoritesTab).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("tabpanel", { name: "관심 종목" })).toContainText("SK하이닉스");
-
-  await page.keyboard.press("ArrowRight");
-  await expect(recentTab).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("tabpanel", { name: "최근 조회 종목" })).toContainText("SK하이닉스");
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-
-  storedSymbols = [{ symbol: "035420", bars: 0, firstEndMs: null, lastEndMs: null, revision: "rev-empty", updatedAtMs: 3_000 }];
-  await page.reload();
-  await page.getByRole("tab", { name: "데이터 있는 종목" }).click();
-  await expect(page.getByRole("tabpanel", { name: "데이터 있는 종목" })).toContainText("데이터가 있는 종목이 없습니다.");
 });
 
 

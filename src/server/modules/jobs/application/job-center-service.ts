@@ -409,7 +409,7 @@ export class JobCenterService {
         const reqPeriod = parseJsonObject(data.periodJson);
         const dateFrom = typeof reqPeriod.from === "string" ? reqPeriod.from : null;
         const dateTo = typeof reqPeriod.to === "string" ? reqPeriod.to : null;
-        job = { ...job, title: `${data.symbol ?? "알 수 없는 종목"} · 분봉 수집`, description: period(dateFrom, dateTo), progress: jobProgress(data.bars, null, `${data.pages}페이지 · ${data.bars.toLocaleString("ko-KR")}봉 수집`), error: data.error, link: `/datasets/intraday?symbol=${encodeURIComponent(data.symbol ?? "")}` };
+        job = { ...job, title: `${data.symbol ?? "알 수 없는 종목"} · 분봉 수집`, description: period(dateFrom, dateTo), progress: jobProgress(data.bars, null, `${data.pages}페이지 · ${data.bars.toLocaleString("ko-KR")}봉 수집`), error: data.error, link: `/datasets/chart?symbol=${encodeURIComponent(data.symbol ?? "")}` };
         break;
       }
     }

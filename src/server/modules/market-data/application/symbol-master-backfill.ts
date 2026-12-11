@@ -122,7 +122,7 @@ export class SymbolMasterBackfill {
     const end = toDate ?? kstDateOf(this.deps.clock.now());
     const total = Math.max(0, Math.round((Date.parse(end) - Date.parse(fromDate)) / 86400000) + 1);
     const now = this.deps.clock.now();
-    this.job = { id: `symbol-master:${newId("sync")}`, kind: "symbol-master", title: "종목 마스터 수집", status: "RUNNING", phase: fromDate, description: `${fromDate} ~ ${end}`, progress: null, error: null, createdAtMs: now, updatedAtMs: now, finishedAtMs: null, cancellable: true, link: "/datasets/master" };
+    this.job = { id: `symbol-master:${newId("sync")}`, kind: "symbol-master", title: "종목 마스터 수집", status: "RUNNING", phase: fromDate, description: `${fromDate} ~ ${end}`, progress: null, error: null, createdAtMs: now, updatedAtMs: now, finishedAtMs: null, cancellable: true, link: null };
     this.updateJob("RUNNING", 0, total, fromDate);
     void this.runLoop(fromDate, end);
   }

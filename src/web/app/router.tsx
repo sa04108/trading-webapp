@@ -29,7 +29,6 @@ import { JobDetailPage } from "../features/jobs/job-detail-page";
 import { NotificationsPage } from "../features/notifications/notifications-page";
 import { ApiReferencePage } from "../features/settings/api-reference-page";
 import { SettingsPage } from "../features/settings/settings-page";
-import { SymbolMasterPanel } from "../features/symbol-master/symbol-master-panel";
 import { BenchmarkPanel } from "../features/datasets/benchmark-panel";
 import { TradingPage } from "../features/trading/trading-page";
 import { RequireAuth } from "./require-auth";
@@ -75,10 +74,9 @@ export const router = createBrowserRouter([
             element: <DataPage />,
             children: [
               { index: true, element: <DatasetsIndexRedirect /> },
-              { path: "intraday", element: <IntradayDataPage /> },
-              { path: "master", element: <SymbolMasterPanel /> },
+              { path: "chart", element: <IntradayDataPage /> },
               { path: "benchmarks", element: <BenchmarkPanel /> },
-              // 모르는 하위 경로(옛 tab 값을 경로로 손입력한 /datasets/prices 같은 것)도
+              // 모르는 하위 경로(옛 /datasets/master, /datasets/intraday 등)도
               // 기본 구획으로 잇는다. 이 자식이 없으면 매칭 실패가 앱 셸을 통째로 라우터
               // 오류 화면으로 바꿔, 사용자가 nav 를 잃고 URL 을 다시 쳐야 한다.
               { path: "*", element: <DatasetsIndexRedirect /> },

@@ -5,20 +5,14 @@ import type {
   SymbolMasterCoverageDto,
   SymbolMasterEntryDto,
   SymbolMasterEventDto,
-  SymbolMasterSyncDto,
   SymbolMasterUniverseDto,
 } from "../../../../shared/schemas/symbol-master.js";
 import type { SymbolMasterEntry } from "../../../../runtime/modules/market-data/domain/symbol-master.js";
-import {
-  KrxNotConfiguredError,
-  KrxQuotaError,
-} from "../../../../runtime/modules/market-data/application/ports.js";
 import type { BenchmarkService } from "../application/benchmark-service.js";
 import type { SymbolMasterBackfill } from "../application/symbol-master-backfill.js";
-import {
-  SymbolMasterNotCoveredError,
-  type SymbolMasterEventRow,
-  type SymbolMasterService,
+import type {
+  SymbolMasterEventRow,
+  SymbolMasterService,
 } from "../../../../runtime/modules/market-data/application/symbol-master-service.js";
 
 type PreHandler = (
@@ -33,11 +27,6 @@ const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
 const universeQuerySchema = z.object({ date: dateSchema });
 const eventsQuerySchema = z.object({ from: dateSchema, to: dateSchema });
-const syncBodySchema = z.object({ date: dateSchema });
-const backfillBodySchema = z.object({
-  fromDate: dateSchema,
-  toDate: dateSchema.optional(),
-});
 const benchmarkQuerySchema = z.object({
   benchmarkId: benchmarkIdSchema,
   from: dateSchema,
@@ -158,60 +147,6 @@ export function registerSymbolMasterRoutes(
       const events = deps.service.listEvents(from, to);
       const descending = events.slice().reverse().slice(0, EVENTS_LIMIT);
       return { events: descending.map(eventDto) };
-    },
-  );
-
-  app.post(
-    "/symbol-master/sync",
-    { preHandler: requireAuth },
-    async (request, reply) => {
-      const parsed = syncBodySchema.safeParse(request.body);
-      if (!parsed.success) {
-        return reply
-          .code(400)
-          .send({ error: "date(YYYY-MM-DD) 필드가 필요합니다" });
-      }
-      try {
-        // 휴장일 요청도 직전 거래일까지 소급 수집해 재구성 앵커를 보장한다 — ingestDate 만
-        // 부르면 휴장일 응답이 앵커 없는 상태로 남아 이후 조회가 SymbolMasterNotCoveredError 로 샌다.
-        const ensured = await deps.service.ensureTradingDay(parsed.data.date);
-        const dto: SymbolMasterSyncDto = {
-          requestedDate: ensured.requestedDate,
-          effectiveTradingDate: ensured.effectiveTradingDate,
-          ingestedDates: [...ensured.ingestedDates],
-        };
-        return dto;
-      } catch (error) {
-        if (error instanceof KrxQuotaError) {
-          return reply.code(429).send({ error: error.message });
-        }
-        if (error instanceof KrxNotConfiguredError) {
-          return reply.code(503).send({ error: error.message });
-        }
-        if (error instanceof SymbolMasterNotCoveredError) {
-          return reply.code(409).send({ error: error.message });
-        }
-        // UnknownKrxClassificationError 등 나머지는 기본 오류 처리기(500)로 넘긴다.
-        throw error;
-      }
-    },
-  );
-
-  app.post(
-    "/symbol-master/backfill",
-    { preHandler: requireAuth },
-    async (request, reply) => {
-      const parsed = backfillBodySchema.safeParse(request.body);
-      if (!parsed.success) {
-        return reply
-          .code(400)
-          .send({ error: "fromDate(YYYY-MM-DD) 필드가 필요합니다" });
-      }
-      // start() 는 즉시 반환한다(fire-and-forget) — 백필은 분 단위로 걸릴 수 있어 응답을
-      // 막아 세우지 않는다. toDate 를 생략하면 기존과 같이 오늘까지 채운다 — 위저드가
-      // 백테스트 기간 전체(fromDate~toDate)만 수집하려 할 때 이 인자로 범위를 좁힌다.
-      deps.backfill.start(parsed.data.fromDate, parsed.data.toDate);
-      return reply.code(202).send(deps.backfill.status());
     },
   );
 

@@ -1,9 +1,20 @@
 import type Database from "better-sqlite3";
 import type { StockInfo } from "../../../../runtime/modules/market-data/application/ports.js";
+import {
+  COIN_SYMBOL_REGEX,
+  STOCK_SYMBOL_REGEX,
+  type QuoteAssetFilter,
+} from "../../../../shared/schemas/recent-quotes.js";
 import type { SymbolDirectoryEntry, SymbolLibrary } from "../../../../shared/schemas/symbol-library.js";
 import type { LocalSymbolNameSource } from "./symbol-info-service.js";
 
-const validCode = (code: string) => /^\d{6}$/.test(code);
+const validStockCode = (code: string) => STOCK_SYMBOL_REGEX.test(code);
+const validCoinSymbol = (symbol: string) => COIN_SYMBOL_REGEX.test(symbol);
+
+export interface CoinDirectoryInput {
+  market: string;
+  koreanName: string;
+}
 
 export class SymbolLibraryService implements LocalSymbolNameSource {
   constructor(private readonly sqlite: Database.Database, private readonly now: () => number = Date.now) {}
@@ -26,8 +37,24 @@ export class SymbolLibraryService implements LocalSymbolNameSource {
       source = excluded.source, updated_at_ms = excluded.updated_at_ms`);
     this.sqlite.transaction(() => {
       for (const stock of stocks) {
-        if (validCode(stock.symbol) && stock.name.trim() && stock.name !== stock.symbol)
+        if (validStockCode(stock.symbol) && stock.name.trim() && stock.name !== stock.symbol)
           upsert.run(stock.symbol, stock.name, stock.market, this.now());
+      }
+    })();
+  }
+
+  /** 업비트 원화 마켓 목록을 검색 사전에 반영한다. */
+  rememberCoins(coins: readonly CoinDirectoryInput[]): void {
+    const upsert = this.sqlite.prepare(`INSERT INTO symbol_directory (symbol, name, market, source, updated_at_ms)
+      VALUES (?, ?, 'UPBIT', 'upbit', ?) ON CONFLICT(symbol) DO UPDATE SET name = excluded.name, market = excluded.market,
+      source = excluded.source, updated_at_ms = excluded.updated_at_ms`);
+    this.sqlite.transaction(() => {
+      const now = this.now();
+      for (const coin of coins) {
+        const name = coin.koreanName.trim();
+        if (validCoinSymbol(coin.market) && name) {
+          upsert.run(coin.market, name, now);
+        }
       }
     })();
   }
@@ -45,16 +72,70 @@ export class SymbolLibraryService implements LocalSymbolNameSource {
 
   async search(query: string, lookup: (codes: string[]) => Promise<StockInfo[]>): Promise<SymbolDirectoryEntry[]> {
     this.seed();
-    if (validCode(query) && !this.sqlite.prepare("SELECT 1 FROM symbol_directory WHERE symbol = ? AND trim(name) != '' AND name != symbol").get(query)) {
+    if (validStockCode(query) && !this.sqlite.prepare("SELECT 1 FROM symbol_directory WHERE symbol = ? AND trim(name) != '' AND name != symbol").get(query)) {
       this.rememberNames(await lookup([query]));
     }
     const escaped = query.replace(/\s/g, "").replace(/[\\%_]/g, "\\$&");
     const matches = this.sqlite.prepare(`SELECT symbol, name, market FROM symbol_directory
-      WHERE replace(name, ' ', '') LIKE ? ESCAPE '\\' OR symbol LIKE ? ESCAPE '\\'
+      WHERE length(symbol) = 6 AND symbol NOT GLOB '*[^0-9]*'
+        AND (replace(name, ' ', '') LIKE ? ESCAPE '\\' OR symbol LIKE ? ESCAPE '\\')
       ORDER BY CASE WHEN symbol = ? OR name = ? THEN 0 ELSE 1 END, name, symbol LIMIT 20`)
       .all(`%${escaped}%`, `${escaped}%`, query, query) as SymbolDirectoryEntry[];
     // 연결이 없어도 이미 저장된 시세는 코드로 선택한다. 미확인 이름은 사전에 저장하지 않는다.
-    return matches.length === 0 && validCode(query) ? [{ symbol: query, name: query, market: "" }] : matches;
+    return matches.length === 0 && validStockCode(query) ? [{ symbol: query, name: query, market: "" }] : matches;
+  }
+
+  /** 주식과 코인을 통합 검색한다(자산 필터 지원). */
+  async searchAll(
+    query: string,
+    assetFilter: QuoteAssetFilter,
+    lookupStock: (codes: string[]) => Promise<StockInfo[]>,
+  ): Promise<SymbolDirectoryEntry[]> {
+    this.seed();
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    const upper = trimmed.toUpperCase();
+    if (
+      assetFilter !== "coin" &&
+      validStockCode(trimmed) &&
+      !this.sqlite.prepare("SELECT 1 FROM symbol_directory WHERE symbol = ? AND trim(name) != '' AND name != symbol").get(trimmed)
+    ) {
+      this.rememberNames(await lookupStock([trimmed]));
+    }
+    const escaped = trimmed.replace(/\s/g, "").replace(/[\\%_]/g, "\\$&");
+    const escapedUpper = upper.replace(/\s/g, "").replace(/[\\%_]/g, "\\$&");
+    const assetClause =
+      assetFilter === "stock"
+        ? "length(symbol) = 6 AND symbol NOT GLOB '*[^0-9]*'"
+        : assetFilter === "coin"
+          ? "symbol LIKE 'KRW-%'"
+          : "((length(symbol) = 6 AND symbol NOT GLOB '*[^0-9]*') OR symbol LIKE 'KRW-%')";
+    const krwCandidate = upper.startsWith("KRW-") ? upper : `KRW-${upper}`;
+    const matches = this.sqlite.prepare(`SELECT symbol, name, market FROM symbol_directory
+      WHERE ${assetClause}
+        AND (replace(name, ' ', '') LIKE ? ESCAPE '\\' OR upper(symbol) LIKE ? ESCAPE '\\')
+      ORDER BY CASE
+        WHEN upper(symbol) = ? OR upper(symbol) = ? OR name = ? THEN 0
+        WHEN upper(symbol) LIKE ? ESCAPE '\\' THEN 1
+        ELSE 2
+      END, name, symbol LIMIT 30`)
+      .all(
+        `%${escaped}%`,
+        `%${escapedUpper}%`,
+        upper,
+        krwCandidate,
+        trimmed,
+        `KRW-${escapedUpper}%`,
+      ) as SymbolDirectoryEntry[];
+    if (matches.length === 0) {
+      if (assetFilter !== "coin" && validStockCode(trimmed)) {
+        return [{ symbol: trimmed, name: trimmed, market: "" }];
+      }
+      if (assetFilter !== "stock" && validCoinSymbol(upper)) {
+        return [{ symbol: upper, name: upper, market: "UPBIT" }];
+      }
+    }
+    return matches;
   }
 
   list(ownerId: string): SymbolLibrary {

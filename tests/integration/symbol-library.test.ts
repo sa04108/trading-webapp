@@ -72,4 +72,36 @@ describe("종목 사전과 개인 목록", () => {
     expect(pruned.recent[0]?.symbol).toBe("100030");
     expect(pruned.favorites.map((s) => s.symbol)).toEqual([stock.symbol]);
   });
+
+  // 기존 주식 전용 검사는 업비트 원화 코인 등록·검색 분리 계약을 다루지 않는다.
+  it("업비트 원화 코인의 관심·최근 조회와 주식/코인 분리 검색을 지원한다", async () => {
+    const { app, service } = fixture();
+    service.rememberNames([stock]);
+    service.rememberCoins([
+      { market: "KRW-BTC", koreanName: "비트코인" },
+      { market: "KRW-ETH", koreanName: "이더리움" },
+    ]);
+    const patch = (symbol: string, body: object) =>
+      app.inject({ method: "PATCH", url: `/symbols/library/${symbol}`, headers: { authorization: "alice" }, payload: body });
+
+    expect((await patch("KRW-BTC", { favorite: true, viewed: true })).statusCode).toBe(200);
+    expect((await patch("BTC-ETH", { favorite: true })).statusCode).toBe(400);
+
+    const lib = service.list("alice");
+    expect(lib.favorites).toEqual([{ symbol: "KRW-BTC", name: "비트코인", market: "UPBIT" }]);
+    expect(lib.recent).toEqual([{ symbol: "KRW-BTC", name: "비트코인", market: "UPBIT" }]);
+
+    // 기존 주식 전용 search()는 코인을 섞지 않는다.
+    expect(await service.search("비트", async () => [])).toEqual([]);
+    expect(await service.searchAll("비트", "all", async () => [])).toEqual([
+      { symbol: "KRW-BTC", name: "비트코인", market: "UPBIT" },
+    ]);
+    expect(await service.searchAll("btc", "coin", async () => [])).toEqual([
+      { symbol: "KRW-BTC", name: "비트코인", market: "UPBIT" },
+    ]);
+    expect(await service.searchAll("한미", "coin", async () => [])).toEqual([]);
+    expect(await service.searchAll("한미", "stock", async () => [])).toEqual([
+      { symbol: "042700", name: "한미반도체", market: "KOSPI" },
+    ]);
+  });
 });
