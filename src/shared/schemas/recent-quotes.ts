@@ -125,3 +125,43 @@ export function mergeQuoteBarPages(pages: readonly QuoteCandlesResponse[]): Quot
   }
   return [...byTime.values()].sort((a, b) => a.timeMs - b.timeMs);
 }
+
+const COMPACT_PRICE_THRESHOLD = 10_000_000;
+const COMPACT_UNITS: readonly [number, string][] = [
+  [1_000_000_000_000, "T"],
+  [1_000_000_000, "B"],
+  [1_000_000, "M"],
+  [1_000, "K"],
+];
+
+function trimTrailingZeros(fixed: string): string {
+  return fixed.replace(/\.?0+$/, "");
+}
+
+/**
+ * 차트 가격 축 포맷터.
+ * 천만원(8자리, 10,000,000) 이상이면 1000단위 축약 표기(M/B/T 등)를 적용하고,
+ * 미만은 자릿수에 맞춘 일반 숫자 표기를 반환한다.
+ */
+export function formatCompactChartPrice(value: number): string {
+  if (!Number.isFinite(value)) return "";
+  const abs = Math.abs(value);
+  if (abs >= COMPACT_PRICE_THRESHOLD) {
+    const sign = value < 0 ? "-" : "";
+    for (const [unit, suffix] of COMPACT_UNITS) {
+      if (abs >= unit) {
+        return `${sign}${trimTrailingZeros((abs / unit).toFixed(2))}${suffix}`;
+      }
+    }
+  }
+  const maxFrac = abs >= 1000 ? 0 : abs >= 100 ? 1 : abs >= 1 ? 2 : 4;
+  return new Intl.NumberFormat("ko-KR", { maximumFractionDigits: maxFrac }).format(value);
+}
+
+/** 전봉 종가 대비 현재 봉 종가의 등락률(%)을 계산한다. 첫 봉이거나 기준가가 0 이하면 null. */
+export function computeBarChangePct(bars: readonly QuoteBar[], index: number): number | null {
+  if (index <= 0 || index >= bars.length) return null;
+  const prevClose = bars[index - 1]!.close;
+  if (!Number.isFinite(prevClose) || prevClose <= 0) return null;
+  return ((bars[index]!.close - prevClose) / prevClose) * 100;
+}

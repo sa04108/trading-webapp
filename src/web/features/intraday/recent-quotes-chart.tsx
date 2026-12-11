@@ -16,6 +16,8 @@ import { useTheme } from "next-themes";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api-client";
 import {
+  computeBarChangePct,
+  formatCompactChartPrice,
   getQuoteAssetType,
   mergeQuoteBarPages,
   type QuoteBar,
@@ -96,14 +98,14 @@ export function RecentQuotesChart({ symbol, timeframe }: RecentQuotesChartProps)
   const chartRef = useRef<IChartApi | null>(null);
   const candlesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
-  const barBySecRef = useRef<Map<number, QuoteBar>>(new Map());
+  const barIndexBySecRef = useRef<Map<number, number>>(new Map());
   const prevFirstTimeRef = useRef<number | null>(null);
   const prevLengthRef = useRef<number>(0);
   const hasMoreRef = useRef(false);
   const fetchingNextRef = useRef(false);
   const fetchNextRef = useRef<() => void>(() => {});
 
-  const [hoveredBar, setHoveredBar] = useState<QuoteBar | null>(null);
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const valid = getQuoteAssetType(symbol) !== null;
 
   const query = useInfiniteQuery({
@@ -141,8 +143,8 @@ export function RecentQuotesChart({ symbol, timeframe }: RecentQuotesChartProps)
     if (!element) return;
     prevFirstTimeRef.current = null;
     prevLengthRef.current = 0;
-    barBySecRef.current = new Map();
-    setHoveredBar(null);
+    barIndexBySecRef.current = new Map();
+    setHoveredIndex(null);
 
     const background = dark ? "#0a0a0a" : "#ffffff";
     const foreground = dark ? "#a3a3a3" : "#737373";
@@ -188,7 +190,7 @@ export function RecentQuotesChart({ symbol, timeframe }: RecentQuotesChartProps)
       borderDownColor: "#3b82f6",
       wickUpColor: "#ef4444",
       wickDownColor: "#3b82f6",
-      priceFormat: { type: "price", precision: 0, minMove: 1 },
+      priceFormat: { type: "custom", formatter: formatCompactChartPrice, minMove: 1 },
     });
     const volume = chart.addSeries(
       HistogramSeries,
@@ -204,8 +206,8 @@ export function RecentQuotesChart({ symbol, timeframe }: RecentQuotesChartProps)
 
     const onCrosshair = (param: Parameters<Parameters<typeof chart.subscribeCrosshairMove>[0]>[0]) => {
       const data = param.seriesData.get(candles) as CandlestickData<Time> | undefined;
-      const bar = data && typeof data.time === "number" ? barBySecRef.current.get(data.time) : undefined;
-      setHoveredBar(bar ?? null);
+      const idx = data && typeof data.time === "number" ? barIndexBySecRef.current.get(data.time) : undefined;
+      setHoveredIndex(idx ?? null);
     };
     const onRangeChange = (range: { from: number; to: number } | null) => {
       if (!range) return;
@@ -244,7 +246,7 @@ export function RecentQuotesChart({ symbol, timeframe }: RecentQuotesChartProps)
     const volume = volumeRef.current;
     if (!chart || !candles || !volume) return;
 
-    barBySecRef.current = new Map(bars.map((bar) => [Math.floor(bar.timeMs / 1000), bar]));
+    barIndexBySecRef.current = new Map(bars.map((bar, index) => [Math.floor(bar.timeMs / 1000), index]));
 
     if (bars.length === 0) {
       candles.setData([]);
@@ -255,7 +257,9 @@ export function RecentQuotesChart({ symbol, timeframe }: RecentQuotesChartProps)
     }
 
     const fmt = priceFormatForBars(bars);
-    candles.applyOptions({ priceFormat: { type: "price", precision: fmt.precision, minMove: fmt.minMove } });
+    candles.applyOptions({
+      priceFormat: { type: "custom", formatter: formatCompactChartPrice, minMove: fmt.minMove },
+    });
 
     const prevRange = chart.timeScale().getVisibleLogicalRange();
     const prevFirstTime = prevFirstTimeRef.current;
@@ -297,7 +301,14 @@ export function RecentQuotesChart({ symbol, timeframe }: RecentQuotesChartProps)
     prevLengthRef.current = bars.length;
   }, [bars]);
 
-  const displayed = hoveredBar ?? bars[bars.length - 1] ?? null;
+  const displayedIndex =
+    hoveredIndex !== null && hoveredIndex < bars.length
+      ? hoveredIndex
+      : bars.length > 0
+        ? bars.length - 1
+        : -1;
+  const displayed = displayedIndex >= 0 ? bars[displayedIndex]! : null;
+  const displayedChangePct = displayedIndex >= 0 ? computeBarChangePct(bars, displayedIndex) : null;
   const isCalendar = timeframe === "1d" || timeframe === "1w" || timeframe === "1mo";
   const loading = query.isLoading || query.isFetchingNextPage;
 
@@ -328,6 +339,20 @@ export function RecentQuotesChart({ symbol, timeframe }: RecentQuotesChartProps)
           <span>
             종 <strong className="font-medium text-foreground">{formatBarPrice(displayed.close)}</strong>
           </span>
+          {displayedChangePct !== null && (
+            <strong
+              className={
+                displayedChangePct > 0
+                  ? "font-medium text-gain"
+                  : displayedChangePct < 0
+                    ? "font-medium text-loss"
+                    : "font-medium text-muted-foreground"
+              }
+            >
+              {displayedChangePct > 0 ? "+" : ""}
+              {displayedChangePct.toFixed(2)}%
+            </strong>
+          )}
           <span>
             거래량 <strong className="font-medium text-foreground">{formatVolume(displayed.volume)}</strong>
           </span>

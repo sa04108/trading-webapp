@@ -10,6 +10,8 @@ import {
 } from "../../src/server/modules/market-data/application/recent-quotes-service.js";
 import { registerRecentQuotesRoutes } from "../../src/server/modules/market-data/presentation/recent-quotes-routes.js";
 import {
+  computeBarChangePct,
+  formatCompactChartPrice,
   mergeQuoteBarPages,
   resolveInitialQuoteSymbol,
   type QuoteBar,
@@ -260,5 +262,24 @@ describe("최근 시세 API 및 집계 계약", () => {
     expect(aggregateQuoteBars([wed, mon], "1w")).toEqual([
       { timeMs: Date.parse("2026-12-07T00:00:00+09:00"), open: 100, high: 120, low: 95, close: 115, volume: 30 },
     ]);
+  });
+
+  it("가격이 천만원(8자리) 이상일 때만 K/M/B/T 축약 표기를 적용하고 전봉 대비 종가 등락률을 계산한다", () => {
+    expect(formatCompactChartPrice(9_999_999)).toBe("9,999,999");
+    expect(formatCompactChartPrice(10_000_000)).toBe("10M");
+    expect(formatCompactChartPrice(142_850_000)).toBe("142.85M");
+    expect(formatCompactChartPrice(1_250_000_000)).toBe("1.25B");
+    expect(formatCompactChartPrice(1_500_000_000_000)).toBe("1.5T");
+    expect(formatCompactChartPrice(71_400)).toBe("71,400");
+    expect(formatCompactChartPrice(0.5825)).toBe("0.5825");
+
+    const bars: QuoteBar[] = [
+      { timeMs: 1, open: 100, high: 105, low: 95, close: 100, volume: 10 },
+      { timeMs: 2, open: 100, high: 108, low: 99, close: 105, volume: 12 },
+      { timeMs: 3, open: 105, high: 105, low: 98, close: 99.75, volume: 15 },
+    ];
+    expect(computeBarChangePct(bars, 0)).toBeNull();
+    expect(computeBarChangePct(bars, 1)).toBeCloseTo(5.0, 5);
+    expect(computeBarChangePct(bars, 2)).toBeCloseTo(-5.0, 5);
   });
 });
