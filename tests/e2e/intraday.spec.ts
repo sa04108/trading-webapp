@@ -179,7 +179,7 @@ test("수집 폴링은 차트와 스크롤을 유지하고 사용자 조회는 �
     const bars = Array.from({ length: 150 }, (_, i) => ({ endMs: at + i * 300000, open: price + i, high: price + i + 20, low: price + i - 20, close: price + i + 10, volume: 1000 + i }));
     return route.fulfill({ json: { symbol: stock.symbol, timeframe, bars, revision: `chart-${requests.length}`, gaps: [], totalBars: bars.length, truncated: false } });
   });
-  await page.goto("/datasets/intraday?symbol=005930");
+  await page.goto("/datasets/chart?symbol=005930");
   const status = page.getByRole("status", { name: "분봉 수집 상태" });
   await expect(status).toHaveText(/수집 대기/);
   await expect(page.getByText("71,159원", { exact: true })).toBeVisible();
@@ -285,7 +285,7 @@ test("수집과 준비 실패를 각 화면에서 확인한다", async ({ page }
     collected = true;
     return route.fulfill({ json: collection });
   });
-  await page.goto("/datasets/intraday");
+  await page.goto("/datasets/chart");
   await page.getByLabel("종목 검색 (이름 또는 6자리 코드)").fill("005930");
   await page.getByRole("button", { name: /삼성전자 005930/ }).click();
   await expect(page.getByRole("tab", { name: "관심 종목" })).toHaveAttribute("aria-selected", "true");
@@ -303,7 +303,7 @@ test("수집과 준비 실패를 각 화면에서 확인한다", async ({ page }
   await expect(page.getByText("분봉 데이터 수집을 시작했습니다.")).toBeVisible();
   await expect(page.getByRole("button", { name: "작업 보기" })).toBeVisible();
   await expect(page.getByText("수집 연결 실패")).toHaveCount(0);
-  await expect(page).toHaveURL(/\/datasets\/intraday/);
+  await expect(page).toHaveURL(/\/datasets\/chart/);
   await expect(page.getByRole("button", { name: "수집 취소" })).toHaveCount(0);
 
   // 기존 실패 화면 검사만으로는 응답 대기·준비·계산 중 피드백의 누락을 잡을 수 없다.
@@ -412,7 +412,7 @@ test("데이터 있는 종목 탭은 보관된 종목만 갱신순으로 보여�
     });
   });
 
-  await page.goto("/datasets/intraday");
+  await page.goto("/datasets/chart");
   const favoritesTab = page.getByRole("tab", { name: "관심 종목" });
   const recentTab = page.getByRole("tab", { name: "최근 조회 종목" });
   const storedTab = page.getByRole("tab", { name: "데이터 있는 종목" });
@@ -445,7 +445,7 @@ test("데이터 있는 종목 탭은 보관된 종목만 갱신순으로 보여�
   expect(infoCalls).toBe(1);
 
   await itemButtons.nth(0).click();
-  await expect(page).toHaveURL(/\/datasets\/intraday\?symbol=000660$/);
+  await expect(page).toHaveURL(/\/datasets\/chart\?symbol=000660$/);
   await expect(page.getByRole("heading", { name: "SK하이닉스", exact: true })).toBeVisible();
   await expect(page.getByText(/보관 범위:.*1,200개/)).toBeVisible();
 

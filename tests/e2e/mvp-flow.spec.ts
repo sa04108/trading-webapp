@@ -19,8 +19,6 @@ const PERIOD = { from: '2026-01-05', to: '2026-03-26' };
 /** KOSPI 상위 1종목만 — 900010(상장폐지예정1호)은 시가총액이 더 낮아 순위 밖으로 빠진다 */
 const TOP_N = 1;
 
-/** 기간 전체 동기화가 완료되고 미리보기를 갱신할 때까지의 상한. */
-const BACKFILL_WAIT_TIMEOUT_MS = 150_000;
 /** 실제 시장 데이터와 자본변동 준비 작업의 완료 대기 상한. */
 const PREPARATION_WAIT_TIMEOUT_MS = 200_000;
 
@@ -43,18 +41,8 @@ async function waitForDurablePreparation(
 }
 
 /**
- * 위저드 유니버스 단계 — [미리보기] 를 누르고, ① durable 준비 작업(202)이 시작되면
- * `waitForDurablePreparation` 으로 완료를 기다리고, ② 그 결과에 리밸런스 날짜가
- * 아직 커버되지 않았다는 경고가 뜨면 [기간 전체 동기화] 로 기간 전체
- * (period.from~to)를 채운다(Task 4, 스펙 2026-08-06). 서버가 백그라운드 백필을
- * 돌리는 동안 컴포넌트가 `GET /symbol-master/coverage` 를 폴링하고, 백필이 끝나면
- * 같은 params 로 미리보기를 자동으로 다시 던진다(universe-rule-step.tsx
- * `syncFullPeriod`) — 그 응답을 기다리면 버튼이 사라진(=기간 전체가 커버된) 상태로
- * 정리된다.
- *
- * 이미 같은 기간을 동기화해 둔 뒤(예: 이 파일의 재무 게이트 시나리오가 앞선 시나리오와
- * 같은 PERIOD 를 쓴다) 다시 부르면 202도, 경고도 뜨지 않아 아무 것도 누르지 않고
- * 끝난다 — 그래서 두 시나리오가 이 함수를 그대로 공유해도 안전하다.
+ * 위저드 유니버스 단계 — [미리보기] 를 누르고, durable 준비 작업(202)이 시작되면
+ * `waitForDurablePreparation` 으로 완료를 기다린다.
  */
 async function previewAndSyncUniverse(page: Page): Promise<void> {
   const initialPreview = page.waitForResponse(
@@ -64,29 +52,6 @@ async function previewAndSyncUniverse(page: Page): Promise<void> {
   await page.getByRole('button', { name: '미리보기' }).click();
   const first = await initialPreview;
   await waitForDurablePreparation(page, first);
-
-  // 클릭 직후 count() 는 자동 대기하지 않는다 — 응답이 아직 안 온 시점의 DOM(버튼 0개)
-  // 을 그대로 읽으면 실제로는 곧 뜨는데도 없는 것으로 판정해 버린다. 위에서 이미
-  // (durable 작업이 있었다면) 그 완료 응답까지 기다렸으므로 여기서는 곧바로 확인한다.
-  const fullSync = page.getByRole('button', { name: '기간 전체 동기화' });
-  if ((await fullSync.count()) === 0) return;
-
-  const previewRefreshed = page.waitForResponse(
-    (resp) =>
-      resp.url().includes('/backtests/universe-preview') && resp.request().method() === 'POST',
-    { timeout: BACKFILL_WAIT_TIMEOUT_MS },
-  );
-  await fullSync.click();
-  await previewRefreshed;
-  // 백필이 끝나면 컴포넌트가 미리보기를 다시 던지는데, 리밸런스 날짜가 휴장일이면
-  // (재구성 앵커가 백필 구간 밖이라) 그 재미리보기에도 uncoveredDates 가 남을 수
-  // 있다 — 그러면 syncFullPeriod 가 남은 날짜만 개별 소급(ensureTradingDay)한 뒤
-  // 한 번 더 미리보기를 던진다(universe-rule-step.tsx). `previewRefreshed` 는 그
-  // 여러 번 중 **첫 응답**에서 끝나므로, 버튼이 실제로 사라지기까지는 그 추가
-  // 왕복만큼 더 걸릴 수 있다 — 기본 5초 재시도로는 빠듯해 넉넉히 잡는다.
-  await expect(page.getByRole('button', { name: '기간 전체 동기화' })).toHaveCount(0, {
-    timeout: 30_000,
-  });
 }
 
 /** 완료 배지 대신 실제 작업 상태와 완료 결과 화면을 함께 확인한다. */
@@ -507,7 +472,7 @@ test('mobile layout has no horizontal scroll on core screens (스펙 §38)', asy
   // /backtests/new/strategy 가 목록에 있는 이유: 단계 버튼 6개를 3열 × 2행으로 깔면서
   // 44px 터치 영역을 지킨다 — 390px 에서 가장 먼저 넘칠 화면이 여기다.
   // '/datasets/master' 는 타임라인 슬라이더의 모바일 폭을 확인한다.
-  for (const path of ['/', '/backtests', '/backtests/new/strategy', '/datasets/master', '/settings']) {
+  for (const path of ['/', '/backtests', '/backtests/new/strategy', '/datasets/chart', '/settings']) {
     await page.goto(path);
     await page.waitForLoadState('networkidle');
     const overflow = await page.evaluate(

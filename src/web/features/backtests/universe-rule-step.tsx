@@ -28,13 +28,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { api, ApiError, apiErrorMessage, postJson, postJsonWithStatus } from "@/lib/api-client";
+import { api, ApiError, apiErrorMessage, postJsonWithStatus } from "@/lib/api-client";
 import { rebalanceIntervalFitsPeriod } from "../../../shared/schemas/rebalance-interval.js";
 import type {
   RebalanceInterval,
   UniverseRule,
 } from "../../../shared/schemas/universe-rule.js";
-import type { SymbolMasterCoverageDto } from "../../../shared/schemas/symbol-master.js";
 import {
   PreparationProgress,
   preparationStatusDescription,
@@ -266,14 +265,6 @@ export function UniverseRuleStep({
   onPreviewResolved,
 }: UniverseRuleStepProps) {
   const queryClient = useQueryClient();
-  // 백테스트는 기간 안 모든 거래일의 봉을 쓴다 — 리밸런스 날짜만 동기화해서는
-  // 부족하다(Task 4, 스펙 2026-08-06). 그래서 이 화면은 날짜별 순차 동기화 대신
-  // 백그라운드 백필(SymbolMasterBackfill)을 기간 전체(period.from~to)로 시작시키고
-  // coverage 의 backfill 상태를 폴링해 진행을 보여준다 — 2년이면 캘린더 730일이라
-  // 포그라운드 루프로 돌리면 몇 분 걸린다.
-  const [backfillRunning, setBackfillRunning] = useState(false);
-  const [backfillCursor, setBackfillCursor] = useState<string | null>(null);
-  const [backfillError, setBackfillError] = useState<string | null>(null);
   const [rebalanceIntervalText, setRebalanceIntervalText] = useState(() =>
     String(value.rebalanceInterval.value),
   );
@@ -445,17 +436,7 @@ export function UniverseRuleStep({
     liveJob,
   );
 
-  /**
-   * "기간 전체 동기화" 버튼의 주 해결책 조건 — uncoveredDates(리밸런스 날짜만) 뿐
-   * 아니라 periodCovered(기간 전체)·missingCandleSymbols(봉 없는 종목)도 본다.
-   * 리밸런스 날짜는 다 커버됐는데 그 사이 평일의 KRX 일봉이 비어 있으면
-   * uncoveredDates 는 빈 배열이라 이 버튼이 사라지고, 봉 없는 종목에 남는 유일한
-   * 선택지가 증권사 동기화뿐이 된다 — 상장폐지 종목은 증권사가 모르므로 반드시
-   * 404 로 실패한다(운영 버그). 조건을 넓혀 이 버튼이 항상 먼저 뜨게 한다.
-   */
-  // 기간을 이미 다 채웠으면 이 버튼을 내리다 — 다시 눌러도 수집할 날짜가 없어
-  // 아무 일도 일어나지 않는다. 그 상태로 남은 종목은 KRX 에도 데이터가 없다는 뜻이라
-  // 아래 별도 안내가 맡는다.
+  /** 기간 중 미수집 날짜가 남아 있는지 본다. */
   const fullSyncNeeded =
     preview !== null &&
     (preview.uncoveredDates.length > 0 || !preview.periodCovered);
@@ -471,141 +452,10 @@ export function UniverseRuleStep({
   // 기간을 이미 다 커버했는데도(periodCovered) 여전히 봉이 없는 종목이
   // 남아 있는지 본다. 그렇다면 KRX 에도 그 종목의 일봉이 없다는 뜻이다
   // (증권사 동기화는 D-041 로 제거됐다) — 안내 알림만 보여준다.
-  // 기간이 아직 미커버인 동안은 이 알림을 띄우지 않는다.
-  // "기간 전체 동기화"부터 먼저 시도해야 하기 때문이다.
   const missingCandlesAfterFullSync =
     preview !== null &&
     preview.periodCovered &&
     preview.missingCandleSymbols.length > 0;
-
-  /**
-   * 지금 도는(또는 방금 끝난) 백필의 대상 구간이 이 화면이 요청한 period.from~to 를
-   * 전부 덮는지 본다. `targetStartDate` 가 null 이면 그 백필 자체가 없던 것이므로
-   * false 다. `targetEndDate` 가 null 이면 toDate 없이(오늘까지) 시작한 백필이라는
-   * 뜻이라 위쪽은 항상 덮인 것으로 본다.
-   */
-  const backfillCoversRequestedPeriod = (
-    targetStartDate: string | null,
-    targetEndDate: string | null,
-  ): boolean =>
-    targetStartDate !== null &&
-    targetStartDate <= period.from &&
-    (targetEndDate === null || targetEndDate >= period.to);
-
-  /**
-   * `POST /symbol-master/backfill` 로 기간 전체(period.from~to) 백필을 시작시키고,
-   * `GET /symbol-master/coverage` 의 backfill 상태가 RUNNING 이 아닐 때까지 폴링한다.
-   *
-   * 백필은 서버 쪽 단일 백그라운드 러너다 — 이미 다른 백필이 RUNNING 이면 이 호출은
-   * 새로 시작하지 않고 그 진행 상황에 편승한다(symbol-master-backfill.ts start() 참고).
-   * coverage 가 대상 구간(targetStartDate/targetEndDate)을 함께 주므로, 편승 중인
-   * 진행이 이 화면이 요청한 기간을 덮지 못하면(다른 화면·스케줄러가 다른 범위를
-   * 돌리는 중이면) 그 사실을 바로 알린다 — 그러지 않으면 사용자는 이유를 모른 채
-   * "버튼이 다시 나타남"만 보게 된다(리뷰 finding). 편승 자체를 큐잉으로 막지는
-   * 않는다 — 그 백필이 끝나면 버튼을 다시 눌러 이어가면 된다.
-   *
-   * BUDGET_EXHAUSTED 로 멈추면 오류로 안내한다 — 버튼을 다시 누르면(보통 다음날 예산이
-   * 리셋된 뒤) 이어서 시도할 수 있다.
-   *
-   * 백필이 온전히 끝났어도(IDLE) 리밸런스 날짜가 하나 이상 여전히 uncoveredDates 로
-   * 남을 수 있다 — `period.from` 자체가 휴장일이면 그 직전 거래일(재구성 앵커)이
-   * 백필 요청 구간(`period.from`~`period.to`) 밖이라 이번 백필이 닿지 않기 때문이다
-   * (symbol-master-service.ts `effectiveTradingDateWithinCoverage` 는 "같은 커버
-   * 구간 안"에서만 앵커를 찾는다). 그 소급은 원래 `ensureTradingDay`(`POST
-   * /symbol-master/sync`)의 책임이므로, 남은 날짜만 그 경로로 개별 보정한 뒤 다시
-   * 미리보기한다 — 리밸런스 날짜 수만큼만 추가로 들어 대량 백필과 비용이 겹치지 않는다.
-   */
-  const syncFullPeriod = async (): Promise<void> => {
-    setBackfillError(null);
-    setBackfillRunning(true);
-    setBackfillCursor(null);
-    let backfillCompleted = false;
-
-    try {
-      await postJson<unknown>("/symbol-master/backfill", {
-        fromDate: period.from,
-        toDate: period.to,
-      });
-
-      let status = (
-        await api<SymbolMasterCoverageDto>("/symbol-master/coverage")
-      ).backfill;
-      while (status.state === "RUNNING") {
-        if (
-          !backfillCoversRequestedPeriod(
-            status.targetStartDate,
-            status.targetEndDate,
-          )
-        ) {
-          setBackfillError(
-            "다른 구간 수집이 진행 중입니다 — 끝나면 다시 눌러 주세요.",
-          );
-          return; // finally 에서 backfillRunning 을 내린다 — 이 진행은 우리 요청이 아니므로 재미리보기도 하지 않는다.
-        }
-        setBackfillCursor(status.cursorDate);
-        await new Promise((resolve) => setTimeout(resolve, 1_000));
-        status = (await api<SymbolMasterCoverageDto>("/symbol-master/coverage"))
-          .backfill;
-      }
-
-      if (status.state === "BUDGET_EXHAUSTED") {
-        setBackfillError(
-          `오늘 수집 한도에 도달했습니다 (진행: ${status.cursorDate ?? "?"}) — 잠시 후 다시 시도하세요`,
-        );
-      } else if (status.state === "FAILED") {
-        setBackfillError(status.error ?? "기간 동기화에 실패했습니다");
-      } else {
-        backfillCompleted = true;
-      }
-    } catch (error) {
-      setBackfillError(
-        error instanceof ApiError
-          ? error.message
-          : "기간 동기화에 실패했습니다",
-      );
-    } finally {
-      setBackfillRunning(false);
-    }
-
-    await queryClient.invalidateQueries({ queryKey: ["symbol-master"] });
-    if (resolved === null) return;
-
-    // 부분 진행(BUDGET_EXHAUSTED·FAILED)이었어도 다시 물어야 남은 미커버 날짜가
-    // 정확히 추려진다 — 다만 그 경우 아래 소급 보정은 시도하지 않는다: 방금 KRX
-    // 예산이 바닥났거나 실패한 상태에서 날짜마다 추가 소급 호출을 걸면 같은 이유로
-    // 다시 실패할 뿐이고, 이미 뜬 backfillError 로 원인은 충분히 안내된다.
-    if (!backfillCompleted) {
-      runPreview(resolved.params);
-      return;
-    }
-
-    let refreshed: UniversePreviewStartResponse;
-    try {
-      refreshed = await previewMutation.mutateAsync({ params: resolved.params });
-    } catch {
-      return; // previewMutation.isError 알림이 이미 안내한다
-    }
-    if (
-      refreshed.kind !== "READY" ||
-      refreshed.preview.uncoveredDates.length === 0
-    )
-      return;
-
-    try {
-      for (const date of refreshed.preview.uncoveredDates) {
-        await postJson("/symbol-master/sync", { date });
-      }
-    } catch (error) {
-      setBackfillError(
-        error instanceof ApiError
-          ? error.message
-          : "남은 리밸런스 날짜를 소급하지 못했습니다",
-      );
-      return;
-    }
-    await queryClient.invalidateQueries({ queryKey: ["symbol-master"] });
-    runPreview(resolved.params);
-  };
 
   return (
     <div className="space-y-3">
@@ -866,43 +716,15 @@ export function UniverseRuleStep({
         <Alert variant="destructive" role="alert">
           <AlertDescription className="space-y-2">
             <p>
-              {fullSyncReason(preview)} 기간 전체를 동기화해야 미리보기를 완성할
-              수 있습니다 — 봉이 없는 종목이 있을 때 먼저 시도할 방법입니다.
+              {fullSyncReason(preview)} 미리보기를 다시 실행해 기간 데이터
+              준비를 완료해 주세요.
             </p>
             {preview.uncoveredDates.length > 0 ? (
               <p className="text-xs tabular-nums">
                 {preview.uncoveredDates.join(", ")}
               </p>
             ) : null}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={backfillRunning}
-              onClick={() => void syncFullPeriod()}
-            >
-              {backfillRunning
-                ? backfillCursor
-                  ? `동기화 중… ${backfillCursor}`
-                  : "동기화 중…"
-                : "기간 전체 동기화"}
-            </Button>
-            {backfillRunning ? (
-              <p className="text-xs">
-                동기화는 서버에서 진행되므로 화면을 나가거나 브라우저를 닫아도
-                계속됩니다. 나중에 돌아와서 미리보기를 다시 누르면 그 사이
-                수집된 데이터가 반영됩니다.
-              </p>
-            ) : null}
           </AlertDescription>
-        </Alert>
-      ) : null}
-
-      {/* 429/503(쿼터·미설정)·예산 소진 같은 백필 실패가 조용히 묻히지 않게 previewMutation 과
-          같은 방식으로 보여준다 (리뷰 fix) */}
-      {backfillError !== null ? (
-        <Alert variant="destructive" role="alert">
-          <AlertDescription>{backfillError}</AlertDescription>
         </Alert>
       ) : null}
 

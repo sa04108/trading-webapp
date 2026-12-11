@@ -279,7 +279,7 @@ export function createContainer(
         body:
           `${event.message}\n` +
           `${event.usageDateKst} (KST) 기록 호출 수: ${event.callsUsed.toLocaleString("ko-KR")}회`,
-        link: event.api === "KRX" ? "/datasets/master" : null,
+        link: null,
       });
     },
   });

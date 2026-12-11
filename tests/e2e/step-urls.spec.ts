@@ -347,8 +347,8 @@ test('제출 화면 URL 을 직접 열면 검토를 거치도록 되돌린다', 
 test('모르는 데이터 하위 경로도 기본 구획으로 이어진다', async ({ page }) => {
   await login(page);
 
-  // 알 수 없는 자식 경로는 종목 마스터 기본 화면으로 복구한다.
+  // 알 수 없는 자식 경로는 차트 기본 화면으로 복구한다.
   await page.goto('/datasets/symbols');
-  await expect(page).toHaveURL(/\/datasets\/master$/);
-  await expect(page.getByRole('checkbox', { name: '자동 동기화(KRX)' })).toBeVisible();
+  await expect(page).toHaveURL(/\/datasets\/chart$/);
+  await expect(page.getByRole('link', { name: '차트' })).toBeVisible();
 });
