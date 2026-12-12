@@ -8,6 +8,7 @@ function fixture() {
   const app = Fastify();
   const service = {
     snapshot: vi.fn(() => ({ revision: 3 })),
+    events: vi.fn(() => ({ events: [], nextCursor: null, hasMore: false, counts: { total: 0, info: 0, warning: 0, error: 0 } })),
     artifacts: vi.fn(() => []),
     source: vi.fn(async (id: string) => ({ id })),
     quote: vi.fn(async (symbol: string) => ({ symbol, price: 1000, timestampMs: 123 })),
@@ -126,6 +127,27 @@ describe("거래 경로 인증과 요청 계약", () => {
     const source = await app.inject({ method: "GET", url: "/trading/source/job-123", headers: auth });
     expect(source.statusCode).toBe(200);
     expect(service.source).toHaveBeenCalledWith("job-123");
+    await app.close();
+  });
+  it("이벤트 목록 경로는 인증과 커서·건수·심각도 쿼리 계약을 검증한다", async () => {
+    const { app, service } = fixture();
+    expect((await app.inject({ method: "GET", url: "/trading/events" })).statusCode).toBe(401);
+    for (const query of ["cursor=0", "cursor=abc", "limit=0", "limit=101", "severity=DEBUG", "extra=1"]) {
+      expect((await app.inject({ method: "GET", url: `/trading/events?${query}`, headers: auth })).statusCode, query).toBe(400);
+    }
+    expect(service.events).not.toHaveBeenCalled();
+
+    const okDefault = await app.inject({ method: "GET", url: "/trading/events", headers: auth });
+    expect(okDefault.statusCode).toBe(200);
+    expect(service.events).toHaveBeenLastCalledWith({ cursor: undefined, limit: undefined, severities: undefined });
+
+    const okFiltered = await app.inject({
+      method: "GET",
+      url: "/trading/events?cursor=42&limit=25&severity=WARNING,ERROR",
+      headers: auth,
+    });
+    expect(okFiltered.statusCode).toBe(200);
+    expect(service.events).toHaveBeenLastCalledWith({ cursor: 42, limit: 25, severities: ["WARNING", "ERROR"] });
     await app.close();
   });
 });

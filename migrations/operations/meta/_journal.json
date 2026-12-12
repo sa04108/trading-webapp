@@ -288,6 +288,13 @@
       "when": 1796950000000,
       "tag": "0040_remove_oversold_rebound_strategy",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "6",
+      "when": 1797074000000,
+      "tag": "0041_trading_events_slot_indexes",
+      "breakpoints": true
     }
   ]
 }

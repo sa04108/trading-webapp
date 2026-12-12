@@ -1506,4 +1506,76 @@ describe("실매매 전략 생명주기", () => {
     expect(f.service.snapshot().orders).toEqual([]);
     expect(f.notify).toHaveBeenCalledTimes(1);
   });
+
+  it("스냅샷은 최근 10건 미리보기와 전체 건수를 반환하고, 이벤트 조회는 커서·심각도 필터·슬롯 격리와 복합 인덱스를 만족한다", async () => {
+    const f = fixture(true);
+    await f.service.register(setup, f.service.snapshot().revision, "user");
+    const paperDepId = f.service.snapshot().deployment!.id;
+
+    // 기존 등록 이벤트 1건(INFO) 외에 다양한 심각도의 이벤트를 추가한다.
+    const insertEvent = f.database.sqlite.prepare(
+      "INSERT INTO trading_events(account_slot, deployment_id, actor, severity, message, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)",
+    );
+    const severities = ["INFO", "WARNING", "ERROR"] as const;
+    for (let i = 1; i <= 24; i += 1) {
+      const severity = severities[i % 3]!;
+      insertEvent.run(1, paperDepId, "system", severity, `paper-event-${i}`, 1_800_000_000_000 + i * 1_000);
+    }
+
+    // 실매매 배포 이벤트와 다른 슬롯 이벤트는 모의투자 조회·집계에서 제외되어야 한다.
+    f.database.sqlite
+      .prepare(
+        "INSERT INTO trading_deployments(id, slot, account_slot, mode, setup_json, name, version, status, created_at_ms, updated_at_ms, activity, return_base) VALUES (?, NULL, 1, 'LIVE', '{}', 'live', '1', 'INACTIVE', 1, 1, '', 1000000)",
+      )
+      .run("live-dep-id");
+    insertEvent.run(1, "live-dep-id", "system", "ERROR", "live-only-event", 1_800_000_999_000);
+    insertEvent.run(2, paperDepId, "system", "ERROR", "other-slot-event", 1_800_000_999_500);
+
+    // 1. 스냅샷 미리보기 상한(10건)과 심각도별 전체 건수 검증
+    const snap = f.service.snapshot();
+    expect(snap.events).toHaveLength(10);
+    expect(snap.events[0]!.message).toBe("paper-event-24");
+    expect(snap.events[9]!.message).toBe("paper-event-15");
+    // 등록 시 1건(INFO) + 루프 24건(각 8건씩) = 총 25건 (INFO 9, WARNING 8, ERROR 8)
+    expect(snap.eventCounts).toEqual({ total: 25, info: 9, warning: 8, error: 8 });
+
+    // 2. 커서 기반 전체 순회: 중복·누락 없이 최신순 25건
+    const walked: number[] = [];
+    let cursor: number | undefined;
+    let pageCount = 0;
+    while (true) {
+      const page = f.service.events({ cursor, limit: 8 });
+      pageCount += 1;
+      expect(page.counts).toEqual({ total: 25, info: 9, warning: 8, error: 8 });
+      walked.push(...page.events.map(e => e.id));
+      if (!page.hasMore) {
+        expect(page.nextCursor).toBeNull();
+        break;
+      }
+      expect(page.nextCursor).toBe(page.events[page.events.length - 1]!.id);
+      cursor = page.nextCursor!;
+    }
+    expect(pageCount).toBe(4);
+    expect(walked).toHaveLength(25);
+    expect(new Set(walked).size).toBe(25);
+    for (let i = 1; i < walked.length; i += 1) {
+      expect(walked[i]!).toBeLessThan(walked[i - 1]!);
+    }
+
+    // 3. 심각도 필터 검증 (counts는 필터와 무관하게 전체 건수 유지)
+    const errorsOnly = f.service.events({ severities: ["ERROR"], limit: 50 });
+    expect(errorsOnly.events).toHaveLength(8);
+    expect(errorsOnly.events.every(e => e.severity === "ERROR")).toBe(true);
+    expect(errorsOnly.hasMore).toBe(false);
+    expect(errorsOnly.counts).toEqual({ total: 25, info: 9, warning: 8, error: 8 });
+
+    const warnAndErr = f.service.events({ severities: ["WARNING", "ERROR"], limit: 10 });
+    expect(warnAndErr.events).toHaveLength(10);
+    expect(warnAndErr.hasMore).toBe(true);
+    expect(warnAndErr.events.every(e => e.severity === "WARNING" || e.severity === "ERROR")).toBe(true);
+
+    // 4. 마이그레이션 0041 복합 인덱스 존재 확인
+    const indexNames = (f.database.sqlite.prepare("PRAGMA index_list('trading_events')").all() as Array<{ name: string }>).map(r => r.name);
+    expect(indexNames).toEqual(expect.arrayContaining(["trading_events_slot_id", "trading_events_slot_severity_id"]));
+  });
 });

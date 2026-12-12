@@ -90,7 +90,13 @@ export const tradingEvents = sqliteTable("trading_events", {
   severity: text("severity").notNull(),
   message: text("message").notNull(),
   createdAtMs: integer("created_at_ms").notNull(),
-}, table => [index("trading_events_time").on(table.createdAtMs)]);
+}, table => [
+  index("trading_events_time").on(table.createdAtMs),
+  // 이벤트 목록은 계좌 슬롯별 최신순(id DESC) 커서로 읽는다. 보관 기간이 무제한이라 전체 스캔·정렬을 피하고 deploymentId 필터까지 인덱스에서 처리한다.
+  index("trading_events_slot_id").on(table.accountSlot, table.id, table.deploymentId),
+  // 심각도 필터 커서 조회와 심각도별 건수 집계(커버링 인덱스)용
+  index("trading_events_slot_severity_id").on(table.accountSlot, table.severity, table.id, table.deploymentId),
+]);
 
 /** 모의 잔고는 전략을 제거하거나 서버를 다시 시작해도 유지한다. */
 export const paperTradingAccount = sqliteTable("paper_trading_account", {
