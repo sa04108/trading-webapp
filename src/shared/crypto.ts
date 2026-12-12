@@ -164,10 +164,20 @@ export const cryptoExecutionSchema = z.object({
   maxParticipationPct: z.number().finite().min(0.5).max(100).default(10),
 });
 
+/** 코인 포트폴리오 백테스트 최대 총 봉 수 예산 (자식 프로세스 384MiB 메모리 한도 보호). */
+export const CRYPTO_PORTFOLIO_MAX_TOTAL_BARS = 600_000;
+
 const baseRequestFields = {
-  /** 1단계는 단일 종목 지정형이며 향후 2단계 하이브리드 확장을 위해 모드를 명시한다. */
-  mode: z.literal("SINGLE").default("SINGLE"),
+  /** 단일 종목(SINGLE) 또는 다종목 포트폴리오(PORTFOLIO) 실행 모드. */
+  mode: z.enum(["SINGLE", "PORTFOLIO"]).default("SINGLE"),
+  /** 단일 모드 대상 마켓. 포트폴리오 모드에서는 대표 마켓(보통 markets[0])을 기록한다. */
   market: cryptoMarketSchema,
+  /** 포트폴리오 모드 대상 마켓 목록(2~30개, 중복 불가). */
+  markets: z.array(cryptoMarketSchema).min(2).max(30).optional(),
+  /** 포트폴리오 동시 보유 최대 종목 수(기본 5). */
+  maxPositions: z.number().int().min(1).max(20).optional(),
+  /** 포트폴리오 종목당 최대 투입 비중(%)(기본 20). */
+  maxPositionWeightPct: z.number().finite().min(5).max(100).optional(),
   timeframe: cryptoTimeframeSchema,
   startDate: isoDateSchema,
   endDate: isoDateSchema,
@@ -239,11 +249,27 @@ function validateCryptoStrategyInvariants(input: RawCryptoBacktestInput, ctx: z.
       });
     }
   }
-  if (input.strategyId === "crypto-btc-rs-breakout") {
-    if (input.market === "KRW-BTC") {
+  if (input.mode === "PORTFOLIO") {
+    if (!input.markets || input.markets.length < 2) {
       ctx.addIssue({
         code: "custom",
-        path: ["market"],
+        path: ["markets"],
+        message: "포트폴리오 모드는 최소 2개 이상의 마켓을 지정해야 합니다",
+      });
+    } else if (new Set(input.markets).size !== input.markets.length) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["markets"],
+        message: "포트폴리오 마켓 목록에 중복 종목이 있습니다",
+      });
+    }
+  }
+  if (input.strategyId === "crypto-btc-rs-breakout") {
+    const targets = input.mode === "PORTFOLIO" && input.markets?.length ? input.markets : [input.market];
+    if (targets.includes("KRW-BTC")) {
+      ctx.addIssue({
+        code: "custom",
+        path: [input.mode === "PORTFOLIO" ? "markets" : "market"],
         message: "BTC 상대강도 돌파 전략은 KRW-BTC 외의 알트코인 마켓에서 사용할 수 있습니다",
       });
     }
@@ -276,8 +302,45 @@ export const cryptoBacktestRequestSchema = rawCryptoBacktestRequestSchema.superR
       message: `${input.timeframe} 백테스트 기간은 최대 ${maxDays.toLocaleString("ko-KR")}일입니다`,
     });
   }
+  if (input.mode === "PORTFOLIO" && input.markets?.length) {
+    const barsPerMarket = Math.ceil((Math.max(1, days) * 1440) / CRYPTO_TIMEFRAME_MINUTES[input.timeframe]);
+    if (barsPerMarket * input.markets.length > CRYPTO_PORTFOLIO_MAX_TOTAL_BARS) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["markets"],
+        message: `포트폴리오 총 봉 수가 한도(${CRYPTO_PORTFOLIO_MAX_TOTAL_BARS.toLocaleString("ko-KR")}봉)를 초과합니다. 종목 수나 기간을 줄이거나 더 긴 봉 주기를 선택하세요`,
+      });
+    }
+  }
   validateCryptoStrategyInvariants(input, ctx);
 });
+
+/** 요청에서 실제 실행 대상 마켓 목록을 반환한다. */
+export function cryptoRequestMarkets(
+  request: Pick<CryptoBacktestRequest, "mode" | "market" | "markets">,
+): string[] {
+  return request.mode === "PORTFOLIO" && request.markets?.length
+    ? [...request.markets]
+    : [request.market];
+}
+
+/** DB 저장용 대표 마켓 키를 반환한다. */
+export function cryptoStoredMarketKey(
+  request: Pick<CryptoBacktestRequest, "mode" | "market" | "markets">,
+): string {
+  return request.mode === "PORTFOLIO" && request.markets?.length
+    ? `PORTFOLIO(${request.markets.length})`
+    : request.market;
+}
+
+/** 화면 표시용 대상 마켓 요약을 반환한다. */
+export function cryptoRequestTargetLabel(
+  request: Pick<CryptoBacktestRequest, "mode" | "market" | "markets">,
+): string {
+  return request.mode === "PORTFOLIO" && request.markets?.length
+    ? `포트폴리오 ${request.markets.length}종목 (${request.markets.slice(0, 3).join(", ")}${request.markets.length > 3 ? " 외" : ""})`
+    : request.market;
+}
 
 export type CryptoBacktestRequest = z.infer<typeof cryptoBacktestRequestSchema>;
 export type CryptoDonchianParams = z.infer<typeof cryptoDonchianParamsSchema>;
@@ -505,6 +568,8 @@ export interface CryptoPaperAccountDetail extends CryptoPaperAccountSummary {
   realizedPnl: number;
   unrealizedPnl: number;
   holding: CryptoPaperHolding | null;
+  /** 포트폴리오 모드를 포함한 전체 보유 포지션 목록. */
+  holdings?: CryptoPaperHolding[];
   trades: CryptoTrade[];
   events: CryptoPaperEvent[];
   lastBarMs: number | null;

@@ -68,8 +68,11 @@ const checkpointSchema = z.object({
       losses: z.number().optional(),
       changes: count.optional(),
       dayOpen: z.number().nullable().optional(),
+      dayHigh: z.number().nullable().optional(),
+      dayLow: z.number().nullable().optional(),
       dayLastClose: z.number().nullable().optional(),
       dailyIntradayReturns: z.array(z.number()).optional(),
+      dailyBars: z.array(z.object({ open: z.number(), high: z.number(), low: z.number(), close: z.number() })).optional(),
     }).optional(),
     totalCosts: z.number(),
     commissionCosts: z.number().optional(),
@@ -80,7 +83,17 @@ const checkpointSchema = z.object({
       driftFilterRejectedSignals: count,
       orbIncompleteOpeningDays: count,
       entryControlBlockedSignals: count,
+      corporateActionAdjustments: count.optional(),
     }).optional(),
+    lastCorporateActionTsMs: z.number().nullable().optional(),
+    tradingDayIndex: count.optional(),
+    entryDayIndex: count.nullable().optional(),
+    lastExitDayIndex: count.nullable().optional(),
+    entryAtr: z.number().nullable().optional(),
+    initialStopLevel: z.number().nullable().optional(),
+    stopLevel: z.number().nullable().optional(),
+    highestClose: z.number().nullable().optional(),
+    swingExitCheckedDay: z.string().optional(),
     maxDrawdownPct: z.number(), completedTrades: count, processedBars: count,
     pending: z.object({
       id: z.string().min(1), eligibleAtMs: count, expiresAtMs: count, requestedQty: count.positive(), remainingQty: count.positive(),
@@ -103,7 +116,11 @@ export function upgradeMinuteCheckpoint(row: Row): string {
 export function startMinuteCheckpoint(row: Row, setup: IntradayTradingSetup, now: number): Checkpoint {
   const checkpoint = row.checkpoint ? compatibleMinuteCheckpoint(row) : { state: initialIntradayState(setup.request) };
   const { state } = checkpoint;
-  if (state.stopped || (state.quantity > 0 && (state.day !== intradayDate(now) || now >= Date.parse(state.day + "T15:20:00+09:00")))) {
+  const allowOvernight = setup.request.execution.holdingPolicy === "ALLOW_OVERNIGHT";
+  if (
+    state.stopped ||
+    (!allowOvernight && state.quantity > 0 && (state.day !== intradayDate(now) || now >= Date.parse(state.day + "T15:20:00+09:00")))
+  ) {
     throw new Error("당일 청산 기한을 지난 잔여 포지션이 있습니다. 이 계좌의 보유·체결 이력을 확인하고 새 모의투자를 생성해 주세요.");
   }
   return { ...checkpoint, formatVersion: CHECKPOINT_FORMAT, signalAfterMs: now };

@@ -13,6 +13,7 @@ export interface IntradayStrategyDefinition {
   version: string;
   defaultTimeframe: IntradayTimeframe;
   timeframes: readonly IntradayTimeframe[];
+  defaultHoldingPolicy?: IntradayRequest["execution"]["holdingPolicy"];
   name: string;
   regime: string;
   description: string;
@@ -181,6 +182,50 @@ export const INTRADAY_STRATEGIES: readonly IntradayStrategyDefinition[] = [
       { key: "slow", label: "장기 EMA", min: 3, max: 120 },
       { key: "volumePeriod", label: "평균 거래량 (봉)", min: 2, max: 60 },
       { key: "volumeMultiplier", label: "평균 대비 거래량 (배)", min: 1, max: 5, step: 0.1 },
+    ],
+  },
+  {
+    id: "intraday-breakout-swing",
+    version: "1.0.0",
+    defaultTimeframe: "15m",
+    timeframes: ["15m"],
+    defaultHoldingPolicy: "ALLOW_OVERNIGHT",
+    name: "전고점 돌파 스윙",
+    regime: "다일 오버나잇 추세 돌파",
+    description:
+      "장중 15분봉이 직전 N거래일 고점을 돌파할 때 진입해 오버나잇 보유하며 일별 ATR 손절·추적 손절로 청산합니다.",
+    caution:
+      "오버나잇 갭 리스크가 있으며, 풀링 30건 이상 비용 차감 기대값이 음수면 전략 폐기 대상입니다.",
+    entry:
+      "15분봉 종가가 직전 N거래일 고점을 상향 돌파하고 추세(MA)·drift 필터와 쿨다운 조건을 만족하면 거래당 리스크 기반 수량으로 진입합니다.",
+    exit:
+      "거래일말(15:15) 종가가 ATR 초기·추적 손절선 아래이거나 최대 보유 거래일에 도달하면 청산합니다.",
+    defaults: {
+      maxDailyEntries: 1,
+      cooldownMinutes: 0,
+      maxHoldingMinutes: 380,
+      intradayDriftLookbackDays: 0,
+      breakoutDays: 20,
+      atrDays: 14,
+      stopAtrMultiplier: 2,
+      trailAtrMultiplier: 2.5,
+      trendMaDays: 20,
+      maxHoldingDays: 10,
+      cooldownDays: 5,
+      riskPerTradePercent: 1,
+      allocationPct: 20,
+      stopLossPct: 50,
+      takeProfitPct: 100,
+    },
+    fields: [
+      { key: "breakoutDays", label: "돌파 기준 기간 (일)", min: 5, max: 60 },
+      { key: "atrDays", label: "ATR 기간 (일)", min: 5, max: 60 },
+      { key: "stopAtrMultiplier", label: "초기 손절 ATR (배)", min: 0.5, max: 10, step: 0.1 },
+      { key: "trailAtrMultiplier", label: "추적 손절 ATR (배)", min: 0, max: 10, step: 0.1 },
+      { key: "trendMaDays", label: "추세 이동평균 (일)", min: 0, max: 120 },
+      { key: "maxHoldingDays", label: "최대 보유 (일)", min: 0, max: 60 },
+      { key: "cooldownDays", label: "청산 후 재진입 대기 (일)", min: 0, max: 30 },
+      { key: "riskPerTradePercent", label: "거래당 리스크 (%)", min: 0.1, max: 10, step: 0.1 },
     ],
   },
 ];

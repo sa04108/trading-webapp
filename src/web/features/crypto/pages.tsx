@@ -6,6 +6,8 @@ import { toast } from "sonner";
 import {
   cryptoBacktestRequestSchema,
   cryptoMaxBacktestDays,
+  cryptoRequestMarkets,
+  cryptoRequestTargetLabel,
   type CryptoBacktestRequest,
   type CryptoRunDetail,
   type CryptoRunSummary,
@@ -677,41 +679,129 @@ function CryptoNewEditor({
       }
       targetSection={
         <>
-          <div className="space-y-2">
-            <Field label="종목 선택 (업비트 KRW 마켓)">
-              <div className="flex flex-wrap items-center gap-2">
-                {CRYPTO_MAJOR_MARKETS.map((market) => (
-                  <Button
-                    key={market}
-                    type="button"
-                    size="sm"
-                    variant={request.market === market ? "default" : "outline"}
-                    onClick={() => setRequest((prev) => ({ ...prev, market }))}
-                  >
-                    {market}
-                  </Button>
-                ))}
-                <Input
-                  className="w-40"
-                  aria-label="마켓 직접 입력"
-                  value={request.market}
-                  onChange={(e) =>
-                    setRequest((prev) => ({ ...prev, market: e.target.value.trim().toUpperCase() }))
+          <div className="space-y-3">
+            <Field label="실행 모드">
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={request.mode === "SINGLE" ? "default" : "outline"}
+                  onClick={() =>
+                    setRequest((prev) => ({
+                      ...prev,
+                      mode: "SINGLE",
+                      markets: undefined,
+                      maxPositions: undefined,
+                      maxPositionWeightPct: undefined,
+                    }))
                   }
-                  placeholder="KRW-BTC"
-                />
+                >
+                  단일 종목
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={request.mode === "PORTFOLIO" ? "default" : "outline"}
+                  onClick={() =>
+                    setRequest((prev) => {
+                      const defaults =
+                        prev.strategyId === "crypto-btc-rs-breakout"
+                          ? CRYPTO_MAJOR_MARKETS.filter((m) => m !== "KRW-BTC")
+                          : [...CRYPTO_MAJOR_MARKETS];
+                      const nextMarkets = prev.markets?.length ? prev.markets : defaults;
+                      return {
+                        ...prev,
+                        mode: "PORTFOLIO",
+                        market: nextMarkets[0] ?? prev.market,
+                        markets: nextMarkets,
+                        maxPositions: prev.maxPositions ?? 5,
+                        maxPositionWeightPct: prev.maxPositionWeightPct ?? 20,
+                      };
+                    })
+                  }
+                >
+                  다종목 포트폴리오
+                </Button>
+              </div>
+            </Field>
+            {request.mode === "PORTFOLIO" ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                {numberField(
+                  "최대 동시 보유 종목 수",
+                  request.maxPositions ?? 5,
+                  (n) => setRequest((prev) => ({ ...prev, maxPositions: n })),
+                  "1",
+                  { min: 1, max: 20 },
+                )}
+                {numberField(
+                  "종목당 최대 비중 (%)",
+                  request.maxPositionWeightPct ?? 20,
+                  (n) => setRequest((prev) => ({ ...prev, maxPositionWeightPct: n })),
+                  "1",
+                  { min: 5, max: 100 },
+                )}
+              </div>
+            ) : null}
+            <Field label={request.mode === "PORTFOLIO" ? "포트폴리오 종목 선택 (2~30개)" : "종목 선택 (업비트 KRW 마켓)"}>
+              <div className="flex flex-wrap items-center gap-2">
+                {CRYPTO_MAJOR_MARKETS.map((market) => {
+                  const selected =
+                    request.mode === "PORTFOLIO"
+                      ? (request.markets ?? []).includes(market)
+                      : request.market === market;
+                  return (
+                    <Button
+                      key={market}
+                      type="button"
+                      size="sm"
+                      variant={selected ? "default" : "outline"}
+                      onClick={() => {
+                        if (request.mode === "PORTFOLIO") {
+                          setRequest((prev) => {
+                            const cur = prev.markets ?? [];
+                            const next = cur.includes(market)
+                              ? cur.filter((m) => m !== market)
+                              : [...cur, market];
+                            return { ...prev, market: next[0] ?? prev.market, markets: next };
+                          });
+                        } else {
+                          setRequest((prev) => ({ ...prev, market }));
+                        }
+                      }}
+                    >
+                      {market}
+                    </Button>
+                  );
+                })}
+                {request.mode === "SINGLE" ? (
+                  <Input
+                    className="w-40"
+                    aria-label="마켓 직접 입력"
+                    value={request.market}
+                    onChange={(e) =>
+                      setRequest((prev) => ({ ...prev, market: e.target.value.trim().toUpperCase() }))
+                    }
+                    placeholder="KRW-BTC"
+                  />
+                ) : null}
               </div>
             </Field>
             <p className="text-sm text-muted-foreground">
-              선택 종목:{" "}
-              {selectedMarketInfo
-                ? `${selectedMarketInfo.koreanName} (${request.market})`
-                : request.market || "없음"}
-              {selectedMarketInfo?.warning ? (
-                <Badge variant="destructive" className="ml-2">
-                  투자유의
-                </Badge>
-              ) : null}
+              {request.mode === "PORTFOLIO" ? (
+                <>선택 종목 ({cryptoRequestMarkets(request).length}개): {cryptoRequestMarkets(request).join(", ")}</>
+              ) : (
+                <>
+                  선택 종목:{" "}
+                  {selectedMarketInfo
+                    ? `${selectedMarketInfo.koreanName} (${request.market})`
+                    : request.market || "없음"}
+                  {selectedMarketInfo?.warning ? (
+                    <Badge variant="destructive" className="ml-2">
+                      투자유의
+                    </Badge>
+                  ) : null}
+                </>
+              )}
             </p>
             <details className="pt-1">
               <summary className="cursor-pointer text-xs text-muted-foreground">
@@ -737,28 +827,46 @@ function CryptoNewEditor({
                         .toLowerCase()
                         .includes(marketSearch.trim().toLowerCase()),
                     )
-                    .map((item) => (
-                      <button
-                        key={item.market}
-                        type="button"
-                        onClick={() => setRequest((prev) => ({ ...prev, market: item.market }))}
-                        className={cn(
-                          "flex items-center justify-between rounded border px-2 py-1 text-left text-xs",
-                          request.market === item.market
-                            ? "border-primary bg-accent"
-                            : "border-border hover:bg-muted",
-                        )}
-                      >
-                        <span className="truncate">
-                          {item.koreanName} ({item.market})
-                        </span>
-                        {item.warning ? (
-                          <Badge variant="destructive" className="ml-1 shrink-0 text-[10px]">
-                            유의
-                          </Badge>
-                        ) : null}
-                      </button>
-                    ))}
+                    .map((item) => {
+                      const activeItem =
+                        request.mode === "PORTFOLIO"
+                          ? (request.markets ?? []).includes(item.market)
+                          : request.market === item.market;
+                      return (
+                        <button
+                          key={item.market}
+                          type="button"
+                          onClick={() => {
+                            if (request.mode === "PORTFOLIO") {
+                              setRequest((prev) => {
+                                const cur = prev.markets ?? [];
+                                const next = cur.includes(item.market)
+                                  ? cur.filter((m) => m !== item.market)
+                                  : [...cur, item.market];
+                                return { ...prev, market: next[0] ?? prev.market, markets: next };
+                              });
+                            } else {
+                              setRequest((prev) => ({ ...prev, market: item.market }));
+                            }
+                          }}
+                          className={cn(
+                            "flex items-center justify-between rounded border px-2 py-1 text-left text-xs",
+                            activeItem
+                              ? "border-primary bg-accent"
+                              : "border-border hover:bg-muted",
+                          )}
+                        >
+                          <span className="truncate">
+                            {item.koreanName} ({item.market})
+                          </span>
+                          {item.warning ? (
+                            <Badge variant="destructive" className="ml-1 shrink-0 text-[10px]">
+                              유의
+                            </Badge>
+                          ) : null}
+                        </button>
+                      );
+                    })}
                 </div>
               ) : null}
             </details>
@@ -875,9 +983,11 @@ function CryptoNewEditor({
               ["전략", strategy.name],
               [
                 "대상 마켓",
-                selectedMarketInfo
-                  ? `${selectedMarketInfo.koreanName} (${request.market})`
-                  : request.market || "미선택",
+                request.mode === "PORTFOLIO"
+                  ? cryptoRequestTargetLabel(request)
+                  : selectedMarketInfo
+                    ? `${selectedMarketInfo.koreanName} (${request.market})`
+                    : request.market || "미선택",
               ],
               ["봉 주기", timeframeLabel(request.timeframe)],
               ["기간 (UTC)", `${request.startDate} ~ ${request.endDate}`],

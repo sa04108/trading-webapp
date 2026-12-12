@@ -610,6 +610,7 @@ function IntradayNewEditor({ initialRequest, cloneError }: { initialRequest: Int
                       strategyId: next.id,
                       timeframe: next.timeframes.includes(r.timeframe) ? r.timeframe : next.defaultTimeframe,
                       parameters: { ...next.defaults },
+                      execution: { ...r.execution, holdingPolicy: next.defaultHoldingPolicy ?? "DAY_ONLY" },
                     }) as IntradayRequest,
                 );
                 setValidation("");
@@ -737,6 +738,28 @@ function IntradayNewEditor({ initialRequest, cloneError }: { initialRequest: Int
                 (n) => execution("maxParticipationPct", n),
                 "0.1",
               )}
+              <Field label="보유 정책">
+                <Select
+                  value={request.execution.holdingPolicy}
+                  onValueChange={(value) =>
+                    setRequest((r) => ({
+                      ...r,
+                      execution: {
+                        ...r.execution,
+                        holdingPolicy: value as IntradayRequest["execution"]["holdingPolicy"],
+                      },
+                    }))
+                  }
+                >
+                  <SelectTrigger className="w-full" aria-label="보유 정책">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="DAY_ONLY">당일 청산 (15:15)</SelectItem>
+                    <SelectItem value="ALLOW_OVERNIGHT">오버나잇 보유 허용</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
             </div>
           </div>
         </>
@@ -746,6 +769,7 @@ function IntradayNewEditor({ initialRequest, cloneError }: { initialRequest: Int
           <dl className="divide-y text-sm">
             {[
               ["전략", strategy.name],
+              ["보유 정책", request.execution.holdingPolicy === "ALLOW_OVERNIGHT" ? "오버나잇 보유 허용" : "당일 청산"],
               ["대상 종목", request.symbol || "미선택"],
               ["봉 주기", `${Number.parseInt(request.timeframe, 10)}분`],
               ["기간", `${request.period.from} ~ ${request.period.to}`],
@@ -910,6 +934,7 @@ function IntradayResult({ id }: { id: string }) {
             <span className="inline-block">거래량 조건 탈락 {money(result.diagnostics.volumeRejectedSignals)}회</span>{" · "}
             <span className="inline-block">장중 수익률 필터 차단 {money(result.diagnostics.driftFilterRejectedSignals)}회</span>{" · "}
             <span className="inline-block">진입 제어 차단 {money(result.diagnostics.entryControlBlockedSignals)}회</span>
+            {(result.diagnostics.corporateActionAdjustments ?? 0) > 0 ? <>{" · "}<span className="inline-block">자본변동 보정 {money(result.diagnostics.corporateActionAdjustments ?? 0)}회</span></> : null}
             {result.request.strategyId === "intraday-orb" ? <>{" · "}<span className="inline-block">시초 범위 누락 {money(result.diagnostics.orbIncompleteOpeningDays)}일</span></> : null}
           </div> : null}
         </CardContent></Card>

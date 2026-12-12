@@ -18,6 +18,7 @@ const recommendedParameters: Record<string, [number, number]> = {
   volumeMultiplier: [1, 2], trendPeriod: [4, 12], volumePeriod: [2, 8], bandPeriod: [10, 30],
   recoveryBars: [1, 4], maxDailyEntries: [1, 3], cooldownMinutes: [15, 60], maxHoldingMinutes: [30, 120],
   intradayDriftLookbackDays: [0, 20],
+  breakoutDays: [10, 40], atrDays: [10, 20], maxHoldingDays: [5, 20], cooldownDays: [0, 10], trendMaDays: [0, 40],
   bandStdDev: [1.5, 2.5], oversold: [25, 40], allocationPct: [25, 60], stopLossPct: [0.5, 3], takeProfitPct: [1, 6],
 };
 const round = (value: number) => Number(value.toFixed(8));
