@@ -313,7 +313,7 @@ export function RecentQuotesChart({ symbol, timeframe }: RecentQuotesChartProps)
   const loading = query.isLoading || query.isFetchingNextPage;
 
   return (
-    <div className="relative flex-1 min-h-[420px] bg-background">
+    <div className="relative isolate z-0 flex-1 min-h-[420px] bg-background">
       <div
         ref={containerRef}
         role="img"
@@ -324,7 +324,7 @@ export function RecentQuotesChart({ symbol, timeframe }: RecentQuotesChartProps)
       {displayed && (
         <div
           aria-live="off"
-          className="pointer-events-none absolute top-2.5 left-3 z-10 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground tabular-nums backdrop-blur-xs"
+          className="pointer-events-none absolute top-2.5 left-3 z-[2] flex flex-wrap items-center gap-x-2.5 gap-y-0.5 rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground tabular-nums backdrop-blur-xs"
         >
           <span>{isCalendar ? kstDateOnly.format(displayed.timeMs) : kstDateTime.format(displayed.timeMs)}</span>
           <span>
@@ -363,7 +363,7 @@ export function RecentQuotesChart({ symbol, timeframe }: RecentQuotesChartProps)
         <div
           role="status"
           aria-label="차트 불러오는 중"
-          className="pointer-events-none absolute top-10 left-3 z-10 inline-flex items-center gap-1.5 rounded-full border bg-background/95 px-2.5 py-1 text-xs text-muted-foreground shadow-xs"
+          className="pointer-events-none absolute top-10 left-3 z-[2] inline-flex items-center gap-1.5 rounded-full border bg-background/95 px-2.5 py-1 text-xs text-muted-foreground shadow-xs"
         >
           <LoaderCircle aria-hidden="true" className="size-3 animate-spin" />
           <span>불러오는 중</span>
@@ -373,14 +373,14 @@ export function RecentQuotesChart({ symbol, timeframe }: RecentQuotesChartProps)
       {query.error && bars.length === 0 && (
         <div
           role="alert"
-          className="absolute inset-0 z-10 flex items-center justify-center bg-background/80 p-6 text-sm text-destructive"
+          className="absolute inset-0 z-[3] flex items-center justify-center bg-background/80 p-6 text-sm text-destructive"
         >
           {query.error instanceof Error ? query.error.message : "차트를 불러오지 못했습니다."}
         </div>
       )}
 
       {!loading && !query.error && bars.length === 0 && valid && (
-        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center text-sm text-muted-foreground">
+        <div className="pointer-events-none absolute inset-0 z-[3] flex items-center justify-center text-sm text-muted-foreground">
           표시할 시세가 없습니다.
         </div>
       )}

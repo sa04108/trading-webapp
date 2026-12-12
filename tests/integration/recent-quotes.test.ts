@@ -71,7 +71,7 @@ function createFixture(overrides?: {
     await app.close();
     database.close();
   });
-  return { app, service, stockSource, cryptoSource };
+  return { app, database, service, stockSource, cryptoSource };
 }
 
 describe("최근 시세 API 및 집계 계약", () => {
@@ -281,5 +281,87 @@ describe("최근 시세 API 및 집계 계약", () => {
     expect(computeBarChangePct(bars, 0)).toBeNull();
     expect(computeBarChangePct(bars, 1)).toBeCloseTo(5.0, 5);
     expect(computeBarChangePct(bars, 2)).toBeCloseTo(-5.0, 5);
+  });
+
+  it("주식 상위·코인 상위 API는 시가총액 순으로 1회 최대 20개씩 페이지네이션한다", async () => {
+    const { app, database } = createFixture({
+      cryptoSource: {
+        listMarkets: vi.fn(async () => [
+          { market: "KRW-XRP", koreanName: "리플", englishName: "XRP", warning: false },
+          { market: "KRW-ETH", koreanName: "이더리움", englishName: "Ethereum", warning: false },
+          { market: "KRW-BTC", koreanName: "비트코인", englishName: "Bitcoin", warning: false },
+          { market: "KRW-DOGE", koreanName: "도지코인", englishName: "Dogecoin", warning: false },
+        ]),
+        fetchMarketCapOrder: vi.fn(async () => ["BTC", "USDT", "ETH"]),
+        fetchTradingValues24h: vi.fn(async () => new Map([["KRW-DOGE", 900_000_000], ["KRW-XRP", 500_000_000]])),
+      },
+    });
+    const auth = { authorization: "alice" };
+
+    // 로컬 KRX 시가총액 스냅샷 25개 삽입 (1번 종목이 가장 시가총액 큼)
+    const insertVersion = database.sqlite.prepare(
+      `INSERT INTO data.symbol_master_versions
+       (standard_code, short_code, name, market, valid_from_date, valid_to_date, shares_outstanding, instrument_type, recorded_at_ms)
+       VALUES (?, ?, ?, 'KOSPI', '2026-01-01', NULL, '1000000', 'STOCK', 1000)`,
+    );
+    const insertMetric = database.sqlite.prepare(
+      `INSERT INTO data.daily_selection_metrics (date, standard_code, market_cap_krw)
+       VALUES ('2026-12-11', ?, ?)`,
+    );
+    for (let i = 1; i <= 25; i++) {
+      const code = String(100000 + i);
+      const std = `KR7${code}001`;
+      insertVersion.run(std, code, `종목${i}`);
+      insertMetric.run(std, String((30 - i) * 1_000_000_000_000));
+    }
+
+    // 1회 20개 초과 요청은 거부
+    expect(
+      (await app.inject({ method: "GET", url: "/quotes/top?assetType=stock&offset=0&limit=21", headers: auth })).statusCode,
+    ).toBe(400);
+
+    const stockPage1 = await app.inject({
+      method: "GET",
+      url: "/quotes/top?assetType=stock&offset=0&limit=20",
+      headers: auth,
+    });
+    expect(stockPage1.statusCode).toBe(200);
+    const body1 = stockPage1.json();
+    expect(body1.items).toHaveLength(20);
+    expect(body1.items[0]).toEqual({ rank: 1, symbol: "100001", name: "종목1", market: "KOSPI" });
+    expect(body1.items[19]).toEqual({ rank: 20, symbol: "100020", name: "종목20", market: "KOSPI" });
+    expect(body1.nextOffset).toBe(20);
+    expect(body1.hasMore).toBe(true);
+
+    const stockPage2 = await app.inject({
+      method: "GET",
+      url: "/quotes/top?assetType=stock&offset=20&limit=20",
+      headers: auth,
+    });
+    expect(stockPage2.statusCode).toBe(200);
+    const body2 = stockPage2.json();
+    expect(body2.items).toHaveLength(5);
+    expect(body2.items[0]).toEqual({ rank: 21, symbol: "100021", name: "종목21", market: "KOSPI" });
+    expect(body2.nextOffset).toBeNull();
+    expect(body2.hasMore).toBe(false);
+
+    // 코인 상위: CoinGecko 시총 순(BTC → ETH, 업비트 미상장 USDT 제외) 후 잔여 마켓은 24시간 거래대금 순(DOGE → XRP)
+    const coinPage = await app.inject({
+      method: "GET",
+      url: "/quotes/top?assetType=coin&offset=0&limit=20",
+      headers: auth,
+    });
+    expect(coinPage.statusCode).toBe(200);
+    expect(coinPage.json()).toEqual({
+      assetType: "coin",
+      items: [
+        { rank: 1, symbol: "KRW-BTC", name: "비트코인", market: "UPBIT" },
+        { rank: 2, symbol: "KRW-ETH", name: "이더리움", market: "UPBIT" },
+        { rank: 3, symbol: "KRW-DOGE", name: "도지코인", market: "UPBIT" },
+        { rank: 4, symbol: "KRW-XRP", name: "리플", market: "UPBIT" },
+      ],
+      nextOffset: null,
+      hasMore: false,
+    });
   });
 });

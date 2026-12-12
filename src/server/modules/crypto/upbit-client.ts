@@ -532,3 +532,29 @@ export async function fetchUpbitTickerSummary(
     atMs,
   };
 }
+
+/** 업비트 원화 마켓의 24시간 거래대금(KRW)을 배치 조회한다(시가총액 보조 정렬용). */
+export async function fetchUpbit24hTradingValues(
+  markets: readonly string[],
+  signal?: AbortSignal,
+): Promise<Map<string, number>> {
+  const unique = [...new Set(markets)].filter((m) => MARKET_REGEX.test(m));
+  const result = new Map<string, number>();
+  for (let i = 0; i < unique.length; i += 80) {
+    const batch = unique.slice(i, i + 80);
+    try {
+      const data = await getJson(`/ticker?${new URLSearchParams({ markets: batch.join(",") })}`, signal);
+      if (!Array.isArray(data)) continue;
+      for (const row of data) {
+        if (!isRecord(row) || typeof row.market !== "string") continue;
+        const val = row.acc_trade_price_24h;
+        if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
+          result.set(row.market, val);
+        }
+      }
+    } catch {
+      // 보조 정렬 실패 시 나머지 배치는 계속 진행한다.
+    }
+  }
+  return result;
+}
