@@ -24,8 +24,8 @@ export function IntradayReproductionInfo({ result }: {
     const field = [...INTRADAY_TRADE_CONTROL_FIELDS, ...strategy.fields].find((candidate) => candidate.key === key);
     if (key === "breakoutBps") return ["돌파 여유", rate(value)];
     if (key === "intradayDriftLookbackDays") return ["최근 장중 수익률 필터", value === 0 ? "미사용" : `${number(value)}일`];
-    const label = field?.label.replace(/ \((분|봉|배|회|일)\)$/, "") ?? key;
-    const unit = field?.label.match(/\((분|봉|배|회|일)\)$/)?.[1]
+    const label = field?.label.replace(/ \((분|봉|배|회|일|%)\)$/, "") ?? key;
+    const unit = field?.label.match(/\((분|봉|배|회|일|%)\)$/)?.[1]
       ?? (key === "fast" || key === "slow" ? "봉" : key === "bandStdDev" ? "배" : "");
     return [label, `${number(value)}${unit}`];
   });
@@ -47,7 +47,7 @@ export function IntradayReproductionInfo({ result }: {
           <p>손절·익절은 신호 봉 종가로 판단합니다. 당일 청산이 미체결되면 보유 상태로 계산을 마치므로 청산을 보장하지 않습니다.</p>
         </InfoHint></h3>
         <ReproductionInfoRows rows={[
-          ["보유 정책", "당일 청산 시도"],
+          ["보유 정책", execution.holdingPolicy === "ALLOW_OVERNIGHT" ? "오버나잇 보유 허용" : "당일 청산 시도"],
           ["수수료 (매수·매도)", rate(execution.commissionBps)],
           ["세금 (매도)", rate(execution.taxBps)],
           ["슬리피지", rate(execution.slippageBps)],

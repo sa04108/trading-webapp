@@ -6,6 +6,14 @@ import {
 } from "../../../../shared/schemas/intraday.js";
 
 const MAX_DRIFT_LOOKBACK_DAYS = 60;
+const MAX_DAILY_BARS = 125;
+
+export interface IntradayDailyOhlc {
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
 
 export type IntradaySignalDecision = {
   entry: IntradaySignal["reason"] | null;
@@ -21,7 +29,7 @@ const none = (): IntradaySignalDecision => ({
 export interface IntradaySignalCheckpoint {
   orbFired: boolean;
   recoveryRemaining: number;
-  // v3.0.0 다일 지표·장중 수익률 상태 보존 필드다. 이전 체크포인트 호환을 위해 선택 항목으로 둔다.
+  // v3.0.0+ 다일 지표·장중 수익률·일별 OHLC 상태 보존 필드다. 이전 체크포인트 호환을 위해 선택 항목으로 둔다.
   day?: string;
   count?: number;
   fast?: number;
@@ -44,8 +52,11 @@ export interface IntradaySignalCheckpoint {
   losses?: number;
   changes?: number;
   dayOpen?: number | null;
+  dayHigh?: number | null;
+  dayLow?: number | null;
   dayLastClose?: number | null;
   dailyIntradayReturns?: number[];
+  dailyBars?: IntradayDailyOhlc[];
 }
 
 /** 확정된 분봉과 신호 봉만 사용한다. 연속 지표는 거래일 간 유지하고 당일 기준 상태(VWAP·ORB 시초 범위)만 매일 초기화한다. */
@@ -74,19 +85,33 @@ export function createIntradaySignalModel(request: IntradayRequest) {
     changes = 0;
   let recoveryRemaining = 0;
   let dayOpen: number | null = null,
+    dayHigh: number | null = null,
+    dayLow: number | null = null,
     dayLastClose: number | null = null;
   let dailyIntradayReturns: number[] = [];
+  let dailyBars: IntradayDailyOhlc[] = [];
 
-  /** 직전 거래일의 장중 수익률(시가→종가)을 누적 기록하고 당일 전용 상태를 초기화한다. */
+  /** 직전 거래일의 장중 수익률(시가→종가)과 일별 OHLC를 누적 기록하고 당일 전용 상태를 초기화한다. */
   const rollDay = (nextDay: string) => {
     if (day && dayOpen !== null && dayLastClose !== null && dayOpen > 0) {
       dailyIntradayReturns.push(dayLastClose / dayOpen - 1);
       if (dailyIntradayReturns.length > MAX_DRIFT_LOOKBACK_DAYS) {
         dailyIntradayReturns.shift();
       }
+      dailyBars.push({
+        open: dayOpen,
+        high: dayHigh ?? Math.max(dayOpen, dayLastClose),
+        low: dayLow ?? Math.min(dayOpen, dayLastClose),
+        close: dayLastClose,
+      });
+      if (dailyBars.length > MAX_DAILY_BARS) {
+        dailyBars.shift();
+      }
     }
     day = nextDay;
     dayOpen = null;
+    dayHigh = null;
+    dayLow = null;
     dayLastClose = null;
     rangeHigh = -Infinity;
     rangeLow = Infinity;
@@ -130,8 +155,11 @@ export function createIntradaySignalModel(request: IntradayRequest) {
         losses,
         changes,
         dayOpen,
+        dayHigh,
+        dayLow,
         dayLastClose,
         dailyIntradayReturns: [...dailyIntradayReturns],
+        dailyBars: dailyBars.map((d) => ({ ...d })),
       };
     },
     restore(checkpoint: IntradaySignalCheckpoint) {
@@ -160,8 +188,57 @@ export function createIntradaySignalModel(request: IntradayRequest) {
       losses = checkpoint.losses ?? 0;
       changes = checkpoint.changes ?? 0;
       dayOpen = checkpoint.dayOpen ?? null;
+      dayHigh = checkpoint.dayHigh ?? null;
+      dayLow = checkpoint.dayLow ?? null;
       dayLastClose = checkpoint.dayLastClose ?? null;
       dailyIntradayReturns = [...(checkpoint.dailyIntradayReturns ?? [])];
+      dailyBars = (checkpoint.dailyBars ?? []).map((d) => ({ ...d }));
+    },
+    /** 자본변동(분할·병합) 비율에 맞춰 가격·거래량 누적 상태를 동일한 단위로 환산한다. */
+    onCorporateAction(ratio: number) {
+      if (!(ratio > 0) || ratio === 1) return;
+      fast /= ratio;
+      slow /= ratio;
+      if (previousDifference !== null) previousDifference /= ratio;
+      if (Number.isFinite(rangeHigh)) rangeHigh /= ratio;
+      if (Number.isFinite(rangeLow)) rangeLow /= ratio;
+      openingVolume *= ratio;
+      if (previousClose !== null) previousClose /= ratio;
+      if (previousVwap !== null) previousVwap /= ratio;
+      totalVolume *= ratio;
+      trend /= ratio;
+      volumes = volumes.map((v) => v * ratio);
+      closes = closes.map((c) => c / ratio);
+      if (previousLower !== null) previousLower /= ratio;
+      gains /= ratio;
+      losses /= ratio;
+      if (dayOpen !== null) dayOpen /= ratio;
+      if (dayHigh !== null) dayHigh /= ratio;
+      if (dayLow !== null) dayLow /= ratio;
+      if (dayLastClose !== null) dayLastClose /= ratio;
+      dailyBars = dailyBars.map((d) => ({
+        open: d.open / ratio,
+        high: d.high / ratio,
+        low: d.low / ratio,
+        close: d.close / ratio,
+      }));
+    },
+    /** 직전 N거래일 일별 OHLC로부터 단순 평균 True Range(ATR)를 계산한다. */
+    currentDailyAtr(atrDays: number): number | null {
+      if (atrDays < 1 || dailyBars.length < atrDays) return null;
+      const start = dailyBars.length - atrDays;
+      let sum = 0;
+      for (let i = start; i < dailyBars.length; i++) {
+        const cur = dailyBars[i]!;
+        const prevClose = i > 0 ? dailyBars[i - 1]!.close : cur.open;
+        const tr = Math.max(
+          cur.high - cur.low,
+          Math.abs(cur.high - prevClose),
+          Math.abs(cur.low - prevClose),
+        );
+        sum += tr;
+      }
+      return sum / atrDays;
     },
     /** 최근 N거래일 장중 수익률 합이 0 이상인지 확인한다. 0이면 필터를 적용하지 않는다. */
     isDriftFilterPassed(lookbackDays: number): boolean {
@@ -195,6 +272,8 @@ export function createIntradaySignalModel(request: IntradayRequest) {
         rollDay(nextDay);
       }
       if (dayOpen === null) dayOpen = bar.open;
+      dayHigh = dayHigh === null ? bar.high : Math.max(dayHigh, bar.high);
+      dayLow = dayLow === null ? bar.low : Math.min(dayLow, bar.low);
       dayLastClose = bar.close;
 
       const elapsed =
@@ -221,6 +300,33 @@ export function createIntradaySignalModel(request: IntradayRequest) {
       if (!signalBar) return none();
       const close = signalBar.close;
       count++;
+      if (request.strategyId === "intraday-breakout-swing") {
+        const { breakoutDays, atrDays, trendMaDays } = request.parameters;
+        const requiredDays = Math.max(breakoutDays, atrDays, trendMaDays);
+        if (dailyBars.length < requiredDays) {
+          previousClose = close;
+          return none();
+        }
+        let priorHigh = -Infinity;
+        for (let i = dailyBars.length - breakoutDays; i < dailyBars.length; i++) {
+          priorHigh = Math.max(priorHigh, dailyBars[i]!.high);
+        }
+        let trendOk = true;
+        if (trendMaDays > 0) {
+          let maSum = 0;
+          for (let i = dailyBars.length - trendMaDays; i < dailyBars.length; i++) {
+            maSum += dailyBars[i]!.close;
+          }
+          trendOk = dailyBars.at(-1)!.close > maSum / trendMaDays;
+        }
+        const priceReady = allowEntry && !fired && trendOk && close > priorHigh;
+        const volumeOk = signalBar.volume > 0;
+        const entry = priceReady && volumeOk ? "BREAKOUT_SWING" : null;
+        const volumeRejected = priceReady && !volumeOk;
+        if (entry) fired = true;
+        previousClose = close;
+        return { entry, exit: null, volumeRejected };
+      }
       if (request.strategyId === "intraday-ema") {
         const {
           fast: fastPeriod,

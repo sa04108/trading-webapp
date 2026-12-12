@@ -1,6 +1,10 @@
 import { intradayRunRequestSchema } from "../../../../shared/schemas/intraday-strategies.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readRiskFreeRateHistory } from "../../../../runtime/modules/market-data/infrastructure/sqlite-risk-free-rate-store.js";
+import { CORPORATE_ACTION_FIELD } from "../../../../runtime/modules/facts/domain/fact.js";
+import { PitFactView } from "../../../../runtime/modules/facts/domain/pit-fact-view.js";
+import { facts as factRows } from "../../../../runtime/shared/db/schema.js";
+import type { IntradayCorporateAction } from "../../../../runtime/modules/intraday/domain/session-engine.js";
 import { readRuntimeVersions } from "../../../../runtime/shared/runtime-versions.js";
 import { and, asc, count, desc, eq, inArray, sql } from "drizzle-orm";
 import {
@@ -795,6 +799,48 @@ export class IntradayService {
     // 기간 검증은 봉뿐 아니라 Sharpe에 사용한 금리표도 동일하게 고정한다.
     return createHash("sha256").update(`${barRevision}:${rateVersion}`).digest("hex");
   }
+  /** 계산 DB의 공식 자본변동(분할·병합) 이력을 조회해 분봉 오버나잇 보정에 전달한다. */
+  private readCorporateActions(symbol: string, toMs: number): IntradayCorporateAction[] {
+    try {
+      const rows = this.options.db
+        .select()
+        .from(factRows)
+        .where(
+          and(
+            eq(factRows.scope, "SYMBOL"),
+            eq(factRows.key, symbol),
+            eq(factRows.field, CORPORATE_ACTION_FIELD),
+          ),
+        )
+        .all();
+      if (rows.length === 0) return [];
+      const view = new PitFactView(
+        rows.map((row) => ({
+          scope: "SYMBOL" as const,
+          key: row.key,
+          field: row.field,
+          periodKey: row.periodKey,
+          asOfTsMs: row.asOfTsMs,
+          value: row.value,
+          unit: row.unit,
+          ...(row.corporateActionBeforeShares !== null && row.corporateActionAfterShares !== null
+            ? {
+                corporateActionCounts: {
+                  beforeShares: row.corporateActionBeforeShares,
+                  afterShares: row.corporateActionAfterShares,
+                },
+              }
+            : {}),
+        })),
+      );
+      return view.corporateActions(symbol, toMs).map((action) => ({
+        effectiveTsMs: action.effectiveTsMs,
+        ratio: action.ratio,
+      }));
+    } catch {
+      return [];
+    }
+  }
 
   getRunState(ownerId: string, id: string): { status: string; error: string | null } {
     const row = this.options.db.select({ status: intradayRuns.status, error: intradayRuns.error }).from(intradayRuns).where(and(eq(intradayRuns.id, id), eq(intradayRuns.ownerId, ownerId))).get();
@@ -911,8 +957,9 @@ export class IntradayService {
       }
       update({ status: "RUNNING" });
       const riskFreeRates = readRiskFreeRateHistory(this.options.db);
+      const corporateActions = this.readCorporateActions(request.symbol, toMs);
       const result = await this.options.execute(
-        { request, bars: data.bars, dataRevision: this.calculationRevision(data.revision, riskFreeRates.version), tradingDates, riskFreeRates },
+        { request, bars: data.bars, dataRevision: this.calculationRevision(data.revision, riskFreeRates.version), tradingDates, riskFreeRates, corporateActions },
         signal,
       );
       signal.throwIfAborted();

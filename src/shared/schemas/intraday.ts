@@ -68,7 +68,7 @@ const requestBase = z
     initialCash: z.number().min(10_000).max(1_000_000_000),
     execution: z
       .object({
-        holdingPolicy: z.literal("DAY_ONLY"),
+        holdingPolicy: z.enum(["DAY_ONLY", "ALLOW_OVERNIGHT"]),
         commissionBps: z.number().min(0).max(100),
         taxBps: z.number().min(0).max(100),
         slippageBps: z.number().min(0).max(100),
@@ -127,12 +127,27 @@ const intradayBollingerRsiParamsSchema = z
   })
   .strict();
 
+const intradayBreakoutSwingParamsSchema = z
+  .object({
+    ...riskParameters,
+    breakoutDays: z.number().int().min(5).max(60),
+    atrDays: z.number().int().min(5).max(60),
+    stopAtrMultiplier: z.number().min(0.5).max(10),
+    trailAtrMultiplier: z.number().min(0).max(10),
+    trendMaDays: z.number().int().min(0).max(120),
+    maxHoldingDays: z.number().int().min(0).max(60),
+    cooldownDays: z.number().int().min(0).max(30),
+    riskPerTradePercent: z.number().min(0.1).max(10),
+  })
+  .strict();
+
 /** 전략별 파라미터 JSON Schema 생성과 검증에 공용으로 쓰는 분봉 파라미터 스키마 맵. */
 export const INTRADAY_PARAMETER_SCHEMAS = {
   "intraday-ema": intradayEmaParamsSchema,
   "intraday-orb": intradayOrbParamsSchema,
   "intraday-vwap-reclaim": intradayVwapReclaimParamsSchema,
   "intraday-bollinger-rsi": intradayBollingerRsiParamsSchema,
+  "intraday-breakout-swing": intradayBreakoutSwingParamsSchema,
 } as const;
 
 export const intradayRequestSchema = z
@@ -152,6 +167,10 @@ export const intradayRequestSchema = z
     requestBase.extend({
       strategyId: z.literal("intraday-bollinger-rsi"),
       parameters: intradayBollingerRsiParamsSchema,
+    }),
+    requestBase.extend({
+      strategyId: z.literal("intraday-breakout-swing"),
+      parameters: intradayBreakoutSwingParamsSchema,
     }),
   ])
   .superRefine((r, ctx) => {
@@ -221,7 +240,9 @@ export interface IntradaySignal {
     | "ORB"
     | "VWAP"
     | "BOLLINGER_RSI"
+    | "BREAKOUT_SWING"
     | "STOP_LOSS"
+    | "TRAILING_STOP"
     | "TAKE_PROFIT"
     | "DAY_EXIT"
     | "MAX_HOLD";
@@ -262,6 +283,8 @@ export interface IntradayDiagnostics {
   orbIncompleteOpeningDays: number;
   /** 진입 마감·하루 한도·재진입 대기·포지션 보유 등으로 차단된 진입 신호 횟수다. */
   entryControlBlockedSignals: number;
+  /** 자본변동(분할·병합 등)으로 포지션·지표를 보정한 횟수다. */
+  corporateActionAdjustments?: number;
 }
 export interface IntradayResult {
   /** 이전 결과는 일별 관측 범위를 저장하지 않았으므로 이 필드가 없다. */

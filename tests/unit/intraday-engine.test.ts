@@ -586,6 +586,7 @@ it("진입 탈락 진단(거래량·장중 수익률 필터·진입 제어·ORB 
     driftFilterRejectedSignals: 0,
     orbIncompleteOpeningDays: 1,
     entryControlBlockedSignals: 0,
+    corporateActionAdjustments: 0,
   });
 
   // 2) 최근 N일 장중 수익률 필터 차단 후 양전 시 진입 허용
@@ -639,4 +640,88 @@ it("다일 연속 지표와 장중 수익률 상태는 거래일 경계 직렬�
   expect(part2.state.commissionCosts).toBeCloseTo(combined.state.commissionCosts ?? 0, 8);
   expect(part2.state.taxCosts).toBeCloseTo(combined.state.taxCosts ?? 0, 8);
   expect(part2.state.slippageCosts).toBeCloseTo(combined.state.slippageCosts ?? 0, 8);
+});
+
+// 오버나잇 전고점 돌파 스윙의 다일 보유·추적 손절·최대 보유일·자본변동 보정을 검증한다.
+it("ALLOW_OVERNIGHT 전고점 돌파 스윙은 다일 보유하며 추적 손절과 자본변동(2:1 분할)을 정상 보정한다", () => {
+  const days = [
+    "2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05", "2026-11-06",
+    "2026-11-09", "2026-11-10", "2026-11-11", "2026-11-12",
+  ];
+  const makeDay = (day: string, open: number, high: number, low: number, close: number): IntradayBar[] =>
+    Array.from({ length: 380 }, (_, i) => ({
+      endMs: at("09:00", day) + (i + 1) * 60_000,
+      open: i === 0 ? open : close,
+      high: i === 15 ? high : Math.max(open, close),
+      low: i === 15 ? low : Math.min(open, close),
+      close,
+      volume: 5000,
+    }));
+  // 5일 워밍업(고가 1020, 저가 980 -> ATR=40), 6일차 1060 돌파 진입, 7일차 2:1 분할(가격 절반 560 -> 환산 1120 상승), 8일차 480 하락(추적 손절 이탈)
+  const allBars = [
+    ...makeDay(days[0]!, 1000, 1020, 980, 1000),
+    ...makeDay(days[1]!, 1000, 1020, 980, 1000),
+    ...makeDay(days[2]!, 1000, 1020, 980, 1000),
+    ...makeDay(days[3]!, 1000, 1020, 980, 1000),
+    ...makeDay(days[4]!, 1000, 1020, 980, 1010),
+    ...makeDay(days[5]!, 1020, 1060, 1020, 1060),
+    ...makeDay(days[6]!, 560, 580, 550, 570),
+    ...makeDay(days[7]!, 560, 560, 480, 480),
+    ...makeDay(days[8]!, 480, 490, 470, 480),
+  ];
+  const req = intradayRequestSchema.parse({
+    mode: "intraday",
+    strategyId: "intraday-breakout-swing",
+    symbol: "005930",
+    period: { from: days[0]!, to: days.at(-1)! },
+    timeframe: "15m",
+    initialCash: 10_000_000,
+    parameters: {
+      breakoutDays: 5,
+      atrDays: 5,
+      stopAtrMultiplier: 2,
+      trailAtrMultiplier: 2,
+      trendMaDays: 5,
+      maxHoldingDays: 10,
+      cooldownDays: 5,
+      riskPerTradePercent: 1,
+      allocationPct: 50,
+      stopLossPct: 50,
+      takeProfitPct: 100,
+      maxDailyEntries: 1,
+      cooldownMinutes: 0,
+      maxHoldingMinutes: 380,
+      intradayDriftLookbackDays: 0,
+    },
+    execution: {
+      holdingPolicy: "ALLOW_OVERNIGHT",
+      commissionBps: 0,
+      taxBps: 0,
+      slippageBps: 0,
+      latencyMs: 1,
+      orderExpiryMinutes: 3,
+      maxParticipationPct: 10,
+    },
+  });
+  const result = runIntradayBacktest({
+    request: req,
+    bars: allBars,
+    tradingDates: days,
+    dataRevision: "pinned",
+    corporateActions: [{ effectiveTsMs: at("09:00", days[6]!), ratio: 2 }],
+  });
+  // 6일차 돌파 매수 후 7일차 2:1 분할 보정을 거쳐 8일차 15:15에 추적 손절 청산된다.
+  const buys = result.fills.filter((f) => f.side === "BUY");
+  const sells = result.fills.filter((f) => f.side === "SELL");
+  const boughtQty = buys.reduce((sum, f) => sum + f.qty, 0);
+  const soldQty = sells.reduce((sum, f) => sum + f.qty, 0);
+  expect(buys[0]).toMatchObject({ reason: "BREAKOUT_SWING" });
+  expect(sells[0]).toMatchObject({ reason: "TRAILING_STOP" });
+  // 2:1 분할로 보유 수량이 2배가 되어 총 매도 수량이 총 매수 수량의 2배다.
+  expect(soldQty).toBe(boughtQty * 2);
+  expect(result.diagnostics?.corporateActionAdjustments).toBe(1);
+  expect(result.position.quantity).toBe(0);
+  // 6일차 진입(1060) → 7일차 분할 후 8일차 480 청산(분할 전 환산 960): 손실이지만 분할 가짜 -50% 폭락이 아니다.
+  expect(result.metrics.pnl).toBeCloseTo((480 * 2 - 1060) * boughtQty, 4);
+  expect(result.dailyEvaluation?.summary.exitFailedDays).toBe(0);
 });

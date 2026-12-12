@@ -32,9 +32,13 @@ export function buildIntradayDailyReport(
     fills.set(date, (fills.get(date) ?? 0) + 1);
   }
   const last = result.equity.at(-1);
-  const earlyTermination = result.position.quantity > 0 && last
-    ? { date: intradayDate(last.endMs), remainingQuantity: result.position.quantity }
-    : null;
+  // 오버나잇 허용 전략은 종료 시점 보유가 정상 상태이므로 당일 청산 실패로 취급하지 않는다.
+  const earlyTermination =
+    result.request.execution.holdingPolicy === "DAY_ONLY" &&
+    result.position.quantity > 0 &&
+    last
+      ? { date: intradayDate(last.endMs), remainingQuantity: result.position.quantity }
+      : null;
   const days: IntradayDayEvaluation[] = [...new Set(tradingDates)].sort().map((date) => {
     const day = observations.get(date);
     const status: IntradayDayStatus = earlyTermination && date > earlyTermination.date ? "NOT_RUN"

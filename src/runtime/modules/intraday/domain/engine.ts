@@ -3,7 +3,7 @@ import { missingRateWarning } from "../../backtest/domain/sharpe.js";
 import { buildIntradayDailyReport } from "./daily-evaluation.js";
 import { RISK_FREE_RATE_SEED } from "../../backtest/domain/risk-free-rate-seed.js";
 import type { RiskFreeRateHistory } from "../../../../shared/schemas/risk-free-rate.js";
-import { advanceIntradaySession, initialIntradayState } from "./session-engine.js";
+import { advanceIntradaySession, initialIntradayState, type IntradayCorporateAction } from "./session-engine.js";
 import {
   intradayBarSchema,
   intradayDate,
@@ -17,6 +17,7 @@ export { aggregateIntradayBars, intradayGaps, isIntradaySessionBar } from "./ses
 
 export interface IntradayEngineInput {
   riskFreeRates?: RiskFreeRateHistory;
+  corporateActions?: readonly IntradayCorporateAction[];
   request: IntradayRequest;
   bars: IntradayBar[];
   dataRevision: string;
@@ -89,7 +90,10 @@ export function runIntradayBacktest(
     result.warnings.push(
       "조회 기간에 사용 가능한 분봉이 없어 매매를 수행하지 않았습니다.",
     );
-  const session = advanceIntradaySession(request, initialIntradayState(request), bars, { throughMs: Math.max(...input.tradingDates.map((date) => Date.parse(`${date}T15:20:00+09:00`))) });
+  const session = advanceIntradaySession(request, initialIntradayState(request), bars, {
+    throughMs: Math.max(...input.tradingDates.map((date) => Date.parse(`${date}T15:20:00+09:00`))),
+    corporateActions: input.corporateActions,
+  });
   result.signals = session.signals;
   result.fills = session.fills;
   result.orderEvents = session.orderEvents;
