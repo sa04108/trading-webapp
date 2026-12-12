@@ -281,6 +281,13 @@
       "when": 1796900000000,
       "tag": "0039_drop_crypto_block_evaluations",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "6",
+      "when": 1796950000000,
+      "tag": "0040_remove_oversold_rebound_strategy",
+      "breakpoints": true
     }
   ]
 }
