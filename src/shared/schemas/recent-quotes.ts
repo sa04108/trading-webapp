@@ -1,12 +1,16 @@
 import { z } from "zod";
-import type { SymbolLibrary } from "./symbol-library.js";
+import type { SymbolDirectoryEntry, SymbolLibrary } from "./symbol-library.js";
 
 /** 기본 폴백 종목(삼성전자). */
 export const DEFAULT_QUOTE_FALLBACK_SYMBOL = "005930";
 
+/** 시가총액 상위 탭 1회 최대 조회 개수. */
+export const QUOTE_TOP_PAGE_SIZE = 20;
+
 /** 최근 시세에서 지원하는 자산 유형. */
 export const QUOTE_ASSET_TYPES = ["stock", "coin"] as const;
 export type QuoteAssetType = (typeof QUOTE_ASSET_TYPES)[number];
+export const quoteAssetTypeSchema = z.enum(QUOTE_ASSET_TYPES);
 
 /** 최근 시세에서 지원하는 봉 주기(분봉 드롭다운 + 1시간·4시간·일·주·월). */
 export const QUOTE_TIMEFRAMES = [
@@ -84,6 +88,19 @@ export interface QuoteTickerResponse {
   change: number;
   changePct: number;
   atMs: number | null;
+}
+
+/** 시가총액 상위 목록 항목. */
+export interface QuoteTopItem extends SymbolDirectoryEntry {
+  rank: number;
+}
+
+/** 시가총액 상위 무한 스크롤 응답. */
+export interface QuoteTopResponse {
+  assetType: QuoteAssetType;
+  items: QuoteTopItem[];
+  nextOffset: number | null;
+  hasMore: boolean;
 }
 
 /** URL 파라미터가 없을 때 마지막 조회 → 관심 첫 번째 → 삼성전자 순으로 기본 종목을 결정한다. */

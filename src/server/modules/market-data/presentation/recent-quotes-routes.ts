@@ -1,7 +1,9 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
+  QUOTE_TOP_PAGE_SIZE,
   quoteAssetFilterSchema,
+  quoteAssetTypeSchema,
   quoteSymbolSchema,
   quoteTimeframeSchema,
 } from "../../../../shared/schemas/recent-quotes.js";
@@ -25,6 +27,14 @@ const candlesQuerySchema = z
 const tickerQuerySchema = z
   .object({
     symbol: quoteSymbolSchema,
+  })
+  .strict();
+
+const topQuerySchema = z
+  .object({
+    assetType: quoteAssetTypeSchema,
+    offset: z.coerce.number().int().min(0).default(0),
+    limit: z.coerce.number().int().min(1).max(QUOTE_TOP_PAGE_SIZE).default(QUOTE_TOP_PAGE_SIZE),
   })
   .strict();
 
@@ -70,6 +80,13 @@ export function registerRecentQuotesRoutes(
     respond(reply, async () => {
       const { symbol } = tickerQuerySchema.parse(request.query);
       return service.getTicker(symbol);
+    }),
+  );
+
+  app.get("/quotes/top", auth, async (request, reply) =>
+    respond(reply, async () => {
+      const { assetType, offset, limit } = topQuerySchema.parse(request.query);
+      return service.getTopRanked(assetType, { offset, limit });
     }),
   );
 }

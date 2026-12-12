@@ -57,10 +57,12 @@ import { SymbolLibraryService } from "../modules/market-data/application/symbol-
 import { RecentQuotesService } from "../modules/market-data/application/recent-quotes-service.js";
 import { TossRecentQuotesSource } from "../modules/broker/infrastructure/toss/toss-recent-quotes-source.js";
 import {
+  fetchUpbit24hTradingValues,
   fetchUpbitChartCandlesPage,
   fetchUpbitTickerSummary,
   listUpbitKrwMarkets,
 } from "../modules/crypto/upbit-client.js";
+import { fetchCoinGeckoMarketCapSymbols } from "../modules/market-data/infrastructure/coingecko/coingecko-market-cap-source.js";
 import type { SymbolService } from "../../runtime/modules/market-data/application/symbol-service.js";
 import { CandleCoverageService } from "../../runtime/modules/market-data/application/candle-coverage-service.js";
 import type { CandleRepository } from "../../runtime/modules/market-data/application/ports.js";
@@ -379,6 +381,8 @@ export function createContainer(
       listMarkets: (signal) => listUpbitKrwMarkets(signal),
       fetchCandlesPage: (market, timeframe, options) => fetchUpbitChartCandlesPage(market, timeframe, options),
       fetchTicker: (market, signal) => fetchUpbitTickerSummary(market, signal),
+      fetchMarketCapOrder: (signal) => fetchCoinGeckoMarketCapSymbols(signal),
+      fetchTradingValues24h: (markets, signal) => fetchUpbit24hTradingValues(markets, signal),
     },
     now: () => clock.now(),
   });

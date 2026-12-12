@@ -2,11 +2,14 @@ import type { StockInfo } from "../../../../runtime/modules/market-data/applicat
 import type { UpbitKrwMarket } from "../../../../shared/crypto.js";
 import {
   getQuoteAssetType,
+  QUOTE_TOP_PAGE_SIZE,
   type QuoteAssetFilter,
+  type QuoteAssetType,
   type QuoteBar,
   type QuoteCandlesResponse,
   type QuoteTickerResponse,
   type QuoteTimeframe,
+  type QuoteTopResponse,
 } from "../../../../shared/schemas/recent-quotes.js";
 import type { SymbolDirectoryEntry } from "../../../../shared/schemas/symbol-library.js";
 import type { SymbolLibraryService } from "./symbol-library-service.js";
@@ -17,6 +20,7 @@ const COIN_DIRECTORY_TTL_MS = 30 * 60_000;
 const HEAD_CACHE_TTL_MS = 10_000;
 const HISTORY_CACHE_TTL_MS = 10 * 60_000;
 const TICKER_CACHE_TTL_MS = 5_000;
+const TOP_RANKING_CACHE_TTL_MS = 15 * 60_000;
 const MAX_CACHE_ENTRIES = 300;
 
 export interface StockQuotePage {
@@ -32,6 +36,7 @@ export interface StockRecentQuotesPort {
     options?: { beforeMs?: number; count?: number; signal?: AbortSignal },
   ): Promise<StockQuotePage>;
   fetchLivePrice(symbol: string, signal?: AbortSignal): Promise<{ price: number; atMs: number | null } | null>;
+  fetchTopSymbols?(signal?: AbortSignal): Promise<string[]>;
 }
 
 export interface CryptoRecentQuotesPort {
@@ -45,6 +50,8 @@ export interface CryptoRecentQuotesPort {
     market: string,
     signal?: AbortSignal,
   ): Promise<{ price: number; change: number; changePct: number; atMs: number | null }>;
+  fetchMarketCapOrder?(signal?: AbortSignal): Promise<string[]>;
+  fetchTradingValues24h?(markets: readonly string[], signal?: AbortSignal): Promise<Map<string, number>>;
 }
 
 export class RecentQuotesError extends Error {
@@ -161,6 +168,7 @@ export class RecentQuotesService {
   private coinSyncInFlight: Promise<void> | null = null;
   private readonly candleCache = new Map<string, CacheEntry<QuoteCandlesResponse>>();
   private readonly tickerCache = new Map<string, CacheEntry<QuoteTickerResponse>>();
+  private readonly topRankingCache = new Map<QuoteAssetType, CacheEntry<SymbolDirectoryEntry[]>>();
 
   constructor(private readonly deps: RecentQuotesServiceDeps) {
     this.now = deps.now ?? Date.now;
@@ -393,5 +401,108 @@ export class RecentQuotesService {
       changePct: summary.changePct,
       atMs: summary.atMs,
     };
+  }
+
+  /** 시가총액 상위 종목을 1회 최대 20개 단위로 페이지네이션 반환한다. */
+  async getTopRanked(
+    assetType: QuoteAssetType,
+    options: { offset?: number; limit?: number; signal?: AbortSignal } = {},
+  ): Promise<QuoteTopResponse> {
+    const offset = Math.max(0, Math.floor(options.offset ?? 0));
+    const limit = Math.max(1, Math.min(QUOTE_TOP_PAGE_SIZE, Math.floor(options.limit ?? QUOTE_TOP_PAGE_SIZE)));
+
+    let ranked = this.getCached(this.topRankingCache, assetType);
+    if (!ranked) {
+      ranked =
+        assetType === "stock"
+          ? await this.loadTopStocks(options.signal)
+          : await this.loadTopCoins(options.signal);
+      if (ranked.length > 0) {
+        this.setCached(this.topRankingCache, assetType, ranked, TOP_RANKING_CACHE_TTL_MS);
+      }
+    }
+
+    const slice = ranked.slice(offset, offset + limit);
+    const nextOffset = offset + slice.length < ranked.length ? offset + slice.length : null;
+    return {
+      assetType,
+      items: slice.map((entry, idx) => ({ ...entry, rank: offset + idx + 1 })),
+      nextOffset,
+      hasMore: nextOffset !== null,
+    };
+  }
+
+  private async loadTopStocks(signal?: AbortSignal): Promise<SymbolDirectoryEntry[]> {
+    const localTop = this.deps.symbolLibrary.listTopStocksByMarketCap();
+    if (localTop.length > 0) return localTop;
+
+    if (!this.deps.stockSource.configured || !this.deps.stockSource.fetchTopSymbols) {
+      return [];
+    }
+    const symbols = await this.deps.stockSource.fetchTopSymbols(signal).catch(() => []);
+    if (symbols.length === 0) return [];
+    const localNames = this.deps.symbolLibrary.getLocalNames(symbols);
+    const missing = symbols.filter((sym) => !localNames.has(sym));
+    const fetched = missing.length > 0 ? await this.deps.lookupStocks(missing).catch(() => []) : [];
+    const fetchedMap = new Map(fetched.map((s) => [s.symbol, s]));
+    return symbols.map((sym) => {
+      const local = localNames.get(sym);
+      const info = fetchedMap.get(sym);
+      return {
+        symbol: sym,
+        name: local?.name || info?.name || sym,
+        market: local?.market || info?.market || "",
+      };
+    });
+  }
+
+  private async loadTopCoins(signal?: AbortSignal): Promise<SymbolDirectoryEntry[]> {
+    const markets = await this.deps.cryptoSource.listMarkets(signal);
+    if (markets.length === 0) return [];
+    this.deps.symbolLibrary.rememberCoins(markets);
+
+    const byTicker = new Map<string, UpbitKrwMarket>();
+    for (const m of markets) {
+      const ticker = m.market.slice(4).toUpperCase();
+      byTicker.set(ticker, m);
+    }
+
+    const capOrder = this.deps.cryptoSource.fetchMarketCapOrder
+      ? await this.deps.cryptoSource.fetchMarketCapOrder(signal).catch(() => [])
+      : [];
+
+    const ordered: SymbolDirectoryEntry[] = [];
+    const used = new Set<string>();
+
+    for (const ticker of capOrder) {
+      const match = byTicker.get(ticker);
+      if (!match || used.has(match.market)) continue;
+      used.add(match.market);
+      ordered.push({ symbol: match.market, name: match.koreanName, market: "UPBIT" });
+    }
+
+    const remaining = markets.filter((m) => !used.has(m.market));
+    if (remaining.length > 0) {
+      const tradingValues = this.deps.cryptoSource.fetchTradingValues24h
+        ? await this.deps.cryptoSource
+            .fetchTradingValues24h(
+              remaining.map((m) => m.market),
+              signal,
+            )
+            .catch(() => new Map<string, number>())
+        : new Map<string, number>();
+
+      remaining.sort((a, b) => {
+        const va = tradingValues.get(a.market) ?? -1;
+        const vb = tradingValues.get(b.market) ?? -1;
+        if (va !== vb) return vb - va;
+        return a.market.localeCompare(b.market);
+      });
+      for (const m of remaining) {
+        ordered.push({ symbol: m.market, name: m.koreanName, market: "UPBIT" });
+      }
+    }
+
+    return ordered;
   }
 }

@@ -107,4 +107,30 @@ export class TossRecentQuotesSource implements StockRecentQuotesPort {
         : null;
     return { price, atMs: atMs !== null && Number.isFinite(atMs) ? atMs : null };
   }
+
+  /** 로컬 시가총액 DB가 비어 있을 때 폴백으로 쓰는 토스 국내 시장 랭킹 심볼 목록. */
+  async fetchTopSymbols(signal?: AbortSignal): Promise<string[]> {
+    if (!this.client) return [];
+    const query = new URLSearchParams({
+      type: "MARKET_TRADING_AMOUNT",
+      marketCountry: "KR",
+      duration: "1d",
+      count: "100",
+    });
+    const raw = asObject(
+      await this.client.request(`/api/v1/rankings?${query}`, { signal }),
+      "토스 랭킹",
+    );
+    const result = asObject(raw.result, "토스 랭킹 결과");
+    if (!Array.isArray(result.rankings)) return [];
+    const symbols: string[] = [];
+    for (const item of result.rankings) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const sym = (item as Record<string, unknown>).symbol;
+      if (typeof sym === "string" && /^\d{6}$/.test(sym)) {
+        symbols.push(sym);
+      }
+    }
+    return symbols;
+  }
 }

@@ -138,6 +138,57 @@ export class SymbolLibraryService implements LocalSymbolNameSource {
     return matches;
   }
 
+  /** 로컬 KRX 시가총액 스냅샷 기준 최신 거래일의 시가총액 상위 국내 주식 목록을 반환한다. */
+  listTopStocksByMarketCap(): SymbolDirectoryEntry[] {
+    this.seed();
+    const latestMetricsDate = (
+      this.sqlite
+        .prepare("SELECT max(date) AS d FROM data.daily_selection_metrics WHERE market_cap_krw IS NOT NULL")
+        .get() as { d: string | null } | undefined
+    )?.d;
+    const latestCapDate = (
+      this.sqlite
+        .prepare("SELECT max(date) AS d FROM data.symbol_master_market_caps")
+        .get() as { d: string | null } | undefined
+    )?.d;
+
+    const useMetrics =
+      latestMetricsDate !== null &&
+      latestMetricsDate !== undefined &&
+      (!latestCapDate || latestMetricsDate >= latestCapDate);
+    const targetDate = useMetrics ? latestMetricsDate : latestCapDate;
+    if (!targetDate) return [];
+
+    const sourceTable = useMetrics ? "data.daily_selection_metrics" : "data.symbol_master_market_caps";
+    const rows = this.sqlite
+      .prepare(
+        `WITH active_master AS (
+           SELECT standard_code, short_code, name, market,
+                  ROW_NUMBER() OVER (
+                    PARTITION BY standard_code
+                    ORDER BY CASE WHEN valid_to_date IS NULL THEN 0 ELSE 1 END, valid_from_date DESC, recorded_at_ms DESC
+                  ) AS rn
+           FROM data.symbol_master_versions
+           WHERE length(short_code) = 6 AND short_code NOT GLOB '*[^0-9]*'
+         )
+         SELECT m.short_code AS symbol,
+                COALESCE(NULLIF(trim(d.name), ''), m.name) AS name,
+                COALESCE(NULLIF(trim(d.market), ''), m.market) AS market
+         FROM ${sourceTable} c
+         JOIN active_master m ON m.standard_code = c.standard_code AND m.rn = 1
+         LEFT JOIN symbol_directory d ON d.symbol = m.short_code
+         WHERE c.date = ? AND c.market_cap_krw IS NOT NULL AND CAST(c.market_cap_krw AS INTEGER) > 0
+         ORDER BY CAST(c.market_cap_krw AS INTEGER) DESC, m.short_code ASC`,
+      )
+      .all(targetDate) as SymbolDirectoryEntry[];
+
+    const dedup = new Map<string, SymbolDirectoryEntry>();
+    for (const row of rows) {
+      if (!dedup.has(row.symbol)) dedup.set(row.symbol, row);
+    }
+    return [...dedup.values()];
+  }
+
   list(ownerId: string): SymbolLibrary {
     this.seed();
     const rows = (column: "favorite_at_ms" | "viewed_at_ms") => this.sqlite.prepare(`
