@@ -43,7 +43,6 @@ export const CRYPTO_STRATEGY_IDS = [
   "crypto-vol-target-trend",
   "crypto-squeeze-breakout",
   "crypto-btc-rs-breakout",
-  "crypto-oversold-rebound",
 ] as const;
 export type CryptoStrategyId = (typeof CRYPTO_STRATEGY_IDS)[number];
 
@@ -53,9 +52,8 @@ export const CRYPTO_STRATEGY_TIMEFRAMES: Readonly<
 > = {
   "crypto-donchian-breakout": ["5m", "15m", "1h", "4h", "1d"],
   "crypto-vol-target-trend": ["1h", "4h", "1d"],
-  "crypto-squeeze-breakout": ["1h", "4h", "1d"],
-  "crypto-btc-rs-breakout": ["1h", "4h", "1d"],
-  "crypto-oversold-rebound": ["4h", "1d"],
+  "crypto-squeeze-breakout": ["1h", "4h"],
+  "crypto-btc-rs-breakout": ["4h", "1d"],
 };
 
 export const cryptoMarketSchema = z
@@ -86,9 +84,9 @@ const cryptoCommonRiskSchema = z.object({
 });
 
 export const cryptoDonchianParamsSchema = cryptoCommonRiskSchema.extend({
-  breakoutBars: z.number().int().min(5).max(120).default(40),
-  exitChannelBars: z.number().int().min(3).max(60).default(10),
-  breakoutBps: z.number().finite().min(0).max(200).default(10),
+  breakoutBars: z.number().int().min(5).max(120).default(30),
+  exitChannelBars: z.number().int().min(3).max(60).default(20),
+  breakoutBps: z.number().finite().min(0).max(200).default(100),
   volumeBars: z.number().int().min(5).max(120).default(20),
   volumeMultiplier: z.number().finite().min(0.5).max(10).default(2),
   trendEmaBars: z.number().int().min(0).max(240).default(200),
@@ -149,40 +147,12 @@ export const cryptoBtcRsBreakoutParamsSchema = cryptoCommonRiskSchema.extend({
   btcRegimeEmaDays: z.number().int().min(0).max(200).default(50),
 });
 
-export const cryptoOversoldReboundParamsSchema = cryptoCommonRiskSchema.extend({
-  /** 이동평균·표준편차 기준 구간(봉). */
-  bandBars: z.number().int().min(5).max(120).default(20),
-  /** 과매도 판정 하단 표준편차 배수(Z-Score 절댓값). */
-  zScoreEntry: z.number().finite().min(1).max(4).default(2),
-  /** Wilder RSI 계산 기간(봉). */
-  rsiPeriod: z.number().int().min(2).max(60).default(14),
-  /** 과매도 기준 RSI. */
-  rsiOversold: z.number().finite().min(5).max(45).default(30),
-  /** 평균회귀 반등 완료 판정 RSI. */
-  rsiExit: z.number().finite().min(40).max(85).default(55),
-  /** 과매도 발생 후 양봉·RSI 반등 확인을 기다릴 최대 봉 수. */
-  reboundWindowBars: z.number().int().min(1).max(10).default(3),
-  /** 급락 가속 필터용 장기 EMA 기간(봉). 0이면 하락장에서도 제약 없이 동작한다. */
-  trendEmaBars: z.number().int().min(0).max(240).default(0),
-  /** 장기 EMA 하회 허용 폭(%). trendEmaBars > 0일 때만 적용한다. */
-  maxBelowEmaPct: z.number().finite().min(0).max(50).default(25),
-  allocationPct: z.number().finite().min(10).max(100).default(50),
-  stopLossPct: z.number().finite().min(0.2).max(30).default(4),
-  takeProfitPct: z.number().finite().min(0).max(100).default(8),
-  trailingStopPct: z.number().finite().min(0).max(30).default(0),
-  cooldownMinutes: z.number().int().min(0).max(1440).default(480),
-  maxHoldingMinutes: z.number().int().min(0).max(10_080).default(2880),
-  dailyLossLimitPct: z.number().finite().min(0).max(50).default(4),
-  btcRegimeEmaDays: z.number().int().min(0).max(200).default(0),
-});
-
 /** 전략별 파라미터 JSON Schema 생성에 공용으로 쓰는 코인 파라미터 스키마 맵. */
 export const CRYPTO_PARAMETER_SCHEMAS = {
   "crypto-donchian-breakout": cryptoDonchianParamsSchema,
   "crypto-vol-target-trend": cryptoVolTargetTrendParamsSchema,
   "crypto-squeeze-breakout": cryptoSqueezeBreakoutParamsSchema,
   "crypto-btc-rs-breakout": cryptoBtcRsBreakoutParamsSchema,
-  "crypto-oversold-rebound": cryptoOversoldReboundParamsSchema,
 } as const satisfies Readonly<Record<CryptoStrategyId, z.ZodType>>;
 
 export const cryptoExecutionSchema = z.object({
@@ -229,11 +199,6 @@ const rawCryptoBacktestRequestSchema = z.discriminatedUnion("strategyId", [
     ...baseRequestFields,
     strategyId: z.literal("crypto-btc-rs-breakout"),
     parameters: cryptoBtcRsBreakoutParamsSchema,
-  }),
-  z.object({
-    ...baseRequestFields,
-    strategyId: z.literal("crypto-oversold-rebound"),
-    parameters: cryptoOversoldReboundParamsSchema,
   }),
 ]);
 
@@ -290,16 +255,6 @@ function validateCryptoStrategyInvariants(input: RawCryptoBacktestInput, ctx: z.
       });
     }
   }
-  if (
-    input.strategyId === "crypto-oversold-rebound" &&
-    input.parameters.rsiExit <= input.parameters.rsiOversold
-  ) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["parameters", "rsiExit"],
-      message: "청산 RSI는 과매도 RSI보다 커야 합니다",
-    });
-  }
 }
 
 export const cryptoBacktestRequestSchema = rawCryptoBacktestRequestSchema.superRefine((input, ctx) => {
@@ -329,7 +284,6 @@ export type CryptoDonchianParams = z.infer<typeof cryptoDonchianParamsSchema>;
 export type CryptoVolTargetTrendParams = z.infer<typeof cryptoVolTargetTrendParamsSchema>;
 export type CryptoSqueezeBreakoutParams = z.infer<typeof cryptoSqueezeBreakoutParamsSchema>;
 export type CryptoBtcRsBreakoutParams = z.infer<typeof cryptoBtcRsBreakoutParamsSchema>;
-export type CryptoOversoldReboundParams = z.infer<typeof cryptoOversoldReboundParamsSchema>;
 
 /** 업비트 원화 마켓 종목 정보. */
 export interface UpbitKrwMarket {
@@ -362,8 +316,6 @@ export const CRYPTO_SIGNAL_REASONS = [
   "SQUEEZE_EXIT",
   "BTC_RS_BREAKOUT",
   "BTC_RS_EXIT",
-  "OVERSOLD_REBOUND_ENTRY",
-  "OVERSOLD_REBOUND_EXIT",
   "STOP_LOSS",
   "TRAILING_STOP",
   "TAKE_PROFIT",
