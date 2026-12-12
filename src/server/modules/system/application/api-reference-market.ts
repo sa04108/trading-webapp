@@ -288,7 +288,16 @@ add('운용', 'STOCK_DAILY', 'POST', '/trading/presets', '[주식 일봉] 모의
   status: 201,
   errors: [400, 409, 422],
 });
-add('운용', 'STOCK_DAILY', 'GET', '/trading', '[주식] 운용 상태', 'revision, deployment, broker, account, performance, positions, orders, events 및 blockers를 반환합니다. dataPreparation은 현재 설정의 데이터 준비 상태(RUNNING/READY/FAILED)와 message이며 작업이 없으면 null입니다.', { params: presetScope });
+add('운용', 'STOCK_DAILY', 'GET', '/trading', '[주식] 운용 상태', 'revision, deployment, broker, account, performance, positions, orders, 최근 10건 events, eventCounts 및 blockers를 반환합니다. dataPreparation은 현재 설정의 데이터 준비 상태(RUNNING/READY/FAILED)와 message이며 작업이 없으면 null입니다.', { params: presetScope });
+add('운용', 'STOCK_DAILY', 'GET', '/trading/events', '[주식] 운용 이벤트 이력', '커서(id DESC) 기반으로 이벤트를 페이지 단위 반환합니다. severity(INFO,WARNING,ERROR 콤마 구분) 필터와 심각도별 전체 건수(counts)를 함께 제공합니다.', {
+  params: [
+    ...presetScope,
+    { name: 'cursor', in: 'query', type: 'integer', required: false, description: '이전 페이지 마지막 이벤트 id. 지정 시 이보다 작은 id만 조회합니다.' },
+    { name: 'limit', in: 'query', type: 'integer', required: false, description: '페이지당 최대 건수 (1~100, 기본 20).' },
+    { name: 'severity', in: 'query', type: 'string', required: false, description: '심각도 필터 (INFO, WARNING, ERROR 단일 또는 콤마 구분).' },
+  ],
+  errors: [400, 404],
+});
 add('운용', 'STOCK_DAILY', 'GET', '/trading/quotes/:symbol', '[주식] 운용 종목 현재 시세', '종목의 symbol, price, timestampMs를 반환합니다. 유효한 시세를 조회할 수 없으면 QUOTE_UNAVAILABLE 오류를 반환합니다.', {
   params: [{ name: 'symbol', in: 'path', type: 'string', required: true, description: '영문 또는 숫자 6자리 종목 코드.' }],
   errors: [400, 503],

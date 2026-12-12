@@ -70,6 +70,7 @@ import { formatUniverseRuleSummary } from "../backtests/universe-summary";
 import { PaperNavigation } from "../crypto/paper-navigation";
 import { HoldingPriceDialog } from "./holding-price-dialog";
 import { orderStatusLabel, tradingStatusLabel } from "./status-labels";
+import { TradingEventsCard } from "./trading-events-section";
 import {
   tradingKey,
   tradingPath,
@@ -1166,22 +1167,11 @@ function TradingSession({
             </CardContent>
           </Card>
 
-          <Card>
-            <CardHeader>
-              <CardTitle>이벤트</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-2 text-sm">
-              {data.events.length ? (
-                data.events.map((e) => (
-                  <p key={e.id}>
-                    {date(e.createdAtMs)} · {e.severity} · {e.message}
-                  </p>
-                ))
-              ) : (
-                <p className="text-muted-foreground">이벤트가 없습니다.</p>
-              )}
-            </CardContent>
-          </Card>
+          <TradingEventsCard
+            presetId={presetId}
+            events={data.events}
+            counts={data.eventCounts}
+          />
         </>
       ) : null}
 

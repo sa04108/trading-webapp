@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { intradayTradingPresetSchema, intradayTradingUpdateSchema, tradingPresetCreateSchema, tradingPresetTitleSchema, tradingRevisionSchema, tradingWriteSchema } from "../../../../shared/schemas/trading.js";
+import { intradayTradingPresetSchema, intradayTradingUpdateSchema, TRADING_EVENT_SEVERITIES, tradingPresetCreateSchema, tradingPresetTitleSchema, tradingRevisionSchema, tradingWriteSchema } from "../../../../shared/schemas/trading.js";
 import { IntradayError } from "../../intraday/application/intraday-service.js";
 import type { TradingPresets } from "../application/trading-presets.js";
 import { TradingError } from "../application/trading-service.js";
@@ -13,6 +13,18 @@ const orderParamsSchema = z.object({ orderId: z.string().max(100).uuid() }).stri
 const emptySchema = z.object({}).strict();
 const sourceParamsSchema = z.object({ jobId: z.string().min(1).max(100) }).strict();
 const quoteParamsSchema = z.object({ symbol: z.string().regex(/^[A-Za-z0-9]{6}$/) }).strict();
+const positiveIntQuerySchema = z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(z.number().int().safe().positive());
+const eventsQuerySchema = z.object({
+  presetId: z.string().uuid().optional(),
+  cursor: positiveIntQuerySchema.optional(),
+  limit: positiveIntQuerySchema.pipe(z.number().max(100)).optional(),
+  severity: z
+    .string()
+    .min(1)
+    .transform((value) => value.split(",").map((part) => part.trim()).filter(Boolean))
+    .pipe(z.array(z.enum(TRADING_EVENT_SEVERITIES)).min(1).max(TRADING_EVENT_SEVERITIES.length))
+    .optional(),
+}).strict();
 
 async function respond(reply: FastifyReply, operation: () => unknown): Promise<unknown> {
   try {
@@ -49,6 +61,11 @@ export function registerTradingRoutes(
     return reply.code(201).send(result);
   }));
   app.get("/trading", auth, async (request, reply) => respond(reply, () => account(request).snapshot()));
+  app.get("/trading/events", auth, async (request, reply) => respond(reply, () => {
+    const { presetId, cursor, limit, severity } = eventsQuerySchema.parse(request.query);
+    const service = presetId === undefined ? presets.defaultAccount : presets.forPreset(presetId);
+    return service.events({ cursor, limit, severities: severity });
+  }));
   app.patch("/trading/title", auth, async (request, reply) => respond(reply, () => {
     const { deploymentId, expectedRevision, expectedTitle, title } = tradingPresetTitleSchema.parse(request.body);
     return account(request).rename(deploymentId, expectedRevision, expectedTitle, title, request.authUser!.id);

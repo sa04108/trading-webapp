@@ -2,7 +2,7 @@ import { buyCashWithCommission, sizeDailyBuyAtOpen } from "../../../../runtime/m
 import { TradingToggleHistory } from "./trading-toggle-history.js";
 import type { TradingToggle } from "../../../../shared/schemas/trading.js";
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, sql } from "drizzle-orm";
 import type { DatabaseHandle } from "../../../../runtime/shared/db/database.js";
 import { DailyPositionSlots, priorVolumeCapacity } from "../../../../runtime/modules/strategy/domain/daily-decision.js";
 import type { AnyTradingStrategy } from "../../../../runtime/modules/strategy/domain/strategy.js";
@@ -13,7 +13,7 @@ import { backtestJobs } from "../../../../runtime/shared/db/operations-schema.js
 import { backtestRuns } from "../../../shared/db/backtest-result-schema.js";
 import { paperTradingAccount, tradingControl, tradingDeployments, tradingEvents, tradingOrders } from "../../../shared/db/trading-schema.js";
 import { backtestRequestSchema } from "../../../../shared/schemas/backtest-request.js";
-import { paperTradingAccountId, PAPER_TRADING_INITIAL_CASH_KRW, paperInitialCashSchema, tradingSetupSchema, type TradingArtifact, type TradingDeployment, type TradingOrder, type TradingQuote, type TradingSetup, type TradingSnapshot, type TradingSource } from "../../../../shared/schemas/trading.js";
+import { paperTradingAccountId, PAPER_TRADING_INITIAL_CASH_KRW, paperInitialCashSchema, tradingSetupSchema, type TradingArtifact, type TradingDeployment, type TradingEvent, type TradingEventCounts, type TradingEventsPage, type TradingEventSeverity, type TradingOrder, type TradingQuote, type TradingSetup, type TradingSnapshot, type TradingSource } from "../../../../shared/schemas/trading.js";
 import { kstDateOf } from "../../../../runtime/modules/market-data/domain/kst-date.js";
 import { BrokerHoldingsChangedError, BrokerRequestError, type BrokerHolding, type BrokerOrder, type TradingBroker } from "./broker-port.js";
 import { isFreshQuoteTimestamp, QUOTE_MAX_FUTURE_MS, resolveFreshQuotes, summarizeUnreadyQuotes } from "./quote-freshness.js";
@@ -33,6 +33,9 @@ export interface StrategyArtifactStore {
 
 export interface ManagedPosition { quantity: number; cost: number; enteredAtMs: number }
 export type ManagedPortfolio = Record<string, ManagedPosition>;
+const TRADING_SNAPSHOT_EVENT_LIMIT = 10;
+const TRADING_EVENTS_DEFAULT_LIMIT = 20;
+const TRADING_EVENTS_MAX_LIMIT = 100;
 interface EntryHold { symbol: string; bars: number; requiredBars: number }
 function entryHoldSummary(holds: readonly EntryHold[] = [], actionGaps: readonly string[] = []): string {
   const shown = holds.slice(0, 5).map(hold => `${hold.symbol} ${hold.bars}/${hold.requiredBars}봉`);
@@ -338,8 +341,65 @@ export class TradingService {
       account:account?{cashBuyingPower:account.cashBuyingPower,marketValue,unrealizedPnl,unrealizedReturnPercent:cost>0?unrealizedPnl/cost*100:null}:null,
       performance,positions,
       orders:this.db.select().from(tradingOrders).where(this.isPaper?eq(tradingOrders.accountId,this.paperAccountId):undefined).orderBy(desc(tradingOrders.createdAtMs)).limit(100).all().map(o=>({...JSON.parse(o.payloadJson),status:o.status}) as TradingOrder),
-      events:this.db.select().from(tradingEvents).where(and(eq(tradingEvents.accountSlot,this.slot),this.isPaper?inArray(tradingEvents.deploymentId,this.db.select({id:tradingDeployments.id}).from(tradingDeployments).where(eq(tradingDeployments.mode,"PAPER"))):undefined)).orderBy(desc(tradingEvents.id)).limit(100).all().map(e=>({id:e.id,message:e.message,severity:e.severity as "INFO"|"WARNING"|"ERROR",createdAtMs:e.createdAtMs})),blockers,
+      events:this.db.select().from(tradingEvents).where(this.eventScopeCondition()).orderBy(desc(tradingEvents.id)).limit(TRADING_SNAPSHOT_EVENT_LIMIT).all().map(e=>({id:e.id,message:e.message,severity:e.severity as TradingEventSeverity,createdAtMs:e.createdAtMs})),
+      eventCounts:this.eventCounts(),blockers,
     };
+  }
+  /** 현재 계좌 슬롯(모의투자면 PAPER 배포)에 속하는 이벤트 필터 조건 */
+  private eventScopeCondition() {
+    return and(
+      eq(tradingEvents.accountSlot, this.slot),
+      this.isPaper
+        ? inArray(
+            tradingEvents.deploymentId,
+            this.db.select({ id: tradingDeployments.id }).from(tradingDeployments).where(eq(tradingDeployments.mode, "PAPER")),
+          )
+        : undefined,
+    );
+  }
+  /** 심각도별 전체 이벤트 건수를 집계한다. */
+  private eventCounts(): TradingEventCounts {
+    const rows = this.db
+      .select({ severity: tradingEvents.severity, count: sql<number>`count(*)` })
+      .from(tradingEvents)
+      .where(this.eventScopeCondition())
+      .groupBy(tradingEvents.severity)
+      .all();
+    let info = 0;
+    let warning = 0;
+    let error = 0;
+    for (const row of rows) {
+      if (row.severity === "INFO") info = Number(row.count);
+      else if (row.severity === "WARNING") warning = Number(row.count);
+      else if (row.severity === "ERROR") error = Number(row.count);
+    }
+    return { total: info + warning + error, info, warning, error };
+  }
+  /** 커서(id DESC) 기반으로 이벤트를 페이지 단위 조회한다. */
+  events(options?: { cursor?: number; limit?: number; severities?: readonly TradingEventSeverity[] }): TradingEventsPage {
+    const limit = Math.min(Math.max(1, options?.limit ?? TRADING_EVENTS_DEFAULT_LIMIT), TRADING_EVENTS_MAX_LIMIT);
+    const severities = options?.severities?.length ? [...new Set(options.severities)] : undefined;
+    const rows = this.db
+      .select()
+      .from(tradingEvents)
+      .where(and(
+        this.eventScopeCondition(),
+        options?.cursor !== undefined ? lt(tradingEvents.id, options.cursor) : undefined,
+        severities ? inArray(tradingEvents.severity, severities) : undefined,
+      ))
+      .orderBy(desc(tradingEvents.id))
+      .limit(limit + 1)
+      .all();
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const events: TradingEvent[] = pageRows.map(e => ({
+      id: e.id,
+      message: e.message,
+      severity: e.severity as TradingEventSeverity,
+      createdAtMs: e.createdAtMs,
+    }));
+    const nextCursor = hasMore && events.length > 0 ? events[events.length - 1]!.id : null;
+    return { events, nextCursor, hasMore, counts: this.eventCounts() };
   }
   async source(jobId:string):Promise<TradingSource> {
     const run=this.db.select().from(backtestRuns).where(eq(backtestRuns.jobId,jobId)).get();

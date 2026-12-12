@@ -119,11 +119,28 @@ export interface TradingOrder {
   updatedAtMs: number;
 }
 
+export const TRADING_EVENT_SEVERITIES = ["INFO", "WARNING", "ERROR"] as const;
+export type TradingEventSeverity = (typeof TRADING_EVENT_SEVERITIES)[number];
+
 export interface TradingEvent {
   id: number;
   createdAtMs: number;
-  severity: "INFO" | "WARNING" | "ERROR";
+  severity: TradingEventSeverity;
   message: string;
+}
+
+export interface TradingEventCounts {
+  total: number;
+  info: number;
+  warning: number;
+  error: number;
+}
+
+export interface TradingEventsPage {
+  events: TradingEvent[];
+  nextCursor: number | null;
+  hasMore: boolean;
+  counts: TradingEventCounts;
 }
 
 export interface TradingToggle {
@@ -165,6 +182,8 @@ export interface TradingSnapshot {
   positions: TradingPosition[];
   orders: TradingOrder[];
   events: TradingEvent[];
+  /** 전체 이벤트 심각도별 건수 (스냅샷 미리보기 외 전체 현황 표시용) */
+  eventCounts?: TradingEventCounts;
   blockers: string[];
 }
 
