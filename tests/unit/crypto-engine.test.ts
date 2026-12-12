@@ -1036,4 +1036,103 @@ describe("코인 24/7 세션 엔진", () => {
       }).success,
     ).toBe(false);
   });
+
+  // 다종목 포트폴리오 모드의 슬롯 제한·거래대금 순위·비중 상한·직렬화 동등성·스키마 검증을 확인한다.
+  it("다종목 포트폴리오는 거래대금 순으로 슬롯과 종목당 비중 상한을 지키고 직렬화 재개 시 동일 결과를 만든다", () => {
+    const unit4h = CRYPTO_TIMEFRAME_MS["4h"];
+    const request = cryptoBacktestRequestSchema.parse({
+      mode: "PORTFOLIO",
+      strategyId: "crypto-donchian-breakout",
+      market: "KRW-BTC",
+      markets: ["KRW-BTC", "KRW-ETH", "KRW-SOL"],
+      maxPositions: 2,
+      maxPositionWeightPct: 40,
+      timeframe: "4h",
+      startDate: "2026-03-01",
+      endDate: "2026-03-03",
+      initialCash: 10_000_000,
+      parameters: {
+        breakoutBars: 5,
+        exitChannelBars: 3,
+        breakoutBps: 0,
+        volumeBars: 5,
+        volumeMultiplier: 1,
+        trendEmaBars: 0,
+        allocationPct: 100,
+        stopLossPct: 20,
+        takeProfitPct: 100,
+        trailingStopPct: 0,
+        cooldownMinutes: 0,
+        maxHoldingMinutes: 0,
+        dailyLossLimitPct: 0,
+        btcRegimeEmaDays: 0,
+      },
+      execution: { feeBps: 0, slippageBps: 0, maxParticipationPct: 100 },
+    });
+
+    const prices = [
+      100_000, 100_000, 100_000, 100_000, 100_000, 100_000,
+      105_000, 106_000, 107_000, 95_000, 94_000, 94_000,
+    ];
+    const mk = (market: string, turnover: number) =>
+      makeCandles(prices, {
+        market,
+        startMs: BASE_MS - 6 * unit4h,
+        unitMs: unit4h,
+        turnoverAt: () => turnover,
+      });
+    // 동일 시점에 3종목이 동시에 돌파하지만 거래대금 상위 2종목(ETH, SOL)만 maxPositions=2 슬롯에 배정된다.
+    const candles = [
+      ...mk("KRW-BTC", 100_000_000),
+      ...mk("KRW-ETH", 300_000_000),
+      ...mk("KRW-SOL", 200_000_000),
+    ];
+
+    const result = runCryptoBacktest(request, candles, { includeCostSensitivity: false });
+    const buys = result.trades.filter((t) => t.side === "BUY");
+    const sells = result.trades.filter((t) => t.side === "SELL");
+    expect(buys.map((t) => t.market).sort()).toEqual(["KRW-ETH", "KRW-SOL"]);
+    expect(sells.map((t) => t.market).sort()).toEqual(["KRW-ETH", "KRW-SOL"]);
+    // 종목당 비중 상한 40% 이하로 매수되어야 한다.
+    for (const buy of buys) {
+      expect(buy.quantity * buy.price).toBeLessThanOrEqual(request.initialCash * 0.4 + 1);
+    }
+    expect(result.warnings.some((w) => w.includes("생존편향"))).toBe(true);
+
+    // 1봉 시점 단위 직렬화 재개와 단일 실행 결과가 완전히 일치해야 한다.
+    const uniqueEnds = [...new Set(candles.map((c) => c.endMs))].sort((a, b) => a - b);
+    let state = initialCryptoSessionState(request);
+    const incTrades = [];
+    for (const endMs of uniqueEnds) {
+      const slice = candles.filter((c) => c.endMs === endMs);
+      const step = advanceCryptoSession(request, JSON.parse(JSON.stringify(state)), slice, {
+        throughMs: endMs,
+        signalAfterMs: BASE_MS,
+      });
+      state = step.state;
+      incTrades.push(...step.trades);
+    }
+    expect(incTrades).toEqual(result.trades);
+
+    // 스키마 경계: 중복 마켓·단일 마켓 포트폴리오·BTC-RS 내 KRW-BTC 포함을 거부한다.
+    expect(
+      cryptoBacktestRequestSchema.safeParse({ ...request, markets: ["KRW-ETH", "KRW-ETH"] }).success,
+    ).toBe(false);
+    expect(
+      cryptoBacktestRequestSchema.safeParse({ ...request, markets: ["KRW-ETH"] }).success,
+    ).toBe(false);
+    expect(
+      cryptoBacktestRequestSchema.safeParse({
+        mode: "PORTFOLIO",
+        strategyId: "crypto-btc-rs-breakout",
+        market: "KRW-ETH",
+        markets: ["KRW-ETH", "KRW-BTC"],
+        timeframe: "4h",
+        startDate: "2026-03-01",
+        endDate: "2026-03-03",
+        initialCash: 10_000_000,
+        parameters: {},
+      }).success,
+    ).toBe(false);
+  });
 });

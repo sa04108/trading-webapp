@@ -71,7 +71,7 @@ export function CryptoTradesSection({
   const pageCount = Math.max(1, Math.ceil(sorted.length / pageSize));
   const currentPage = Math.min(page, pageCount - 1);
   const trades = sorted.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
-  const openRows = currentPage === 0 && summary.openPosition ? [summary.openPosition] : [];
+  const openRows = currentPage === 0 ? summary.openPositions : [];
 
   return (
     <Card>
@@ -101,7 +101,7 @@ export function CryptoTradesSection({
                   setSort((current) => nextTradeSort(current, key));
                   setPage(0);
                 }}
-                nameOf={() => marketName ?? null}
+                nameOf={(symbol) => (request.mode === "PORTFOLIO" ? null : symbol === request.market ? marketName ?? null : null)}
                 reasonLabel={(reason) =>
                   reason ? cryptoReasonLabel(reason as CryptoSignalReason) : "-"
                 }

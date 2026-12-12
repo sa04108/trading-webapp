@@ -147,7 +147,7 @@ export function buildPeriodValidationPlan(
   config: PeriodValidationConfig,
 ): PeriodValidationPlan {
   const intraday = "mode" in source && source.mode === "intraday";
-  const crypto = "mode" in source && source.mode === "SINGLE";
+  const crypto = "mode" in source && (source.mode === "SINGLE" || source.mode === "PORTFOLIO");
   const optimization = getValidationOptimization(config);
   if (!intraday && optimization?.minTradingDays !== undefined)
     throw new Error("실제 거래일 조건은 분봉 검증에만 사용할 수 있습니다.");
@@ -166,7 +166,7 @@ export function buildPeriodValidationPlan(
         throw new Error(`숫자 전략 매개변수만 탐색할 수 있습니다: ${axis.key}`);
     }
   }
-  const { from, to } = crypto
+  const { from, to } = "startDate" in source
     ? { from: source.startDate, to: source.endDate }
     : source.period;
   if (from >= to)

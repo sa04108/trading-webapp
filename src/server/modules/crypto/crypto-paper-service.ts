@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import {
   cryptoBacktestRequestSchema,
+  cryptoRequestMarkets,
+  cryptoRequestTargetLabel,
+  cryptoStoredMarketKey,
   CRYPTO_TIMEFRAME_MS,
   type CryptoBacktestRequest,
   type CryptoCandle,
@@ -97,6 +100,21 @@ function accountStatus(row: Pick<AccountRow, "active" | "error">): CryptoPaperSt
   return row.active ? "ACTIVE" : "INACTIVE";
 }
 
+/** 단일 객체(기존 SINGLE)와 배열(PORTFOLIO) 양쪽의 holding_json을 일관된 배열로 파싱한다. */
+function parseHoldings(holdingJson: string | null): CryptoPaperHolding[] {
+  if (!holdingJson) return [];
+  const parsed = JSON.parse(holdingJson) as CryptoPaperHolding | CryptoPaperHolding[];
+  return Array.isArray(parsed) ? parsed : [parsed];
+}
+
+function serializeHoldings(state: CryptoSessionState, mode: CryptoBacktestRequest["mode"]): string | null {
+  if (mode === "PORTFOLIO") {
+    const list = Object.values(state.holdings ?? {});
+    return list.length > 0 ? JSON.stringify(list) : null;
+  }
+  return state.holding ? JSON.stringify(state.holding) : null;
+}
+
 /**
  * 코인 모의투자 다중 계좌 프리셋 서비스.
  * 백테스트와 동일한 확정 캔들 세션 엔진(advanceCryptoSession)을 공유하며,
@@ -155,8 +173,8 @@ export class CryptoPaperService {
   }
 
   private toSummary(row: AccountRow): CryptoPaperAccountSummary {
-    const holding = row.holding_json ? (JSON.parse(row.holding_json) as CryptoPaperHolding) : null;
-    const equity = row.cash + (holding ? holding.quantity * holding.lastPrice : 0);
+    const holdings = parseHoldings(row.holding_json);
+    const equity = row.cash + holdings.reduce((sum, h) => sum + h.quantity * h.lastPrice, 0);
     const totalReturnPct = row.initial_cash > 0 ? ((equity - row.initial_cash) / row.initial_cash) * 100 : 0;
     return {
       id: row.id,
@@ -179,8 +197,9 @@ export class CryptoPaperService {
   private toDetail(row: AccountRow): CryptoPaperAccountDetail {
     const summary = this.toSummary(row);
     const request = JSON.parse(row.request_json) as CryptoBacktestRequest;
-    const holding = row.holding_json ? (JSON.parse(row.holding_json) as CryptoPaperHolding) : null;
-    const unrealizedPnl = holding ? holding.quantity * holding.lastPrice - holding.cost : 0;
+    const holdings = parseHoldings(row.holding_json);
+    const holding = holdings[0] ?? null;
+    const unrealizedPnl = holdings.reduce((sum, h) => sum + (h.quantity * h.lastPrice - h.cost), 0);
     const latest = this.latestFor(row.strategy_id);
     const fills = this.db
       .prepare(
@@ -199,8 +218,8 @@ export class CryptoPaperService {
     const hasFills = !!this.db
       .prepare("SELECT 1 FROM crypto_paper_fills WHERE account_id=? LIMIT 1")
       .get(row.id);
-    const hasPending = state.pending !== null;
-    const hasHolding = holding !== null || state.holding !== null;
+    const hasPending = state.pending !== null || Object.keys(state.pendings ?? {}).length > 0;
+    const hasHolding = holdings.length > 0 || state.holding !== null || Object.keys(state.holdings ?? {}).length > 0;
 
     return {
       ...summary,
@@ -215,6 +234,7 @@ export class CryptoPaperService {
       realizedPnl: row.realized_pnl,
       unrealizedPnl,
       holding,
+      holdings,
       trades: fills.map((f) => ({
         id: f.id,
         signalAtMs: f.signal_at_ms,
@@ -308,7 +328,7 @@ export class CryptoPaperService {
             input.sourceRunId ?? null,
             normalizedRequest.strategyId,
             latest.version,
-            normalizedRequest.market,
+            cryptoStoredMarketKey(normalizedRequest),
             normalizedRequest.timeframe,
             JSON.stringify(normalizedRequest),
             initialCash,
@@ -360,15 +380,21 @@ export class CryptoPaperService {
           throw httpError(409, "자동매매를 끈 상태에서만 설정을 수정할 수 있습니다.");
         }
         const state = JSON.parse(row.checkpoint_json) as CryptoSessionState;
-        if (state.pending !== null) {
+        if (state.pending !== null || Object.keys(state.pendings ?? {}).length > 0) {
           throw httpError(409, "대기 중인 주문이 있어 설정을 수정할 수 없습니다.");
         }
-        const hasHolding = row.holding_json !== null || state.holding !== null;
+        const hasHolding =
+          row.holding_json !== null ||
+          state.holding !== null ||
+          Object.keys(state.holdings ?? {}).length > 0;
         const hasFills = !!this.db
           .prepare("SELECT 1 FROM crypto_paper_fills WHERE account_id=? LIMIT 1")
           .get(accountId);
+        const prevRequest = JSON.parse(row.request_json) as CryptoBacktestRequest;
         const strategyChanged = row.strategy_id !== parsedRequest.strategyId;
-        const marketChanged = row.market !== parsedRequest.market;
+        const marketChanged =
+          prevRequest.mode !== parsedRequest.mode ||
+          JSON.stringify(cryptoRequestMarkets(prevRequest)) !== JSON.stringify(cryptoRequestMarkets(parsedRequest));
         const targetChanged = strategyChanged || marketChanged || row.timeframe !== parsedRequest.timeframe;
         if (targetChanged && hasHolding) {
           throw httpError(409, "보유 포지션이 없을 때만 전략·종목·봉 주기를 변경할 수 있습니다.");
@@ -390,7 +416,7 @@ export class CryptoPaperService {
         const strategyDef = getCryptoStrategy(nextRequest.strategyId);
         const nextTitle =
           input.title !== undefined
-            ? input.title.trim() || `${strategyDef.name} · ${nextRequest.market} (${nextRequest.timeframe})`
+            ? input.title.trim() || `${strategyDef.name} · ${cryptoRequestTargetLabel(nextRequest)} (${nextRequest.timeframe})`
             : row.title;
 
         // 체결 이력이 있으면 원장(cash, realizedPnl, totalFees, nextTradeSeq 등)과 보유 포지션을 보존하고,
@@ -405,7 +431,11 @@ export class CryptoPaperService {
           signalCheckpoint: undefined,
           processedBars: 0,
           pending: null,
-          ...(marketChanged ? { lastExitAtMs: null, utcDay: "", dailyLossLocked: false } : {}),
+          pendings: {},
+          lastBarMsByMarket: {},
+          recentCandlesByMarket: {},
+          signalCheckpointsByMarket: {},
+          ...(marketChanged ? { lastExitAtMs: null, lastExitAtMsByMarket: {}, utcDay: "", dailyLossLocked: false } : {}),
         };
 
         const now = this.now();
@@ -423,7 +453,7 @@ export class CryptoPaperService {
             nextSourceRunId,
             nextRequest.strategyId,
             nextVersion,
-            nextRequest.market,
+            cryptoStoredMarketKey(nextRequest),
             nextRequest.timeframe,
             JSON.stringify(nextRequest),
             nextInitialCash,
@@ -437,7 +467,7 @@ export class CryptoPaperService {
         this.recordEvent(
           accountId,
           "INFO",
-          `모의투자 설정 변경 · ${strategyDef.name} · ${nextRequest.market} (${nextRequest.timeframe})`,
+          `모의투자 설정 변경 · ${strategyDef.name} · ${cryptoRequestTargetLabel(nextRequest)} (${nextRequest.timeframe})`,
         );
         return this.get(ownerId, accountId)!;
       })
@@ -481,7 +511,7 @@ export class CryptoPaperService {
         const title =
           input.title && input.title.trim().length > 0
             ? input.title.trim()
-            : `${strategyDef.name} · ${request.market} (${request.timeframe})`;
+            : `${strategyDef.name} · ${cryptoRequestTargetLabel(request)} (${request.timeframe})`;
         const id = randomUUID();
         const now = this.now();
         const initialState = initialCryptoSessionState(request, initialCash);
@@ -502,7 +532,7 @@ export class CryptoPaperService {
             input.sourceRunId,
             request.strategyId,
             run.strategy_version,
-            request.market,
+            cryptoStoredMarketKey(request),
             request.timeframe,
             JSON.stringify(request),
             initialCash,
@@ -565,6 +595,7 @@ export class CryptoPaperService {
         } else {
           // OFF 시 대기 중인 예약 주문을 취소하고 보유 자산과 현금은 유지한다.
           state.pending = null;
+          state.pendings = {};
         }
 
         this.db
@@ -701,32 +732,28 @@ export class CryptoPaperService {
       .prepare("SELECT * FROM crypto_paper_accounts WHERE active=1 ORDER BY created_at_ms ASC")
       .all() as AccountRow[];
 
-    // 동일한 (market, timeframe)을 사용하는 여러 계좌가 캔들 수집을 1회로 공유한다.
-    const groups = new Map<string, { market: string; timeframe: CryptoTimeframe; rows: AccountRow[] }>();
+    // 동일 timeframe의 활성 계좌들이 필요한 마켓별 캔들을 1회씩만 수집해 공유한다.
+    const byTimeframe = new Map<CryptoTimeframe, AccountRow[]>();
     for (const row of activeRows) {
-      const key = `${row.market}:${row.timeframe}`;
-      let group = groups.get(key);
-      if (!group) {
-        group = { market: row.market, timeframe: row.timeframe, rows: [] };
-        groups.set(key, group);
-      }
-      group.rows.push(row);
+      const list = byTimeframe.get(row.timeframe) ?? [];
+      list.push(row);
+      byTimeframe.set(row.timeframe, list);
     }
 
-    for (const group of groups.values()) {
+    for (const [timeframe, rows] of byTimeframe) {
       if (this.abort.signal.aborted) return;
-      const unitMs = CRYPTO_TIMEFRAME_MS[group.timeframe];
+      const unitMs = CRYPTO_TIMEFRAME_MS[timeframe];
       const latestFinalEndMs =
         Math.floor((now - UPBIT_CANDLE_FINALITY_DELAY_MS) / unitMs) * unitMs;
 
-      // 그룹 내 모든 계좌가 요구하는 가장 이른 시작 시각을 계산한다.
-      let earliestFromMs = Number.POSITIVE_INFINITY;
+      const marketEarliest = new Map<string, number>();
       let maxBtcRegimeDays = 0;
+      let regimeEarliestMs = Number.POSITIVE_INFINITY;
       let btcRsFromMs = Number.POSITIVE_INFINITY;
-      let anyNeedsFetch = false;
-      for (const row of group.rows) {
+      const dueRows: AccountRow[] = [];
+
+      for (const row of rows) {
         if (row.last_bar_ms !== null && row.last_bar_ms >= latestFinalEndMs) continue;
-        anyNeedsFetch = true;
         const request = cryptoBacktestRequestSchema.parse(JSON.parse(row.request_json));
         const strategy = this.findVersion(row.strategy_version);
         const warmup = strategy ? strategy.warmupBars(request) : 120;
@@ -734,45 +761,69 @@ export class CryptoPaperService {
           row.last_bar_ms !== null
             ? row.last_bar_ms
             : (row.active_from_ms ?? now) - warmup * unitMs;
-        earliestFromMs = Math.min(earliestFromMs, neededFrom);
-        maxBtcRegimeDays = Math.max(maxBtcRegimeDays, request.parameters.btcRegimeEmaDays);
+        if (latestFinalEndMs < neededFrom + unitMs) continue;
+        dueRows.push(row);
+        for (const market of cryptoRequestMarkets(request)) {
+          marketEarliest.set(market, Math.min(marketEarliest.get(market) ?? Infinity, neededFrom));
+        }
+        if (request.parameters.btcRegimeEmaDays > 0) {
+          maxBtcRegimeDays = Math.max(maxBtcRegimeDays, request.parameters.btcRegimeEmaDays);
+          regimeEarliestMs = Math.min(regimeEarliestMs, neededFrom);
+        }
         if (request.strategyId === "crypto-btc-rs-breakout") {
           const state = JSON.parse(row.checkpoint_json) as CryptoSessionState;
-          const replayStart = state.recentCandles[0]?.startMs ?? neededFrom;
-          btcRsFromMs = Math.min(btcRsFromMs, neededFrom, replayStart);
+          const replayStarts = [
+            state.recentCandles[0]?.startMs,
+            ...Object.values(state.recentCandlesByMarket ?? {}).map((list) => list[0]?.startMs),
+          ].filter((v): v is number => typeof v === "number");
+          btcRsFromMs = Math.min(btcRsFromMs, neededFrom, ...replayStarts);
         }
       }
-      if (!anyNeedsFetch || !Number.isFinite(earliestFromMs) || latestFinalEndMs < earliestFromMs + unitMs) {
-        continue;
+      if (dueRows.length === 0) continue;
+
+      const candlesByMarket = new Map<string, CryptoCandle[]>();
+      const failedMarkets = new Map<string, string>();
+      for (const [market, earliestFromMs] of marketEarliest) {
+        if (this.abort.signal.aborted) return;
+        try {
+          const loaded = await this.candleStore.ensureRange(
+            market,
+            timeframe,
+            earliestFromMs,
+            latestFinalEndMs,
+            this.abort.signal,
+          );
+          candlesByMarket.set(market, loaded.candles);
+        } catch (error) {
+          if (this.abort.signal.aborted) return;
+          const message = (error instanceof Error ? error.message : String(error)).slice(0, 1000);
+          failedMarkets.set(market, message);
+          this.logger?.warn(
+            { module: "crypto-paper", market, timeframe, err: error },
+            "코인 모의투자 캔들 조회 실패",
+          );
+        }
       }
 
-      let sharedCandles: CryptoCandle[];
       let btcDailyCandles: CryptoCandle[] | undefined;
       let btcCandles: CryptoCandle[] | undefined;
+      let btcError: string | null = null;
       try {
-        const loaded = await this.candleStore.ensureRange(
-          group.market,
-          group.timeframe,
-          earliestFromMs,
-          latestFinalEndMs,
-          this.abort.signal,
-        );
-        sharedCandles = loaded.candles;
         if (Number.isFinite(btcRsFromMs)) {
           const btc = await this.candleStore.ensureRange(
             "KRW-BTC",
-            group.timeframe,
+            timeframe,
             btcRsFromMs,
             latestFinalEndMs,
             this.abort.signal,
           );
           btcCandles = btc.candles;
         }
-        if (maxBtcRegimeDays > 0) {
+        if (maxBtcRegimeDays > 0 && Number.isFinite(regimeEarliestMs)) {
           const dayMs = 86_400_000;
           const daily = await this.candleStore.ensureDailyRange(
             "KRW-BTC",
-            earliestFromMs - (maxBtcRegimeDays + 10) * dayMs,
+            regimeEarliestMs - (maxBtcRegimeDays + 10) * dayMs,
             latestFinalEndMs,
             this.abort.signal,
           );
@@ -780,19 +831,23 @@ export class CryptoPaperService {
         }
       } catch (error) {
         if (this.abort.signal.aborted) return;
-        const message = (error instanceof Error ? error.message : String(error)).slice(0, 1000);
-        this.logger?.warn(
-          { module: "crypto-paper", market: group.market, timeframe: group.timeframe, err: error },
-          "코인 모의투자 캔들 조회 실패",
-        );
-        for (const row of group.rows) {
-          this.recordAccountError(row, message);
-        }
-        continue;
+        btcError = (error instanceof Error ? error.message : String(error)).slice(0, 1000);
       }
 
-      for (const row of group.rows) {
+      for (const row of dueRows) {
         if (this.abort.signal.aborted) return;
+        const request = cryptoBacktestRequestSchema.parse(JSON.parse(row.request_json));
+        const markets = cryptoRequestMarkets(request);
+        const failed = markets.find((m) => failedMarkets.has(m));
+        if (failed) {
+          this.recordAccountError(row, failedMarkets.get(failed)!);
+          continue;
+        }
+        if (btcError && (request.parameters.btcRegimeEmaDays > 0 || request.strategyId === "crypto-btc-rs-breakout")) {
+          this.recordAccountError(row, btcError);
+          continue;
+        }
+        const sharedCandles = markets.flatMap((m) => candlesByMarket.get(m) ?? []);
         this.processAccount(row, sharedCandles, latestFinalEndMs, btcDailyCandles, btcCandles);
       }
     }
@@ -822,9 +877,13 @@ export class CryptoPaperService {
       if (!strategy) throw new Error("이 계좌에 고정된 전략 버전을 실행할 수 없습니다.");
 
       const state = JSON.parse(row.checkpoint_json) as CryptoSessionState;
-      const newCandles = sharedCandles.filter(
-        (bar) => bar.endMs <= throughMs && (state.lastBarMs === null || bar.endMs > state.lastBarMs),
-      );
+      const newCandles = sharedCandles.filter((bar) => {
+        if (bar.endMs > throughMs) return false;
+        const prev = request.mode === "PORTFOLIO"
+          ? state.lastBarMsByMarket?.[bar.market]
+          : state.lastBarMs ?? undefined;
+        return prev === undefined || bar.endMs > prev;
+      });
       if (newCandles.length === 0) return;
 
       const output = strategy.advanceSession(request, state, newCandles, {
@@ -837,6 +896,7 @@ export class CryptoPaperService {
 
       const observed = this.now();
       const warning = output.warnings.length > 0 ? output.warnings.at(-1)!.slice(0, 500) : null;
+      const serializedHoldings = serializeHoldings(output.state, request.mode);
 
       this.db
         .transaction(() => {
@@ -850,11 +910,11 @@ export class CryptoPaperService {
             .run(
               version,
               output.state.cash,
-              output.state.holding ? JSON.stringify(output.state.holding) : null,
+              serializedHoldings,
               JSON.stringify(output.state),
               output.state.realizedPnl,
               output.state.lastBarMs,
-              output.state.holding ? (output.state.lastBarMs ?? observed) : null,
+              serializedHoldings ? (output.state.lastBarMs ?? observed) : null,
               warning,
               observed,
               row.id,
@@ -921,11 +981,16 @@ export class CryptoPaperService {
       .all() as { id: string; holding_json: string; revision: number; valued_at_ms: number | null }[];
     if (rows.length === 0) return;
 
-    const positions = rows.map((row) => ({
-      ...row,
-      holding: JSON.parse(row.holding_json) as CryptoPaperHolding,
-    }));
-    const markets = [...new Set(positions.map((p) => p.holding.market))];
+    const positions = rows.map((row) => {
+      const raw = JSON.parse(row.holding_json) as CryptoPaperHolding | CryptoPaperHolding[];
+      return {
+        ...row,
+        isArray: Array.isArray(raw),
+        holdings: Array.isArray(raw) ? raw : [raw],
+      };
+    });
+    const markets = [...new Set(positions.flatMap((p) => p.holdings.map((h) => h.market)))];
+    if (markets.length === 0) return;
     let quotes: Map<string, { price: number; atMs: number }>;
     try {
       quotes = await this.quotes(markets, this.abort.signal);
@@ -943,15 +1008,24 @@ export class CryptoPaperService {
        WHERE id=? AND revision=? AND holding_json=? AND (valued_at_ms IS NULL OR valued_at_ms<?)`,
     );
     for (const pos of positions) {
-      const quote = quotes.get(pos.holding.market);
-      if (quote && quote.atMs <= now + FUTURE_QUOTE_TOLERANCE_MS) {
+      let latestAtMs = 0;
+      const nextHoldings = pos.holdings.map((h) => {
+        const quote = quotes.get(h.market);
+        if (quote && quote.atMs <= now + FUTURE_QUOTE_TOLERANCE_MS) {
+          latestAtMs = Math.max(latestAtMs, quote.atMs);
+          return { ...h, lastPrice: quote.price };
+        }
+        return h;
+      });
+      if (latestAtMs > 0) {
+        const nextJson = pos.isArray ? JSON.stringify(nextHoldings) : JSON.stringify(nextHoldings[0]!);
         update.run(
-          JSON.stringify({ ...pos.holding, lastPrice: quote.price }),
-          quote.atMs,
+          nextJson,
+          latestAtMs,
           pos.id,
           pos.revision,
           pos.holding_json,
-          quote.atMs,
+          latestAtMs,
         );
       }
     }

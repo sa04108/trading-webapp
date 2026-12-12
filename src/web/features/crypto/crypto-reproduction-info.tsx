@@ -53,6 +53,14 @@ export function CryptoReproductionInfo({ run }: { run: CryptoRunDetail }) {
           <ReproductionInfoRows
             rows={[
               ["전략", `${strategy.name} · v${run.strategyVersion}`],
+              ["실행 모드", request.mode === "PORTFOLIO" ? `다종목 포트폴리오 (${request.markets?.length ?? 0}종목)` : "단일 종목"],
+              ...(request.mode === "PORTFOLIO"
+                ? [
+                    ["대상 마켓", (request.markets ?? []).join(", ")] as [string, string],
+                    ["최대 동시 보유", `${number(request.maxPositions ?? 5)}종목`] as [string, string],
+                    ["종목당 최대 비중", `${number(request.maxPositionWeightPct ?? 20)}%`] as [string, string],
+                  ]
+                : []),
               ["봉 주기", timeframeLabel(request.timeframe)],
               ["초기 자금", `${number(request.initialCash)}원`],
               ...parameters,

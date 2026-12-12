@@ -7,6 +7,8 @@ import type Database from "better-sqlite3";
 import {
   cryptoBacktestRequestSchema,
   cryptoBacktestResultSchema,
+  cryptoRequestMarkets,
+  cryptoStoredMarketKey,
   CRYPTO_TIMEFRAME_MS,
   type CryptoBacktestRequest,
   type CryptoBacktestResult,
@@ -137,7 +139,7 @@ export class CryptoBacktestService {
         id,
         ownerId,
         request.strategyId,
-        request.market,
+        cryptoStoredMarketKey(request),
         request.timeframe,
         JSON.stringify(request),
         now,
@@ -247,7 +249,7 @@ export class CryptoBacktestService {
         id,
         ownerId,
         request.strategyId,
-        request.market,
+        cryptoStoredMarketKey(request),
         request.timeframe,
         JSON.stringify(request),
         now,
@@ -274,13 +276,16 @@ export class CryptoBacktestService {
     const endExclusiveMs = Date.parse(`${request.endDate}T00:00:00.000Z`) + DAY_MS;
     const warmupBars = Math.max(strategy.warmupBars(request), minWarmupBars);
     const warmupFromMs = startMs - warmupBars * unitMs;
-    const { sha256 } = await this.candleStore.ensureRange(
-      request.market,
-      request.timeframe,
-      warmupFromMs,
-      endExclusiveMs,
-    );
-    const hashes = [sha256];
+    const hashes: string[] = [];
+    for (const market of cryptoRequestMarkets(request)) {
+      const { sha256 } = await this.candleStore.ensureRange(
+        market,
+        request.timeframe,
+        warmupFromMs,
+        endExclusiveMs,
+      );
+      hashes.push(sha256);
+    }
     if (request.strategyId === "crypto-btc-rs-breakout") {
       const btc = await this.candleStore.ensureRange(
         "KRW-BTC",
@@ -475,18 +480,24 @@ export class CryptoBacktestService {
         const endExclusiveMs = Date.parse(`${request.endDate}T00:00:00.000Z`) + DAY_MS;
         const warmupFromMs = startMs - strategy.warmupBars(request) * unitMs;
 
-        const { candles, sha256 } = await this.candleStore.ensureRange(
-          request.market,
-          request.timeframe,
-          warmupFromMs,
-          endExclusiveMs,
-          abort.signal,
-        );
+        const candles: CryptoCandle[] = [];
+        const hashes: string[] = [];
+        for (const market of cryptoRequestMarkets(request)) {
+          const loaded = await this.candleStore.ensureRange(
+            market,
+            request.timeframe,
+            warmupFromMs,
+            endExclusiveMs,
+            abort.signal,
+          );
+          if (abort.signal.aborted || this.stopped) break;
+          candles.push(...loaded.candles);
+          hashes.push(loaded.sha256);
+        }
         if (abort.signal.aborted || this.stopped) continue;
 
         let btcCandles: CryptoCandle[] | undefined;
         let btcDailyCandles: CryptoCandle[] | undefined;
-        const hashes = [sha256];
         if (request.strategyId === "crypto-btc-rs-breakout") {
           const btc = await this.candleStore.ensureRange(
             "KRW-BTC",
