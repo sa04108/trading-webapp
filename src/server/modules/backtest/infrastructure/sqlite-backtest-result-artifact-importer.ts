@@ -2,6 +2,7 @@ import fs from "node:fs";
 import Database from "better-sqlite3";
 import { z } from "zod";
 import type { DatabaseHandle } from "../../../../runtime/shared/db/database.js";
+import { encodeBacktestSeriesBlob } from "../../../shared/db/backtest-series-codec.js";
 import { isRetryableSqliteError } from "../../../shared/db/sqlite-errors.js";
 import { summarizeBacktestWarnings } from "../../../../runtime/modules/backtest/application/backtest-warning-summary.js";
 import { newId } from "../../../../runtime/shared/ids.js";
@@ -399,29 +400,38 @@ export class SqliteBacktestResultArtifactImporter implements BacktestResultArtif
           JSON.stringify(remainingMetrics),
         );
 
-      const insertEquity = target.prepare(
-        "INSERT INTO backtest_equity_points (job_id, ts_ms, equity) VALUES (?, ?, ?)",
-      );
+      // 자산·낙폭 시계열은 ts_ms 오름차순으로 정렬해 job_id당 단일 gzip BLOB 행으로 저장한다.
+      const equityPoints: Array<[number, number]> = [];
       for (const raw of source
         .prepare(
           "SELECT ts_ms AS tsMs, equity FROM equity_points ORDER BY sequence",
         )
         .iterate()) {
         const row = equityRowSchema.parse(raw);
-        insertEquity.run(context.jobId, row.tsMs, row.equity);
+        equityPoints.push([row.tsMs, row.equity]);
       }
+      equityPoints.sort((a, b) => a[0] - b[0]);
 
-      const insertDrawdown = target.prepare(
-        "INSERT INTO backtest_drawdown_points (job_id, ts_ms, drawdown) VALUES (?, ?, ?)",
-      );
+      const drawdownPoints: Array<[number, number]> = [];
       for (const raw of source
         .prepare(
           "SELECT ts_ms AS tsMs, drawdown FROM drawdown_points ORDER BY sequence",
         )
         .iterate()) {
         const row = drawdownRowSchema.parse(raw);
-        insertDrawdown.run(context.jobId, row.tsMs, row.drawdown);
+        drawdownPoints.push([row.tsMs, row.drawdown]);
       }
+      drawdownPoints.sort((a, b) => a[0] - b[0]);
+
+      target
+        .prepare(
+          "INSERT INTO backtest_series (job_id, equity_blob, drawdown_blob) VALUES (?, ?, ?)",
+        )
+        .run(
+          context.jobId,
+          encodeBacktestSeriesBlob(equityPoints),
+          encodeBacktestSeriesBlob(drawdownPoints),
+        );
 
       const insertTrade = target.prepare(
         `INSERT INTO backtest_trades (

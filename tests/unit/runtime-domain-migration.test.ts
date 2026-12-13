@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { describe, expect, it } from 'vitest';
 import { migrateDatabaseRole } from '../../src/runtime/shared/db/database-layout.js';
+import { decodeBacktestSeriesBlob } from '../../src/server/shared/db/backtest-series-codec.js';
 
 // 신규 DB 검사는 작성 중인 초안과 단일 준비 참조를 여러 위저드로 옮기는 이행을 보호하지 못한다.
 it('기존 초안과 준비 참조를 독립 위저드로 옮기고 재기동에도 같은 ID를 유지한다', () => {
@@ -131,6 +132,7 @@ it.each(['operations', 'agent'] as const)('%s DB의 옛 벤치마크 pin을 제�
         INSERT INTO backtest_metrics (job_id, total_return_pct, max_drawdown_pct, trade_count, metrics_json)
         VALUES ('source', 10, -5, 1, '{"totalReturnPct":10,"cagrPct":null,"maxDrawdownPct":-5,"sharpe":null,"winRate":null,"tradeCount":1}');
         INSERT INTO backtest_equity_points (job_id, ts_ms, equity) VALUES ('source', 1, 110);
+        INSERT INTO backtest_drawdown_points (job_id, ts_ms, drawdown) VALUES ('source', 1, -0.05);
         INSERT INTO backtest_clone_batches (id, source_job_id, strategy_id, status, total_count,
           request_json, universe_schedule_json, universe_json, universe_hash, provenance_pin_json,
           benchmark_json, benchmark_hash, created_at_ms)
@@ -140,7 +142,7 @@ it.each(['operations', 'agent'] as const)('%s DB의 옛 벤치마크 pin을 제�
         INSERT INTO backtest_benchmark_selections (user_id, job_id, benchmark_ids_json)
         VALUES ('user', 'source', '["KOSPI","SP500"]');
       `);
-      tables.push('backtest_equity_points', 'backtest_benchmark_selections');
+      tables.push('backtest_benchmark_selections');
     }
     const discarded = ['benchmark_json', 'benchmark_hash', 'clone_batch_id'];
     const snapshots = tables.map((table) => {
@@ -155,6 +157,10 @@ it.each(['operations', 'agent'] as const)('%s DB의 옛 벤치마크 pin을 제�
       for (const column of discarded) expect(columns).not.toContain(column);
       if (role === 'operations') {
         expect(sqlite.prepare("SELECT name FROM sqlite_schema WHERE name GLOB 'backtest_clone_batch*'").all()).toEqual([]);
+        expect(sqlite.prepare("SELECT name FROM sqlite_schema WHERE name IN ('backtest_equity_points','backtest_drawdown_points')").all()).toEqual([]);
+        const migratedSeries = sqlite.prepare("SELECT equity_blob AS equityBlob, drawdown_blob AS drawdownBlob FROM backtest_series WHERE job_id = 'source'").get() as { equityBlob: Buffer; drawdownBlob: Buffer } | undefined;
+        expect(decodeBacktestSeriesBlob(migratedSeries?.equityBlob)).toEqual([[1, 110]]);
+        expect(decodeBacktestSeriesBlob(migratedSeries?.drawdownBlob)).toEqual([[1, -0.05]]);
         expect(sqlite.prepare('SELECT severity, link FROM notifications').all()).toEqual([{ severity: 'error', link: '/backtests/source/search' }]);
       }
       for (const { query, rows } of snapshots) expect(sqlite.prepare(query).all()).toEqual(rows);
