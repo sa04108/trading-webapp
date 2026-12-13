@@ -328,14 +328,14 @@ test("전체 선택은 펼친 전략의 모든 백테스트 결과를 선택하�
 test("표시 항목과 순서를 저장하고 일봉·분봉에 같은 표 구성을 적용한다", async ({ page }, testInfo) => {
   await login(page);
   await historyFixture(page);
-  const strategies = ["intraday-ema", "intraday-orb"];
+  const strategies = ["intraday-vwap-pullback-reclaim", "intraday-opening-range-breakout"];
   await page.route("**/api/v1/intraday/runs/groups", (route) => route.fulfill({ json: { groups: strategies.map((strategyId) => ({ strategyId, total: 1 })) } }));
   await page.route("**/api/v1/intraday/runs?**", (route) => {
     const strategyId = new URL(route.request().url()).searchParams.get("strategyId");
     return route.fulfill({ json: {
       total: 1, runs: [{ id: `columns-${strategyId}`, status: "COMPLETED", error: null, createdAtMs: Date.UTC(2026, 10, 15),
         request: { strategyId, symbol: "005930", timeframe: "5m", period: { from: "2026-01-01", to: "2026-02-01" } },
-        metrics: { returnPct: strategyId === "intraday-ema" ? 5 : 12345.67, maxDrawdownPct: -3, sharpe: 1.25 },
+        metrics: { returnPct: strategyId === "intraday-vwap-pullback-reclaim" ? 5 : 12345.67, maxDrawdownPct: -3, sharpe: 1.25 },
       }],
     } });
   });

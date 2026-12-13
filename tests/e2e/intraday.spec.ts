@@ -8,17 +8,22 @@ import { RISK_FREE_RATE_SEED } from "../../src/runtime/modules/backtest/domain/r
 
 const request = {
   mode: "intraday",
-  strategyId: "intraday-ema",
+  strategyId: "intraday-vwap-pullback-reclaim",
   symbol: "005930",
   period: { from: "2026-01-02", to: "2026-01-02" },
   timeframe: "5m",
   initialCash: 10000000,
   parameters: {
-    fast: 12,
-    slow: 26,
-    allocationPct: 95,
-    stopLossPct: 3,
-    takeProfitPct: 6,
+    entryStartMinutes: 15,
+    entryDeadlineMinutes: 150,
+    minExcursionPct: 1.5,
+    pullbackToleranceBps: 30,
+    maxDipFromHighPct: 3,
+    takeProfitPct: 2.5,
+    stopLossPct: 1,
+    maxHoldingMinutes: 120,
+    cooldownMinutes: 30,
+    allocationPct: 50,
   },
   execution: {
     holdingPolicy: "DAY_ONLY",
@@ -38,7 +43,7 @@ const result = {
   quoteScope: "TOSS_UNSPECIFIED",
   adjusted: false,
   session: "09:00–15:20 Asia/Seoul",
-  signals: [{ id: "signal-1", atMs: at + 300000, side: "BUY", reason: "EMA" }],
+  signals: [{ id: "signal-1", atMs: at + 300000, side: "BUY", reason: "VWAP_PULLBACK" }],
   orderEvents: [],
   warnings: [],
   processedBars: 1,
@@ -53,7 +58,7 @@ const result = {
       price: 70000,
       commission: 21,
       tax: 0,
-      reason: "EMA",
+      reason: "VWAP_PULLBACK",
     },
     ...[2, 3].map((offset) => ({ orderId: "order-2", signalAtMs: at + 300000,
       eligibleAtMs: at + 301000, atMs: at + offset * 300000, side: "SELL", qty: 1,
@@ -98,7 +103,7 @@ test.beforeEach(async ({ page }) => {
 // 정적 마크업 검사는 구간 전환 중 이전 성과가 남거나 모든 분봉 본문을 요청하는 회귀를 잡지 못한다.
 test("분봉 일별 검증은 선택한 OOS만 조회하고 조기 종료를 별도로 표시한다", async ({ page }) => {
   await login(page);
-  const sourceRequest = intradayRequestSchema.parse({ ...request, timeframe: "15m", parameters: { ...request.parameters, fast: 4, slow: 10 }, period: { from: "2026-04-01", to: "2026-08-31" } });
+  const sourceRequest = intradayRequestSchema.parse({ ...request, timeframe: "5m", period: { from: "2026-04-01", to: "2026-08-31" } });
   function report(dates: string[], early: boolean) {
     const equity: IntradayResult["equity"] = [];
     let cash = sourceRequest.initialCash;
@@ -275,7 +280,7 @@ test("일봉과 분봉 경로를 오가며 결과와 체결 시각을 확인한�
 }) => {
   await login(page);
   await page.route("**/api/v1/intraday/runs/groups", (route) =>
-    route.fulfill({ json: { groups: [{ strategyId: "intraday-ema", total: 1 }] } }),
+    route.fulfill({ json: { groups: [{ strategyId: "intraday-vwap-pullback-reclaim", total: 1 }] } }),
   );
   await page.route("**/api/v1/intraday/runs?**", (route) =>
     route.fulfill({ json: { runs: [{ ...completed, metrics: result.metrics }], total: 1 } }),
@@ -335,7 +340,7 @@ test("일봉과 분봉 경로를 오가며 결과와 체결 시각을 확인한�
   await checkHeader();
   await page.locator('a[href="/backtests/intraday/done"]').click();
   await expect(page.getByText("+1,674원", { exact: true })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "EMA 교차", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "VWAP 눌림 회복 (A1)", exact: true })).toBeVisible();
   await expect(page.getByText("완료", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "그대로 복제", exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "설정 탐색 실험", exact: true })).toHaveAttribute("href", "/backtests/intraday/done/search");
@@ -404,47 +409,60 @@ test("새 분봉 전략의 설정을 실행하고 복제한다", async ({ page }
   );
   const strategies = [
     {
-      name: "시초가 범위 돌파", id: "intraday-orb", field: "시초 범위 (분)", value: "20",
-      parameters: { maxDailyEntries: 1, cooldownMinutes: 30, maxHoldingMinutes: 120, openingMinutes: 20, entryWindowMinutes: 150, breakoutBps: 5, volumeMultiplier: 1, allocationPct: 50, stopLossPct: 1.5, takeProfitPct: 3 },
-      timeframe: "5분",
-      fields: ["개장 후 진입 제한 (분)", "돌파 여유 (bps)", "시초 평균 대비 거래량 (배)"],
+      name: "VWAP 눌림 회복 (A1)", id: "intraday-vwap-pullback-reclaim", field: "진입 시작 (분)", value: "20",
+      holdingPolicy: "DAY_ONLY", holdingLabel: "당일 청산 (고정)",
+      parameters: { entryStartMinutes: 20, entryDeadlineMinutes: 150, minExcursionPct: 1.5, pullbackToleranceBps: 30, maxDipFromHighPct: 3, takeProfitPct: 2.5, stopLossPct: 1, maxHoldingMinutes: 120, cooldownMinutes: 30, allocationPct: 50 },
+      fields: ["진입 마감 (분)", "강세 확인 고점 (%)", "VWAP 터치 여유 (bps)", "최대 눌림 폭 (%)"],
     },
     {
-      name: "VWAP 회복", id: "intraday-vwap-reclaim", field: "추세 EMA (봉)", value: "10",
-      parameters: { maxDailyEntries: 2, cooldownMinutes: 30, maxHoldingMinutes: 120, trendPeriod: 10, volumePeriod: 4, volumeMultiplier: 1.3, allocationPct: 50, stopLossPct: 1.5, takeProfitPct: 3 },
-      timeframe: "15분",
-      fields: ["평균 거래량 (봉)", "평균 대비 거래량 (배)"],
+      name: "오프닝 레인지 돌파 (A2)", id: "intraday-opening-range-breakout", field: "시초 범위 (분)", value: "20",
+      holdingPolicy: "DAY_ONLY", holdingLabel: "당일 청산 (고정)",
+      parameters: { openingMinutes: 20, breakoutBufferBps: 10, minRangePct: 1, maxRangePct: 3, breakoutVolumeMultiple: 1.2, entryDeadlineMinutes: 90, takeProfitRangeMultiple: 1.5, takeProfitPct: 3, stopLossPct: 1.2, maxHoldingMinutes: 90, allocationPct: 50 },
+      fields: ["돌파 여유 (bps)", "최소 레인지 폭 (%)", "최대 레인지 폭 (%)", "시초 평균 대비 거래량 (배)"],
     },
     {
-      name: "볼린저·RSI 되돌림", id: "intraday-bollinger-rsi", field: "볼린저 기간 (봉)", value: "25",
-      parameters: { maxDailyEntries: 2, cooldownMinutes: 30, maxHoldingMinutes: 60, bandPeriod: 25, bandStdDev: 1.8, rsiPeriod: 7, oversold: 35, recoveryBars: 3, allocationPct: 40, stopLossPct: 1, takeProfitPct: 2 },
-      timeframe: "5분",
-      fields: ["표준편차 배수", "RSI 기간 (봉)", "과매도 RSI", "회복 대기 (봉)"],
+      name: "장중 급락 반등 (A3)", id: "intraday-dip-reclaim", field: "강세 선행 고점 (%)", value: "5",
+      holdingPolicy: "DAY_ONLY", holdingLabel: "당일 청산 (고정)",
+      parameters: { minExcursionPct: 5, dipFromHighPct: 3, entryDeadlineMinutes: 270, takeProfitPct: 2.5, stopLossPct: 1, maxHoldingMinutes: 90, cooldownMinutes: 30, allocationPct: 50 },
+      fields: ["고점 대비 급락 폭 (%)", "진입 마감 (분)", "청산 후 재진입 대기 (분)"],
     },
     {
-      name: "EMA 교차", id: "intraday-ema", field: "단기 EMA", value: "5",
-      parameters: { maxDailyEntries: 2, cooldownMinutes: 30, maxHoldingMinutes: 120, fast: 5, slow: 10, volumePeriod: 4, volumeMultiplier: 1.3, allocationPct: 50, stopLossPct: 1.5, takeProfitPct: 3 },
-      timeframe: "15분",
-      fields: ["장기 EMA", "평균 거래량 (봉)", "평균 대비 거래량 (배)"],
+      name: "강세 마감 익일 지속 (B1)", id: "intraday-strong-close-continuation", field: "전일 대비 최소 상승률 (%)", value: "4",
+      holdingPolicy: "ALLOW_OVERNIGHT", holdingLabel: "오버나잇 단기 스윙 (고정)",
+      parameters: { dayReturnMinPct: 4, closePositionMin: 0.8, volumeLookbackDays: 10, volumeSurgeMultiple: 1.5, entryStartMinutes: 360, exitDeadlineMinutes: 30, takeProfitPct: 2, gapStopPct: 1.5, allocationPct: 50 },
+      fields: ["최소 종가 위치 (0~1)", "거래량 비교 기간 (일)", "익일 갭 손절 (%)"],
+    },
+    {
+      name: "추세 눌림 스윙 (B2)", id: "intraday-trend-pullback-swing", field: "최소 눌림 폭 (%)", value: "6",
+      holdingPolicy: "ALLOW_OVERNIGHT", holdingLabel: "오버나잇 단기 스윙 (고정)",
+      parameters: { pullbackMinPct: 6, pullbackMaxPct: 12, entryStartMinutes: 30, entryDeadlineMinutes: 300, takeProfitPct: 6, stopLossPct: 3, trailingStopPct: 4, maxHoldingDays: 5, allocationPct: 50 },
+      fields: ["최대 눌림 폭 (%)", "일말 추적 손절 (%)", "최대 보유 (일)"],
+    },
+    {
+      name: "변동성 확장 추종 스윙 (B3)", id: "intraday-volatility-expansion-swing", field: "최대 보유 (일)", value: "5",
+      holdingPolicy: "ALLOW_OVERNIGHT", holdingLabel: "오버나잇 단기 스윙 (고정)",
+      parameters: { compressionRatio: 0.75, rangeExpansionMultiple: 1.4, entryStartMinutes: 60, entryDeadlineMinutes: 300, stopLossPct: 3, trailingStopPct: 5, maxHoldingDays: 5, allocationPct: 50 },
+      fields: ["5일/20일 압축 상한 (배)", "동일 시각 레인지 확장 (배)", "일말 초기 손절 (%)"],
     },
   ];
   for (const strategy of strategies) {
     submitted = undefined;
     await page.goto(`/backtests/intraday/new?strategy=${strategy.id}`);
     await expect(page.getByRole("combobox", { name: "분봉 전략" })).toContainText(strategy.name);
-    await expect(page.getByRole("combobox", { name: "봉 주기" })).toContainText(strategy.timeframe);
-    for (const field of [...strategy.fields, "하루 최대 진입 (회)", "청산 후 재진입 대기 (분)", "최대 보유 (분)"]) await expect(page.getByLabel(field, { exact: true })).toBeVisible();
-    if (strategy.timeframe === "15분") {
-      await page.getByRole("combobox", { name: "봉 주기" }).click();
-      await expect(page.getByRole("option", { name: "5분", exact: true })).toHaveCount(0);
-      await page.keyboard.press("Escape");
-    }
+    await expect(page.getByRole("combobox", { name: "봉 주기" })).toContainText("5분");
+    await expect(page.getByLabel("보유 정책", { exact: true })).toHaveValue(strategy.holdingLabel);
+    await expect(page.getByLabel("보유 정책", { exact: true })).toBeDisabled();
+    for (const field of strategy.fields) await expect(page.getByLabel(field, { exact: true })).toBeVisible();
+    await page.getByRole("combobox", { name: "봉 주기" }).click();
+    await expect(page.getByRole("option", { name: "15분", exact: true })).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await page.getByLabel(strategy.field, { exact: true }).fill(strategy.value);
     await page.getByLabel("종목 검색 (이름 또는 6자리 코드)").fill("005930");
     await page.getByRole("button", { name: "백테스트 실행" }).click();
     await expect(page).toHaveURL(/\/backtests\/intraday\/created$/);
     expect(submitted?.strategyId).toBe(strategy.id);
     expect(submitted?.parameters).toEqual(strategy.parameters);
+    expect((submitted?.execution as Record<string, unknown>)?.holdingPolicy).toBe(strategy.holdingPolicy);
     await page.getByRole("link", { name: "재설정 및 복제" }).click();
     await expect(page.getByRole("combobox", { name: "분봉 전략" })).toContainText(strategy.name);
     await expect(page.getByLabel(strategy.field, { exact: true })).toHaveValue(strategy.value);
@@ -452,19 +470,23 @@ test("새 분봉 전략의 설정을 실행하고 복제한다", async ({ page }
 });
 
 
-test("이전 EMA 복제는 기존 봉 주기를 보여주고 새 실행 전에 변경을 요구한다", async ({ page }) => {
+test("폐기된 이전 EMA 복제는 신규 전략 선택을 요구하고 실행을 차단한다", async ({ page }) => {
   await login(page);
-  await page.route("**/api/v1/intraday/runs/done", (route) => route.fulfill({ json: completed }));
+  const legacyRun = {
+    ...completed,
+    request: {
+      ...request,
+      strategyId: "intraday-ema",
+      timeframe: "15m",
+      parameters: { fast: 12, slow: 26, allocationPct: 95, stopLossPct: 3, takeProfitPct: 6 },
+    },
+  };
+  await page.route("**/api/v1/intraday/runs/done", (route) => route.fulfill({ json: legacyRun }));
   await page.route("**/api/v1/intraday/symbols?**", (route) => route.fulfill({ json: { symbols: [] } }));
   await page.goto("/backtests/intraday/new?clone=done");
-  const timeframe = page.getByRole("combobox", { name: "봉 주기" });
-  await expect(timeframe).toContainText("5분 (기존 설정 · 변경 필요)");
   await expect(page.getByLabel("장기 EMA", { exact: true })).toHaveValue("26");
   await page.getByRole("button", { name: "백테스트 실행" }).click();
-  await expect(page.getByRole("alert")).toContainText("15분봉");
-  await timeframe.click();
-  await page.getByRole("option", { name: "15분", exact: true }).click();
-  await expect(page.getByLabel("장기 EMA", { exact: true })).toHaveValue("26");
+  await expect(page.getByRole("alert")).toContainText("폐기된 분봉 전략");
 });
 
 
@@ -519,13 +541,13 @@ test("분봉 편집은 현재 페이지의 종료된 이력만 삭제한다", as
   await login(page);
   const runs = Array.from({ length: 13 }, (_, i) => ({
     ...completed, result: undefined, id: `history-${i}`,
-    request: { ...request, strategyId: i === 12 ? "intraday-orb" : "intraday-ema" },
+    request: { ...request, strategyId: i === 12 ? "intraday-opening-range-breakout" : "intraday-vwap-pullback-reclaim" },
     status: i === 0 ? "RUNNING" : "COMPLETED", createdAtMs: at + i * 60000,
     metrics: i === 0 ? null : result.metrics,
   }));
   const deleted: string[] = [];
   await page.route("**/api/v1/intraday/runs/groups", (route) => route.fulfill({ json: {
-    groups: ["intraday-ema", "intraday-orb"].map((strategyId) => ({
+    groups: ["intraday-vwap-pullback-reclaim", "intraday-opening-range-breakout"].map((strategyId) => ({
       strategyId, total: runs.filter((r) => r.request.strategyId === strategyId && !deleted.includes(r.id)).length,
     })).filter((g) => g.total > 0),
   } }));
@@ -560,9 +582,9 @@ test("분봉 편집은 현재 페이지의 종료된 이력만 삭제한다", as
     expect(body.mode).toBe("intraday"); expect(body.token).toBe("preview"); deleted.push(...resolveIntradayIds(body));
     return route.fulfill({ status: 204 });
   });
-  await page.goto("/backtests/intraday?view=table&page.intraday-ema=2");
-  const group = page.locator("section").filter({ has: page.getByRole("heading", { name: "EMA 교차", exact: true }) });
-  const other = page.locator("section").filter({ has: page.getByRole("heading", { name: "시초가 범위 돌파", exact: true }) });
+  await page.goto("/backtests/intraday?view=table&page.intraday-vwap-pullback-reclaim=2");
+  const group = page.locator("section").filter({ has: page.getByRole("heading", { name: "VWAP 눌림 회복 (A1)", exact: true }) });
+  const other = page.locator("section").filter({ has: page.getByRole("heading", { name: "오프닝 레인지 돌파 (A2)", exact: true }) });
   await expect(group.locator("tbody > tr")).toHaveCount(2);
   await expect(other.locator("tbody > tr")).toHaveCount(1);
   const view = page.getByRole("switch", { name: "카드 보기" });
@@ -600,7 +622,7 @@ test("분봉 편집은 현재 페이지의 종료된 이력만 삭제한다", as
 // 일봉 전용 API로 잘못 연결되는 회귀는 공통 검증 폼 테스트만으로 발견할 수 없다.
 test("분봉 실험 페이지를 재사용하고 검증 하위 결과와 일반 복제를 구분한다", async ({ page }) => {
   await login(page);
-  const sourceRequest = intradayRequestSchema.parse({ ...request, timeframe: "15m", parameters: { ...request.parameters, fast: 4, slow: 10 }, period: { from: "2026-01-05", to: "2026-10-30" } });
+  const sourceRequest = intradayRequestSchema.parse({ ...request, timeframe: "5m", period: { from: "2026-01-05", to: "2026-10-30" } });
   const childRequest = { ...sourceRequest, period: { from: "2026-07-01", to: "2026-10-30" } };
   const source = { ...completed, request: sourceRequest, result: { ...result, request: sourceRequest } };
   let experiment: PeriodValidationDto | null = null;
@@ -688,10 +710,10 @@ test("지연된 복제 설정이 도착하기 전에는 편집할 수 없다", a
     await started;
     await expect(page.getByLabel("장기 EMA", { exact: true })).toHaveCount(0);
     release();
-    const field = page.getByLabel("장기 EMA", { exact: true });
-    await expect(field).toHaveValue("26");
-    await field.fill("30");
-    await expect(field).toHaveValue("30");
+    const field = page.getByLabel("진입 마감 (분)", { exact: true });
+    await expect(field).toHaveValue("150");
+    await field.fill("180");
+    await expect(field).toHaveValue("180");
   } finally {
     release();
   }
@@ -702,12 +724,12 @@ test("분봉의 다른 전략 페이지 자동 보정은 기존 선택을 유지
   await page.clock.install();
   const runs = Array.from({ length: 13 }, (_, i) => ({
     ...completed, result: undefined, id: `history-${i}`,
-    request: { ...request, strategyId: i === 12 ? "intraday-orb" : "intraday-ema" },
+    request: { ...request, strategyId: i === 12 ? "intraday-opening-range-breakout" : "intraday-vwap-pullback-reclaim" },
     status: "COMPLETED", createdAtMs: at + i * 60000,
   }));
   let shrink = false;
   await page.route("**/api/v1/intraday/runs/groups", (route) => route.fulfill({ json: {
-    groups: [{ strategyId: "intraday-ema", total: shrink ? 10 : 12 }, { strategyId: "intraday-orb", total: 1 }],
+    groups: [{ strategyId: "intraday-vwap-pullback-reclaim", total: shrink ? 10 : 12 }, { strategyId: "intraday-opening-range-breakout", total: 1 }],
   } }));
   await page.route("**/api/v1/intraday/runs?**", (route) => {
     const q = new URL(route.request().url()).searchParams;
@@ -715,22 +737,21 @@ test("분봉의 다른 전략 페이지 자동 보정은 기존 선택을 유지
     const offset = Number(q.get("offset")), limit = Number(q.get("limit"));
     return route.fulfill({ json: { runs: rows.slice(offset, offset + limit), total: rows.length } });
   });
-  await page.goto("/backtests/intraday?view=table&page.intraday-ema=2");
-  const group = page.locator("section").filter({ has: page.getByRole("heading", { name: "시초가 범위 돌파", exact: true }) });
+  await page.goto("/backtests/intraday?view=table&page.intraday-vwap-pullback-reclaim=2");
+  const group = page.locator("section").filter({ has: page.getByRole("heading", { name: "오프닝 레인지 돌파 (A2)", exact: true }) });
   await group.getByRole("button", { name: "편집", exact: true }).click();
   const checkbox = group.getByRole("checkbox", { name: /백테스트 선택$/ });
   await checkbox.check();
   shrink = true;
   await page.clock.runFor(5_100);
-  await expect(page).not.toHaveURL(/page\.intraday-ema=2/);
+  await expect(page).not.toHaveURL(/page\.intraday-vwap-pullback-reclaim=2/);
   await expect(checkbox).toBeChecked();
 });
 
 const paperRequest = {
-  ...request, timeframe: "15m", period: { from: "2024-01-02", to: "2024-12-20" },
-  parameters: { ...request.parameters, fast: 2, slow: 3 },
+  ...request, timeframe: "5m", period: { from: "2024-01-02", to: "2024-12-20" },
 };
-const paperSource = { ...completed, request: paperRequest, result: { ...result, request: paperRequest, strategyVersion: "3.0.0" } };
+const paperSource = { ...completed, request: paperRequest, result: { ...result, request: paperRequest, strategyVersion: "1.0.0" } };
 
 // 응답 유실과 새로고침에도 같은 생성 요청을 재사용하고 원본 설정을 표시한다.
 test("완료된 분봉 결과에서 모의투자 설정을 자동으로 연다", async ({ page }) => {
@@ -738,7 +759,7 @@ test("완료된 분봉 결과에서 모의투자 설정을 자동으로 연다",
   await page.route("**/api/v1/intraday/runs/done", (route) => route.fulfill({ json: paperSource }));
   await page.route("**/api/v1/intraday/chart?**", (route) => route.fulfill({ json: { symbol: request.symbol, timeframe: request.timeframe, bars: [], revision: "test", gaps: [], totalBars: 0, truncated: false } }));
   const requests: { sourceRunId: string; requestId: string }[] = [];
-  const deployment = { id: "paper-minute", name: "분봉 전략", strategyId: paperRequest.strategyId, version: "3.0.0", status: "INACTIVE", timeframe: paperRequest.timeframe,
+  const deployment = { id: "paper-minute", name: "분봉 전략", strategyId: paperRequest.strategyId, version: "1.0.0", status: "INACTIVE", timeframe: paperRequest.timeframe,
     request: paperRequest, sourceRunId: "done", lastDecisionAtMs: null, lastError: null, activity: "대기" };
   const snapshot = { revision: 1, deployment, dataPreparation: null, paperCapital: { initialCashKrw: paperRequest.initialCash, canEdit: true },
     broker: { provider: "PAPER", configured: true, accounts: [], selectedAccountId: "PAPER", lastSyncAtMs: null, error: null },
@@ -750,7 +771,7 @@ test("완료된 분봉 결과에서 모의투자 설정을 자동으로 연다",
   });
   await page.route("**/api/v1/trading?**", (route) => route.fulfill({ json: snapshot }));
   await page.route("**/api/v1/trading", (route) => route.fulfill({ json: { ...snapshot, deployment: null } }));
-  await page.route("**/api/v1/trading/presets", (route) => route.fulfill({ json: { presets: [{ id: "paper-minute", title: "분봉 전략", status: "INACTIVE", kind: "intraday", timeframe: "5m", strategyId: "intraday-orb", symbol: "005930" }] } }));
+  await page.route("**/api/v1/trading/presets", (route) => route.fulfill({ json: { presets: [{ id: "paper-minute", title: "분봉 전략", status: "INACTIVE", kind: "intraday", timeframe: "5m", strategyId: "intraday-vwap-pullback-reclaim", symbol: "005930" }] } }));
   await page.route("**/api/v1/trading/strategies", (route) => route.fulfill({ json: { strategies: [] } }));
   await page.goto("/backtests/intraday/done");
   await page.getByRole("button", { name: "이 설정으로 매매 준비" }).click();
@@ -779,7 +800,7 @@ for (const timeframe of ["1d", "5m"] as const) {
   test(`기존 ${timeframe} 계좌에서 분봉 결과로 새 모의투자를 준비한다`, async ({ page }) => {
     await login(page);
     await page.route("**/api/v1/intraday/runs/done", (route) => route.fulfill({ json: paperSource }));
-    const deployment = { id: "existing", name: "기존 전략", strategyId: "intraday-ema", version: "1", status: "INACTIVE", timeframe,
+    const deployment = { id: "existing", name: "기존 전략", strategyId: "intraday-vwap-pullback-reclaim", version: "1.0.0", status: "INACTIVE", timeframe,
       request: { ...request, symbol: "000660" }, sourceRunId: "existing-run", lastDecisionAtMs: null, lastError: null, activity: "대기" };
     await page.route("**/api/v1/trading", (route) => route.fulfill({ json: {
       revision: 1, deployment, dataPreparation: null, paperCapital: { initialCashKrw: 100000000, canEdit: true },
