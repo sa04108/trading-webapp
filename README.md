@@ -282,17 +282,6 @@ bash scripts/server.sh up
 
 복원은 해시를 검증한다. 중단되어 복원 기록이 남으면 같은 백업 경로로 재개하고 기록을 임의로 삭제하지 않는다. 성공 후 readiness와 로그인, 주요 결과를 확인한 뒤 에이전트를 다시 시작한다. 구형 단일 DB 전환은 [상세 복구 문서](docs/AGENT_OPERATIONS.md#db-마이그레이션과-복원)를 따른다.
 
-### 6.3 추가 진단과 수집
-
-```bash
-bash scripts/server.sh stop
-bash scripts/server.sh cli backtest:telemetry-report --since-days 30
-bash scripts/server.sh cli krx:backfill-non-trading --from 2025-01-01 --to 2025-01-31
-bash scripts/server.sh up
-```
-
-보고서는 기존 DB를 읽는다. 거래불가일 보완은 이미 수집한 구간에 필요할 때만 사용하며 실제 KRX API를 호출한다. 날짜를 대상에 맞추고 다른 수집·업데이트와 겹치지 않게 한다. 일반 백테스트 준비에 별도 동기화 CLI는 필요 없다.
-
 ---
 
 <a id="help"></a>

@@ -1491,7 +1491,7 @@ function* runBacktestSteps(
   if (input.nonTradingCoveredPeriod === null) {
     warnings.push(
       "이 실행 구간에는 거래불가일 정보가 없습니다 — 거래정지 종목이 유니버스와 매수 후보에 그대로 들어갔을 수 있습니다. " +
-        "`cli krx:backfill-non-trading` 으로 채운 뒤 다시 실행하세요.",
+        "미리보기를 다시 준비해 거래불가일을 채운 뒤 실행하세요.",
     );
   }
 
