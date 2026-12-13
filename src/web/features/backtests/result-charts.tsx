@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import {
   Area,
   AreaChart,
@@ -111,27 +112,132 @@ export function EquityChart({
   );
 }
 
+export type BenchmarkComparisonMode = "daily" | "intraday" | "crypto";
+
+export interface BenchmarkComparisonRow {
+  tsMs: number;
+  [key: string]: number | undefined;
+}
+
+const KST_OFFSET_MS = 9 * 3_600_000;
+const COMPARISON_MAX_POINTS = 1_000;
+
+/**
+ * 백테스트 모드별 타임스탬프를 비교 차트용 UTC 자정(YYYY-MM-DDT00:00:00Z)으로 정규화한다.
+ * - daily: 일봉 기준 UTC 자정 그대로 사용
+ * - intraday: KRX 장중 시각이므로 KST 날짜 기준
+ * - crypto: bar.endMs(배타적 종료 시각)이므로 1ms 이전 시각의 UTC 날짜 기준
+ */
+function toComparisonDayTsMs(tsMs: number, mode: BenchmarkComparisonMode): number {
+  const adjusted =
+    mode === "intraday"
+      ? tsMs + KST_OFFSET_MS
+      : mode === "crypto"
+        ? tsMs - 1
+        : tsMs;
+  const date = new Date(adjusted).toISOString().slice(0, 10);
+  return Date.parse(`${date}T00:00:00Z`);
+}
+
+/**
+ * 전략과 벤치마크를 공통 일자 축으로 병합한다.
+ * 같은 날짜에 여러 전략 포인트가 있으면(분봉·코인) 마지막 시점의 평가액을 일별 종가로 사용한다.
+ * 전략이 서버에서 이미 다운샘플링된 장기 일봉 백테스트에서는 전략에 포함된 날짜에만 벤치마크를 붙여
+ * LTTB로 빠진 날짜에 전략이 없는 것처럼 보이는 왜곡을 막는다.
+ */
+export function buildBenchmarkComparisonSeries(
+  strategy: readonly SeriesPoint[],
+  comparisons: readonly BenchmarkComparison[],
+  initialCash: number,
+  options?: {
+    mode?: BenchmarkComparisonMode;
+    strategyDownsampled?: boolean;
+    maxPoints?: number;
+  },
+): BenchmarkComparisonRow[] {
+  const mode = options?.mode ?? "daily";
+  const strategyDownsampled = options?.strategyDownsampled ?? false;
+  const maxPoints = options?.maxPoints ?? COMPARISON_MAX_POINTS;
+
+  const strategyByDay = new Map<number, { tsMs: number; value: number }>();
+  for (const point of strategy) {
+    if (!Number.isFinite(point.tsMs) || !Number.isFinite(point.value)) continue;
+    const dayTsMs = toComparisonDayTsMs(point.tsMs, mode);
+    if (!Number.isFinite(dayTsMs)) continue;
+    const prev = strategyByDay.get(dayTsMs);
+    if (!prev || point.tsMs >= prev.tsMs) {
+      strategyByDay.set(dayTsMs, {
+        tsMs: point.tsMs,
+        value: (point.value / initialCash - 1) * 100,
+      });
+    }
+  }
+
+  const merged = new Map<number, BenchmarkComparisonRow>();
+  for (const [dayTsMs, entry] of strategyByDay) {
+    merged.set(dayTsMs, { tsMs: dayTsMs, strategy: entry.value });
+  }
+
+  for (const comparison of comparisons) {
+    for (const point of comparison.points) {
+      if (!Number.isFinite(point.tsMs) || !Number.isFinite(point.value)) continue;
+      const dayTsMs = toComparisonDayTsMs(point.tsMs, "daily");
+      if (!Number.isFinite(dayTsMs)) continue;
+      const existing = merged.get(dayTsMs);
+      if (existing) {
+        existing[comparison.benchmarkId] = point.value;
+      } else if (!strategyDownsampled) {
+        merged.set(dayTsMs, { tsMs: dayTsMs, [comparison.benchmarkId]: point.value });
+      }
+    }
+  }
+
+  const sorted = [...merged.values()].sort((a, b) => a.tsMs - b.tsMs);
+  if (sorted.length <= maxPoints || maxPoints < 2) return sorted;
+
+  // 행 단위로 균등 샘플링해 같은 날짜의 모든 시리즈가 항상 함께 유지되도록 한다.
+  const sampled: BenchmarkComparisonRow[] = [];
+  const lastIndex = sorted.length - 1;
+  const step = lastIndex / (maxPoints - 1);
+  let prevIndex = -1;
+  for (let i = 0; i < maxPoints; i += 1) {
+    const index = i === maxPoints - 1 ? lastIndex : Math.round(i * step);
+    if (index !== prevIndex) {
+      sampled.push(sorted[index]!);
+      prevIndex = index;
+    }
+  }
+  return sampled;
+}
+
+/** 툴팁 표시용 수익률 포맷 — 해당 날짜 가격이 없으면 '-'를 반환한다. */
+export function formatBenchmarkTooltipValue(value: unknown): string {
+  return typeof value === "number" && Number.isFinite(value)
+    ? `${value.toFixed(2)}%`
+    : "-";
+}
+
 export function BenchmarkComparisonChart({
   strategy,
   comparisons,
   initialCash,
+  mode = "daily",
+  strategyDownsampled = false,
 }: {
   strategy: SeriesPoint[];
   comparisons: BenchmarkComparison[];
   initialCash: number;
+  mode?: BenchmarkComparisonMode;
+  strategyDownsampled?: boolean;
 }) {
-  const merged = new Map<number, { tsMs: number; [key: string]: number }>();
-  for (const point of strategy) {
-    merged.set(point.tsMs, { tsMs: point.tsMs, strategy: (point.value / initialCash - 1) * 100 });
-  }
-  for (const comparison of comparisons) {
-    for (const point of comparison.points) {
-      const row = merged.get(point.tsMs) ?? { tsMs: point.tsMs };
-      row[comparison.benchmarkId] = point.value;
-      merged.set(point.tsMs, row);
-    }
-  }
-  const data = [...merged.values()].sort((a, b) => a.tsMs - b.tsMs);
+  const data = useMemo(
+    () =>
+      buildBenchmarkComparisonSeries(strategy, comparisons, initialCash, {
+        mode,
+        strategyDownsampled,
+      }),
+    [strategy, comparisons, initialCash, mode, strategyDownsampled],
+  );
   const colors: Record<BenchmarkId, string> = {
     KOSPI: "#2563eb",
     KOSDAQ: "#d97706",
@@ -149,7 +255,14 @@ export function BenchmarkComparisonChart({
           <CartesianGrid stroke={GRID} strokeDasharray="2 4" vertical={false} />
           <XAxis dataKey="tsMs" type="number" scale="time" domain={["dataMin", "dataMax"]} tickFormatter={(ts: number) => formatDate(ts).slice(2)} tick={AXIS_TICK} tickLine={false} axisLine={{ stroke: GRID }} minTickGap={48} />
           <YAxis tickFormatter={(value: number) => `${value}%`} tick={AXIS_TICK} tickLine={false} axisLine={false} width={50} domain={["auto", "auto"]} />
-          <Tooltip {...chartTooltipProps} labelFormatter={(ts) => formatDate(Number(ts))} itemSorter={(item) => typeof item.value === "number" && Number.isFinite(item.value) ? -item.value : Infinity} formatter={(value, name) => [`${Number(value).toFixed(2)}%`, String(name)]} />
+          <Tooltip
+            {...chartTooltipProps}
+            filterNull={false}
+            separator=": "
+            labelFormatter={(ts) => formatDate(Number(ts))}
+            itemSorter={(item) => typeof item.value === "number" && Number.isFinite(item.value) ? -item.value : Infinity}
+            formatter={(value, name) => [formatBenchmarkTooltipValue(value), String(name)]}
+          />
           <Legend />
           <Line type="monotone" dataKey="strategy" name="전략" stroke="var(--primary)" strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
           {comparisons.map((comparison) => <Line key={comparison.benchmarkId} type="monotone" dataKey={comparison.benchmarkId} name={comparison.name} stroke={colors[comparison.benchmarkId]} strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />)}

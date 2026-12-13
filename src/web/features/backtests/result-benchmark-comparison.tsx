@@ -10,11 +10,12 @@ import { BENCHMARK_IDS, BENCHMARK_NAMES, type BenchmarkComparisons, type Benchma
 import { BenchmarkComparisonChart } from "./result-charts";
 import type { SeriesPoint } from "./types";
 
-export function ResultBenchmarkComparison({ jobId, mode = "daily", period, strategy, initialCash }: {
+export function ResultBenchmarkComparison({ jobId, mode = "daily", period, strategy, strategyDownsampled = false, initialCash }: {
   jobId: string;
   mode?: "daily" | "intraday" | "crypto";
   period: { from: string; to: string };
   strategy: SeriesPoint[];
+  strategyDownsampled?: boolean;
   initialCash: number;
 }) {
   const client = useQueryClient();
@@ -98,7 +99,7 @@ export function ResultBenchmarkComparison({ jobId, mode = "daily", period, strat
           {selection.error && <Alert variant="destructive" role="alert"><AlertDescription>선택을 저장하지 못했습니다: {selection.error instanceof Error ? selection.error.message : "요청에 실패했습니다."}</AlertDescription></Alert>}
           {running && <p className="text-sm text-muted-foreground" role="status">{query.data.backfill.benchmarkId ? BENCHMARK_NAMES[query.data.backfill.benchmarkId] : "벤치마크"} 데이터를 수집하는 중입니다{query.data.backfill.cursorDate ? ` · ${query.data.backfill.cursorDate}` : ""}.</p>}
           {selected.length === 0 && <p className="text-sm text-muted-foreground">선택한 비교 지수가 없습니다.</p>}
-          {available.length > 0 && strategy.length > 0 && initialCash > 0 && <BenchmarkComparisonChart strategy={strategy} comparisons={available} initialCash={initialCash} />}
+          {available.length > 0 && strategy.length > 0 && initialCash > 0 && <BenchmarkComparisonChart strategy={strategy} comparisons={available} initialCash={initialCash} mode={mode} strategyDownsampled={strategyDownsampled} />}
           {query.data.comparisons.map((item) => <section key={item.benchmarkId} aria-label={`${item.name} 비교`} className="space-y-2 rounded border p-3 text-sm">
             <h3 className="font-medium">{item.name}</h3>
             {item.available ? <p>수익률 {formatSignedPct(item.totalReturnPct)} · 최대 낙폭 {formatSignedPct(item.maxDrawdownPct)} · 초과 수익률 {formatSignedPct(item.excessReturnPct).replace(/%$/, "%p")}</p> : <>

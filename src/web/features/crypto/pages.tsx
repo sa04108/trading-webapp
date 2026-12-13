@@ -1080,16 +1080,14 @@ function CryptoBacktestDetail({ id }: { id: string }) {
     () => (run && result ? summarizeCryptoTrades(result, run.request) : null),
     [result, run],
   );
-  const points = useMemo(
+  const rawEquityPoints = useMemo(
     () =>
       result
-        ? downsampleLttb(
-            result.equityCurve.map((point) => ({ tsMs: point.tsMs, value: point.equity })),
-            1000,
-          )
+        ? result.equityCurve.map((point) => ({ tsMs: point.tsMs, value: point.equity }))
         : [],
     [result],
   );
+  const points = useMemo(() => downsampleLttb(rawEquityPoints, 1000), [rawEquityPoints]);
 
   const returnPct = result ? result.totalReturn * 100 : null;
   const mddPct = result ? (result.maxDrawdown > 0 ? -result.maxDrawdown * 100 : 0) : null;
@@ -1332,7 +1330,7 @@ function CryptoBacktestDetail({ id }: { id: string }) {
             jobId={id}
             mode="crypto"
             period={{ from: run.request.startDate, to: run.request.endDate }}
-            strategy={points}
+            strategy={rawEquityPoints}
             initialCash={run.request.initialCash}
           />
 

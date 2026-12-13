@@ -10,7 +10,6 @@ import {
   intradayBenchmarkSelections,
 } from "../../../shared/db/backtest-benchmark-schema.js";
 import type { BenchmarkService } from "../../market-data/application/benchmark-service.js";
-import { downsampleLttb } from "./downsample.js";
 import type { ResultsService } from "./results-service.js";
 
 const periodSchema = z.object({ from: isoDateSchema, to: isoDateSchema }).refine((period) => period.from <= period.to);
@@ -115,8 +114,10 @@ export class BenchmarkComparisonService {
           peak = Math.max(peak, close);
           maxDrawdownPct = Math.min(maxDrawdownPct, (close / peak - 1) * 100);
         }
+        // 벤치마크별로 독립 LTTB 다운샘플링을 하면 지수마다 다른 날짜가 남아 툴팁이 어긋나므로
+        // 전체 일봉 포인트를 반환하고 차트에서 공통 날짜 축으로 정렬·축약한다.
         return { ...empty, available: true, totalReturnPct, maxDrawdownPct, excessReturnPct: strategyReturn - totalReturnPct,
-          points: downsampleLttb(normalized, 1_000) };
+          points: normalized };
       } catch {
         return { ...empty, unavailableReason: "벤치마크 비교 데이터를 읽을 수 없습니다." };
       }

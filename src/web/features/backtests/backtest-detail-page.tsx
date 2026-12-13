@@ -613,7 +613,7 @@ export function BacktestDetailPage() {
           <MetricCards metrics={metrics} />
           <ExperimentSummary jobId={id} />
 
-          <ResultBenchmarkComparison key={id} jobId={id} period={job.request.period} strategy={series?.equity ?? []} initialCash={metrics.initialCash} />
+          <ResultBenchmarkComparison key={id} jobId={id} period={job.request.period} strategy={series?.equity ?? []} strategyDownsampled={(series?.totalEquityPoints ?? 0) > (series?.equity.length ?? 0)} initialCash={metrics.initialCash} />
 
           {series ? (
             <div className="space-y-4">

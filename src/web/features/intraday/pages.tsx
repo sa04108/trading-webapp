@@ -866,7 +866,8 @@ function IntradayResult({ id }: { id: string }) {
   const names = useStockNames(r ? [r.request.symbol] : []);
   const name = r ? names.get(r.request.symbol)?.name : undefined;
   const trades = useMemo(() => result ? summarizeIntradayTrades(result) : null, [result]);
-  const points = useMemo(() => result ? downsampleLttb(result.equity.map((point) => ({ tsMs: point.endMs, value: point.equity })), 1000) : [], [result]);
+  const rawEquityPoints = useMemo(() => result ? result.equity.map((point) => ({ tsMs: point.endMs, value: point.equity })) : [], [result]);
+  const points = useMemo(() => downsampleLttb(rawEquityPoints, 1000), [rawEquityPoints]);
   const m = result?.metrics;
   const commission = m?.commissionCosts ?? result?.fills.reduce((sum, fill) => sum + fill.commission, 0) ?? 0;
   const tax = m?.taxCosts ?? result?.fills.reduce((sum, fill) => sum + fill.tax, 0) ?? 0;
@@ -925,7 +926,7 @@ function IntradayResult({ id }: { id: string }) {
       <ExperimentSummary jobId={id} mode="intraday" />
       <ResultChart key={id} request={result.request} revision={result.dataRevision} signals={result.signals} fills={result.fills} />
       <EquityChart points={points} formatTimestamp={formatIntradayTime} formatTick={(ts) => formatIntradayTime(ts).slice(result.request.period.from === result.request.period.to ? 11 : 5, result.request.period.from === result.request.period.to ? 16 : 10)} summary={`초기 ${formatKrw(result.request.initialCash)} → 최종 ${formatKrw(result.equity.at(-1)?.equity ?? result.request.initialCash + m.pnl)} (${formatSignedPct(m.returnPct)})${result.equity.length > points.length ? ` · ${result.equity.length.toLocaleString("ko-KR")}포인트를 ${points.length}포인트로 축약 표시` : ""}`} />
-      <ResultBenchmarkComparison key={id} jobId={id} mode="intraday" period={result.request.period} strategy={points} initialCash={result.request.initialCash} />
+      <ResultBenchmarkComparison key={id} jobId={id} mode="intraday" period={result.request.period} strategy={rawEquityPoints} initialCash={result.request.initialCash} />
       <IntradayTradesSection result={result} name={name} />
       <IntradayReproductionInfo result={result} />
       <Card aria-label="시세 및 체결 참고"><CardHeader><CardTitle className="text-base">시세 및 체결 참고</CardTitle></CardHeader><CardContent className="space-y-3 text-sm text-muted-foreground">

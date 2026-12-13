@@ -178,4 +178,63 @@ describe("결과 화면의 벤치마크 비교", () => {
     expect(db.select().from(intradayBenchmarkSelections).all()).toEqual([]);
     expect(db.select().from(cryptoBenchmarkSelections).all()).toEqual([]);
   });
+
+  // 기존 비교 테스트는 3일 구간만 검사해 1,000일 초과 시 지수별 독립 LTTB로 날짜가 어긋나는 결함을 놓쳤다.
+  it("1,000일 초과 구간에서도 벤치마크별 독립 다운샘플링 없이 전체 일봉 날짜를 보존한다", async ({ ctx, cookie }) => {
+    const db = ctx.container.database.db;
+    const totalDays = 1_005;
+    const startMs = Date.parse("2023-01-01T00:00:00Z");
+    const dayMs = 86_400_000;
+    const dates = Array.from({ length: totalDays }, (_, i) =>
+      new Date(startMs + i * dayMs).toISOString().slice(0, 10),
+    );
+    const longPeriod = { from: dates[0]!, to: dates.at(-1)! };
+    db.insert(backtestJobs).values({
+      id: "long-period",
+      strategyId: "range-breakout",
+      status: "COMPLETED",
+      requestJson: JSON.stringify({ period: longPeriod }),
+      universeRuleJson: "{}",
+      universeScheduleJson: "[]",
+      createdAtMs: 1,
+    }).run();
+    db.insert(backtestMetrics).values({
+      jobId: "long-period",
+      totalReturnPct: 50,
+      maxDrawdownPct: -10,
+      tradeCount: 10,
+      metricsJson: JSON.stringify({ totalReturnPct: 50 }),
+    }).run();
+    db.insert(benchmarkDailyValues).values(
+      dates.flatMap((date, i) => [
+        { benchmarkId: "BTC", date, close: 100 + Math.sin(i / 5) * 10 + i * 0.1, syncedAtMs: 1 },
+        { benchmarkId: "ETH", date, close: 100 + Math.cos(i / 7) * 20 + i * 0.05, syncedAtMs: 1 },
+      ]),
+    ).run();
+
+    expect(
+      (
+        await ctx.app.inject({
+          method: "PATCH",
+          url: "/api/v1/backtests/long-period/benchmarks",
+          cookies: { session: cookie },
+          payload: { benchmarkIds: ["BTC", "ETH"] },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    const res = (
+      await ctx.app.inject({
+        method: "GET",
+        url: "/api/v1/backtests/long-period/benchmarks",
+        cookies: { session: cookie },
+      })
+    ).json();
+    const [btc, eth] = res.comparisons;
+    expect(btc.points).toHaveLength(totalDays);
+    expect(eth.points).toHaveLength(totalDays);
+    expect(btc.points.map((p: { tsMs: number }) => p.tsMs)).toEqual(
+      eth.points.map((p: { tsMs: number }) => p.tsMs),
+    );
+  });
 });
