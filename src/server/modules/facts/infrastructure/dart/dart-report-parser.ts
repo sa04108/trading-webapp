@@ -58,6 +58,10 @@ export interface DartIssuanceRow {
   /** 발행·감소 주식 종류. 예전 픽스처·일부 구형 응답에는 없을 수 있다. */
   readonly isu_dcrs_stock_knd?: string;
   readonly isu_dcrs_qy: string;
+  /** 주당 액면가액 */
+  readonly isu_dcrs_mstvdv_fval_amount?: string;
+  /** 주당 발행(취득·감소)가액 */
+  readonly isu_dcrs_mstvdv_amount?: string;
   readonly rcept_no: string;
 }
 
@@ -544,14 +548,15 @@ export function parseFinancialRows(
   return { facts, gaps };
 }
 
-type CapitalChangeDirection = "INCREASE" | "DECREASE" | "SKIP";
-type PriceActionDirection = Exclude<CapitalChangeDirection, "SKIP">;
+export type CapitalChangeDirection = "INCREASE" | "DECREASE" | "SKIP";
 
 export interface IssuanceParsingOptions {
-  /** 분기 주식수 snapshot이 DART의 모호한 '주식분할' 증감 방향을 입증한 경우만 덮는다. */
+  /** 분기 주식수 snapshot이 DART의 모호한 '주식분할' 증감 방향이나 비보정 이벤트를 입증한 경우만 덮는다. */
   readonly directionForRow?: (
     row: DartIssuanceRow,
-  ) => PriceActionDirection | undefined;
+  ) => CapitalChangeDirection | undefined;
+  /** 분할 후 총 주식수가 기재된 '주식분할' 행의 실제 순증가 수량을 분기 주식수로 입증한 경우 덮는다. */
+  readonly quantityOverrideForRow?: (row: DartIssuanceRow) => number | undefined;
 }
 
 // 기존 주주의 보유 수량은 바꾸지 않지만 이후 사건의 발행주식수 분모에는 반영한다.
@@ -568,6 +573,39 @@ const NON_HOLDER_DECREASE = ["소각", "상환"];
 
 function normalizedStyle(row: DartIssuanceRow): string | null {
   return readString(row, "isu_dcrs_stle")?.replace(/\s/g, "") ?? null;
+}
+
+/** DART irdsSttus가 발행형태를 '-'로 표기한 행인지 판정한다. */
+export function isDashStyleRow(row: DartIssuanceRow): boolean {
+  return normalizedStyle(row) === "-";
+}
+
+/**
+ * 주당 발행(취득)가액이 액면가를 초과하는지 판정한다.
+ * 액면분할·병합·무상증자·주식배당·무상감자·인적분할은 발행가액이 액면가를 넘을 수 없으므로
+ * 발행형태가 '-'여도 가격 보정 대상이 아닌 대가 수반 변동으로 안전하게 분류한다.
+ */
+export function hasIssuePriceAbovePar(row: DartIssuanceRow): boolean {
+  const rawPar = readString(row, "isu_dcrs_mstvdv_fval_amount");
+  const rawIssue = readString(row, "isu_dcrs_mstvdv_amount");
+  if (rawPar === null || rawIssue === null) return false;
+  const par = parseAmount(rawPar);
+  const issue = parseAmount(rawIssue);
+  return par !== null && issue !== null && par > 0 && issue > par;
+}
+
+/** 변동 수량이 '-' 또는 0인지 판정한다(액면감액 무상감자 등). */
+export function isZeroOrDashQuantity(rawQuantity: string | null): boolean {
+  if (rawQuantity === null) return false;
+  const trimmed = rawQuantity.trim();
+  if (trimmed === "-") return true;
+  return parseAmount(trimmed) === 0;
+}
+
+/** 보통주 행이 명시적인 비주주 감소(소각·상환)인지 판정한다. */
+export function isExplicitNonHolderDecreaseRow(row: DartIssuanceRow): boolean {
+  const style = normalizedStyle(row);
+  return style !== null && NON_HOLDER_DECREASE.some((token) => style.includes(token));
 }
 
 function isCommonIssuanceRow(row: DartIssuanceRow): boolean {
@@ -608,13 +646,15 @@ export interface IssuedShareChange {
 /** 분기 스냅샷 이후의 모든 보통주 발행·감소를 다음 이벤트의 분모에 재생한다. */
 export function issuedShareChange(
   row: DartIssuanceRow,
-  directionOverride?: PriceActionDirection,
+  directionOverride?: CapitalChangeDirection,
+  deltaOverride?: number,
 ): IssuedShareChange | null {
   if (!isCommonIssuanceRow(row)) return null;
   const rawDate = readString(row, "isu_dcrs_de");
   if (rawDate === null) return null;
   const dateKey = normalizeDateKey(rawDate);
   if (dateKey === null) return null;
+  if (deltaOverride !== undefined) return { dateKey, delta: deltaOverride };
 
   const style = normalizedStyle(row);
   const rawQuantity = readString(row, "isu_dcrs_qy");
@@ -666,6 +706,14 @@ export function parseIssuanceRows(
     const gapPeriodKey = rawDate ?? "-";
 
     const rawStyle = readString(row, "isu_dcrs_stle");
+    const rawQuantity = readString(row, "isu_dcrs_qy");
+    const parsedRawQuantity = rawQuantity === null ? null : parseAmount(rawQuantity);
+    const gapQuantity =
+      parsedRawQuantity !== null &&
+      Number.isSafeInteger(parsedRawQuantity) &&
+      parsedRawQuantity > 0
+        ? parsedRawQuantity
+        : undefined;
     // DART가 누적 표의 첫 줄에 넣는 '-/-'는 상장 전·표 시작 시점의 기준 주식수다.
     // 증감 사건이 아니므로 발행형태 미분류 gap으로 만들지 않는다.
     if (rawDate?.trim() === "-" && rawStyle?.trim() === "-") continue;
@@ -676,12 +724,16 @@ export function parseIssuanceRows(
         periodKey: gapPeriodKey,
         reason: "응답 필드를 읽을 수 없습니다: isu_dcrs_stle (발행형태)",
         severity: "BLOCKING",
+        ...(gapQuantity !== undefined ? { quantity: gapQuantity } : {}),
       });
       continue;
     }
     const style = rawStyle.replace(/\s/g, "");
     const direction =
-      options.directionForRow?.(row) ?? classifyCapitalChange(style);
+      options.directionForRow?.(row) ??
+      (style === "-" && hasIssuePriceAbovePar(row)
+        ? "SKIP"
+        : classifyCapitalChange(style));
 
     if (direction === null) {
       gaps.push({
@@ -689,10 +741,11 @@ export function parseIssuanceRows(
         periodKey: gapPeriodKey,
         reason: `분류할 수 없는 발행형태: ${rawStyle}`,
         severity: "BLOCKING",
+        ...(gapQuantity !== undefined ? { quantity: gapQuantity } : {}),
       });
       continue;
     }
-    // 유상증자·유상감자는 현금이 오간 것이라 의도된 제외다 — gap 을 남기지 않는다
+    // 유상증자·유상감자·입증된 비보정 변동은 의도된 제외다 — gap 을 남기지 않는다
     if (direction === "SKIP") continue;
 
     if (rawDate === null) {
@@ -701,6 +754,7 @@ export function parseIssuanceRows(
         periodKey: gapPeriodKey,
         reason: "응답 필드를 읽을 수 없습니다: isu_dcrs_de (자본변동 일자)",
         severity: "BLOCKING",
+        ...(gapQuantity !== undefined ? { quantity: gapQuantity } : {}),
       });
       continue;
     }
@@ -711,12 +765,13 @@ export function parseIssuanceRows(
         periodKey: rawDate,
         reason: `자본변동 일자를 읽을 수 없습니다: ${rawDate}`,
         severity: "BLOCKING",
+        ...(gapQuantity !== undefined ? { quantity: gapQuantity } : {}),
       });
       continue;
     }
 
-    const rawQuantity = readString(row, "isu_dcrs_qy");
-    if (rawQuantity === null) {
+    const overriddenQuantity = options.quantityOverrideForRow?.(row);
+    if (overriddenQuantity === undefined && rawQuantity === null) {
       gaps.push({
         symbol,
         periodKey: dateKey,
@@ -725,7 +780,7 @@ export function parseIssuanceRows(
       });
       continue;
     }
-    const quantity = parseAmount(rawQuantity);
+    const quantity = overriddenQuantity ?? parsedRawQuantity;
     if (quantity === null || quantity <= 0) {
       gaps.push({
         symbol,
@@ -744,6 +799,7 @@ export function parseIssuanceRows(
         reason:
           "이벤트 직전 발행주식수를 알 수 없어 보정 비율을 만들 수 없습니다",
         severity: "BLOCKING",
+        ...(gapQuantity !== undefined ? { quantity: gapQuantity } : {}),
       });
       continue;
     }
@@ -757,6 +813,7 @@ export function parseIssuanceRows(
         periodKey: dateKey,
         reason: `보정 비율이 유효하지 않습니다: ${ratio}`,
         severity: "BLOCKING",
+        ...(gapQuantity !== undefined ? { quantity: gapQuantity } : {}),
       });
       continue;
     }
@@ -768,6 +825,7 @@ export function parseIssuanceRows(
         periodKey: dateKey,
         reason: "응답 필드를 읽을 수 없습니다: rcept_no (접수번호)",
         severity: "BLOCKING",
+        ...(gapQuantity !== undefined ? { quantity: gapQuantity } : {}),
       });
       continue;
     }
@@ -778,6 +836,7 @@ export function parseIssuanceRows(
         periodKey: dateKey,
         reason: `접수번호를 읽을 수 없습니다: ${rceptNo}`,
         severity: "BLOCKING",
+        ...(gapQuantity !== undefined ? { quantity: gapQuantity } : {}),
       });
       continue;
     }

@@ -29,6 +29,10 @@ import {
   type CorpCodeResolver,
 } from "./dart-corp-code-cache.js";
 import {
+  hasIssuePriceAbovePar,
+  isDashStyleRow,
+  isExplicitNonHolderDecreaseRow,
+  isZeroOrDashQuantity,
   parseAmount,
   parseFinancialRows,
   parseIssuanceRows,
@@ -70,6 +74,14 @@ interface DartShareRow {
   readonly istc_totqy: string;
   /** 해당 정기보고서 표의 기준일 */
   readonly stlm_dt: string;
+  /** 누적 감자 수량 */
+  readonly redc?: string;
+  /** 누적 이익소각 수량 */
+  readonly profit_incnr?: string;
+  /** 누적 상환주식 상환 수량 */
+  readonly rdmstk_repy?: string;
+  /** 누적 기타 감소 수량 */
+  readonly etc?: string;
 }
 
 /** 공시검색(list.json) 응답 한 건 — 이 어댑터가 소비하는 필드만 */
@@ -110,11 +122,24 @@ function issuanceKey(row: DartIssuanceRow): string {
   ].join("|");
 }
 
+function parseOptionalShareComponent(row: unknown, field: string): number | null {
+  const raw = readDartString(row, field);
+  if (raw === null) return null;
+  const trimmed = raw.trim();
+  if (trimmed === "-") return 0;
+  const parsed = parseAmount(trimmed);
+  return parsed !== null && Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
 interface SharesAtPeriod {
   readonly dateKey: string;
   readonly shares: number;
   readonly asOfTsMs?: number | null;
   readonly backwardAmbiguous?: boolean;
+  readonly reduction?: number | null;
+  readonly profitCancellation?: number | null;
+  readonly redemption?: number | null;
+  readonly etcDecrease?: number | null;
 }
 
 /** 같은 기준일의 서로 다른 공시가 충돌하면 어느 한쪽도 근거로 쓰지 않는다. */
@@ -150,19 +175,208 @@ interface AmbiguousSplitInference {
   readonly increasingRows: ReadonlySet<DartIssuanceRow>;
   readonly decreasingRows: ReadonlySet<DartIssuanceRow>;
   readonly contradictedRows: ReadonlySet<DartIssuanceRow>;
+  readonly quantityOverrides: ReadonlyMap<DartIssuanceRow, number>;
+}
+
+interface NonHolderDashAndZeroInference {
+  readonly skipRows: ReadonlySet<DartIssuanceRow>;
+  readonly deltaOverrides: ReadonlyMap<DartIssuanceRow, number>;
+}
+
+/**
+ * 분기 주식총수(stockTotqySttus)의 누적 감소 항목과 전후 총주식수로
+ * 발행형태가 '-'인 이익소각·상환 행과 변동 수량이 '-'/'0'인 무변동 행(액면감액 무상감자 등)을
+ * 정확 일치 기준으로 입증한다.
+ */
+function inferNonHolderDashAndZeroRows(
+  rows: readonly DartIssuanceRow[],
+  sharesByPeriod: readonly SharesAtPeriod[],
+): NonHolderDashAndZeroInference {
+  const skipRows = new Set<DartIssuanceRow>();
+  const deltaOverrides = new Map<DartIssuanceRow, number>();
+  const baseChanges = rows.flatMap((row, order): OrderedIssuedShareChange[] => {
+    const change = issuedShareChange(row);
+    return change === null ? [] : [{ row, order, ...change }];
+  });
+  if (baseChanges.length === 0 || sharesByPeriod.length < 2) {
+    return { skipRows, deltaOverrides };
+  }
+
+  // (anchor, next] 분기 구간별로 행을 묶어 누적 항목과 총주식수 등식을 검증한다.
+  const intervals = new Map<
+    string,
+    {
+      readonly anchor: SharesAtPeriod;
+      readonly next: SharesAtPeriod;
+      readonly items: OrderedIssuedShareChange[];
+    }
+  >();
+  for (const item of baseChanges) {
+    let anchor: SharesAtPeriod | undefined;
+    let next: SharesAtPeriod | undefined;
+    for (const snapshot of sharesByPeriod) {
+      if (snapshot.dateKey < item.dateKey) anchor = snapshot;
+      else if (next === undefined) next = snapshot;
+    }
+    if (
+      anchor === undefined ||
+      next === undefined ||
+      !reliableShareSnapshot(anchor, sharesByPeriod) ||
+      !reliableShareSnapshot(next, sharesByPeriod)
+    )
+      continue;
+    const key = `${anchor.dateKey}|${next.dateKey}`;
+    const bucket = intervals.get(key) ?? { anchor, next, items: [] };
+    bucket.items.push(item);
+    intervals.set(key, bucket);
+  }
+
+  const positiveRowQty = (row: DartIssuanceRow): number | null => {
+    const raw = readDartString(row, "isu_dcrs_qy");
+    if (raw === null) return null;
+    const parsed = parseAmount(raw);
+    return parsed !== null && Number.isSafeInteger(parsed) && parsed > 0
+      ? parsed
+      : null;
+  };
+
+  for (const { anchor, next, items } of intervals.values()) {
+    // 1) 감자·기타감소 변동이 없고 이익소각·상환주식 상환 누적분 증가가 '-' 행 합계와 정확히 일치할 때
+    if (
+      anchor.reduction != null &&
+      next.reduction != null &&
+      anchor.etcDecrease != null &&
+      next.etcDecrease != null &&
+      anchor.profitCancellation != null &&
+      next.profitCancellation != null &&
+      anchor.redemption != null &&
+      next.redemption != null
+    ) {
+      const redcDelta = next.reduction - anchor.reduction;
+      const etcDelta = next.etcDecrease - anchor.etcDecrease;
+      const nonHolderDecDelta =
+        next.profitCancellation -
+        anchor.profitCancellation +
+        (next.redemption - anchor.redemption);
+      if (redcDelta === 0 && etcDelta === 0 && nonHolderDecDelta > 0) {
+        let explicitDecSum = 0;
+        let hasUnreadableExplicitDec = false;
+        const dashWithQty: Array<{ row: DartIssuanceRow; qty: number }> = [];
+        for (const item of items) {
+          if (isExplicitNonHolderDecreaseRow(item.row)) {
+            const qty = positiveRowQty(item.row);
+            if (qty === null) hasUnreadableExplicitDec = true;
+            else explicitDecSum += qty;
+          } else if (isDashStyleRow(item.row)) {
+            const qty = positiveRowQty(item.row);
+            if (qty !== null) dashWithQty.push({ row: item.row, qty });
+          }
+        }
+        const remainingNonHolderDec = nonHolderDecDelta - explicitDecSum;
+        if (
+          !hasUnreadableExplicitDec &&
+          remainingNonHolderDec > 0 &&
+          dashWithQty.length > 0
+        ) {
+          const allSum = dashWithQty.reduce((sum, entry) => sum + entry.qty, 0);
+          const nonPriceAbovePar = dashWithQty.filter(
+            (entry) => !hasIssuePriceAbovePar(entry.row),
+          );
+          const nonPriceAboveParSum = nonPriceAbovePar.reduce(
+            (sum, entry) => sum + entry.qty,
+            0,
+          );
+          const matched =
+            allSum === remainingNonHolderDec
+              ? dashWithQty
+              : nonPriceAbovePar.length > 0 &&
+                  nonPriceAboveParSum === remainingNonHolderDec
+                ? nonPriceAbovePar
+                : [];
+          for (const entry of matched) {
+            skipRows.add(entry.row);
+            deltaOverrides.set(entry.row, -entry.qty);
+          }
+        }
+      }
+    }
+
+    // 2) 발행가액 > 액면가인 '-' 행이 구간 내 유일한 미확정 증감이면 전후 총주식수로 부호를 확정한다.
+    const unresolvedPriceAbovePar: Array<{ row: DartIssuanceRow; qty: number }> = [];
+    let otherUnknownCount = 0;
+    let knownDeltaSum = 0;
+    for (const item of items) {
+      const effectiveDelta = deltaOverrides.has(item.row)
+        ? deltaOverrides.get(item.row)!
+        : item.delta;
+      if (effectiveDelta !== null) {
+        knownDeltaSum += effectiveDelta;
+      } else if (isDashStyleRow(item.row) && hasIssuePriceAbovePar(item.row)) {
+        const qty = positiveRowQty(item.row);
+        if (qty !== null) unresolvedPriceAbovePar.push({ row: item.row, qty });
+        else otherUnknownCount += 1;
+      } else {
+        otherUnknownCount += 1;
+      }
+    }
+    if (unresolvedPriceAbovePar.length === 1 && otherUnknownCount === 0) {
+      const only = unresolvedPriceAbovePar[0]!;
+      if (anchor.shares + knownDeltaSum + only.qty === next.shares) {
+        deltaOverrides.set(only.row, only.qty);
+      } else if (anchor.shares + knownDeltaSum - only.qty === next.shares) {
+        deltaOverrides.set(only.row, -only.qty);
+      }
+    }
+
+    // 3) 변동 수량이 '-' 또는 '0'인 행은 나머지 알려진 변동만으로 전후 총주식수가 정확히 일치할 때 무변동으로 입증한다.
+    const zeroRows: DartIssuanceRow[] = [];
+    let allNonZeroKnown = true;
+    let nonZeroDeltaSum = 0;
+    for (const item of items) {
+      const rawQty = readDartString(item.row, "isu_dcrs_qy");
+      if (isZeroOrDashQuantity(rawQty)) {
+        zeroRows.push(item.row);
+        continue;
+      }
+      const effectiveDelta = deltaOverrides.has(item.row)
+        ? deltaOverrides.get(item.row)!
+        : item.delta;
+      if (effectiveDelta === null) {
+        allNonZeroKnown = false;
+        break;
+      }
+      nonZeroDeltaSum += effectiveDelta;
+    }
+    if (
+      zeroRows.length > 0 &&
+      allNonZeroKnown &&
+      anchor.shares + nonZeroDeltaSum === next.shares
+    ) {
+      for (const row of zeroRows) {
+        skipRows.add(row);
+        deltaOverrides.set(row, 0);
+      }
+    }
+  }
+
+  return { skipRows, deltaOverrides };
 }
 
 function inferAmbiguousSplitRows(
   rows: readonly DartIssuanceRow[],
   sharesByPeriod: readonly SharesAtPeriod[],
+  deltaOverrides: ReadonlyMap<DartIssuanceRow, number> = new Map(),
 ): AmbiguousSplitInference {
-  const changes = rows.flatMap((row, order): OrderedIssuedShareChange[] => {
-    const change = issuedShareChange(row);
-    return change === null ? [] : [{ row, order, ...change }];
-  });
+  const changes = rows
+    .flatMap((row, order): OrderedIssuedShareChange[] => {
+      const change = issuedShareChange(row, undefined, deltaOverrides.get(row));
+      return change === null ? [] : [{ row, order, ...change }];
+    })
+    .sort((a, b) => a.dateKey.localeCompare(b.dateKey) || a.order - b.order);
   const increasingRows = new Set<DartIssuanceRow>();
   const decreasingRows = new Set<DartIssuanceRow>();
   const contradictedRows = new Set<DartIssuanceRow>();
+  const quantityOverrides = new Map<DartIssuanceRow, number>();
 
   for (const target of changes) {
     if (
@@ -191,11 +405,42 @@ function inferAmbiguousSplitRows(
       anchor.shares +
       interval.reduce((sum, change) => sum + (change.delta ?? 0), 0);
     const decreaseAfter = defaultAfter - 2 * target.delta;
-    if (defaultAfter === next.shares) increasingRows.add(target.row);
-    else if (decreaseAfter === next.shares) decreasingRows.add(target.row);
-    else contradictedRows.add(target.row);
+    if (defaultAfter === next.shares) {
+      increasingRows.add(target.row);
+      continue;
+    }
+    if (decreaseAfter === next.shares) {
+      decreasingRows.add(target.row);
+      continue;
+    }
+    // 일부 상장사는 '주식분할'의 변동 수량 칸에 순증가분 대신 분할 후 총 발행주식수를 기재한다.
+    // 분할 직전 주식수의 정확 정수배(2배 이상)이고 이후 변동 합산이 분기 주식수와 정확히 일치할 때만 복구한다.
+    let beforeDeltaSum = 0;
+    let afterDeltaSum = 0;
+    let seenTarget = false;
+    for (const change of interval) {
+      if (change.row === target.row) {
+        seenTarget = true;
+        continue;
+      }
+      if (!seenTarget) beforeDeltaSum += change.delta!;
+      else afterDeltaSum += change.delta!;
+    }
+    const beforeShares = anchor.shares + beforeDeltaSum;
+    if (
+      seenTarget &&
+      beforeShares > 0 &&
+      target.delta > beforeShares &&
+      target.delta % beforeShares === 0 &&
+      target.delta + afterDeltaSum === next.shares
+    ) {
+      increasingRows.add(target.row);
+      quantityOverrides.set(target.row, target.delta - beforeShares);
+      continue;
+    }
+    contradictedRows.add(target.row);
   }
-  return { increasingRows, decreasingRows, contradictedRows };
+  return { increasingRows, decreasingRows, contradictedRows, quantityOverrides };
 }
 
 function splitEventIdentity(row: DartIssuanceRow): string | null {
@@ -225,10 +470,16 @@ function repairContradictedSplitRows(
     const target = repaired[index]!;
     const identity = splitEventIdentity(target);
     if (identity === null) continue;
+    const currentNonHolder = inferNonHolderDashAndZeroRows(
+      repaired,
+      sharesByPeriod,
+    );
     if (
-      !inferAmbiguousSplitRows(repaired, sharesByPeriod).contradictedRows.has(
-        target,
-      )
+      !inferAmbiguousSplitRows(
+        repaired,
+        sharesByPeriod,
+        currentNonHolder.deltaOverrides,
+      ).contradictedRows.has(target)
     )
       continue;
 
@@ -245,7 +496,15 @@ function repairContradictedSplitRows(
         const patched = repaired.map((row, rowIndex) =>
           rowIndex === index ? candidate : row,
         );
-        const inference = inferAmbiguousSplitRows(patched, sharesByPeriod);
+        const patchedNonHolder = inferNonHolderDashAndZeroRows(
+          patched,
+          sharesByPeriod,
+        );
+        const inference = inferAmbiguousSplitRows(
+          patched,
+          sharesByPeriod,
+          patchedNonHolder.deltaOverrides,
+        );
         if (
           inference.increasingRows.has(candidate) ||
           inference.decreasingRows.has(candidate)
@@ -985,8 +1244,16 @@ export function createDartFactSource(
             if (shares === null || dateKey === null) continue;
             const receipts = commonRows.map(row => receiptDateToAsOfTsMs(readDartString(row, "rcept_no") ?? ""));
             const backwardAmbiguous = conflictingCommonRows(commonRows) || receipts.some(receipt => receipt === null);
-            sharesByPeriod.push({ dateKey, shares, backwardAmbiguous,
-              asOfTsMs: backwardAmbiguous ? null : Math.max(...receipts as number[]) });
+            sharesByPeriod.push({
+              dateKey,
+              shares,
+              backwardAmbiguous,
+              asOfTsMs: backwardAmbiguous ? null : Math.max(...receipts as number[]),
+              reduction: commonRows.length === 1 ? parseOptionalShareComponent(usable, "redc") : null,
+              profitCancellation: commonRows.length === 1 ? parseOptionalShareComponent(usable, "profit_incnr") : null,
+              redemption: commonRows.length === 1 ? parseOptionalShareComponent(usable, "rdmstk_repy") : null,
+              etcDecrease: commonRows.length === 1 ? parseOptionalShareComponent(usable, "etc") : null,
+            });
           }
         }
         sharesByPeriod.sort((a, b) => (a.dateKey < b.dateKey ? -1 : 1));
@@ -1049,12 +1316,18 @@ export function createDartFactSource(
             readDartString(row, "rcept_no") ??
             "",
         }));
-        const splitInference = inferAmbiguousSplitRows(
+        const nonHolderInference = inferNonHolderDashAndZeroRows(
           issuanceRows,
           sharesByPeriod,
         );
+        const splitInference = inferAmbiguousSplitRows(
+          issuanceRows,
+          sharesByPeriod,
+          nonHolderInference.deltaOverrides,
+        );
         const decreasingSplitRows = splitInference.decreasingRows;
         const contradictedSplitRows = splitInference.contradictedRows;
+        const splitQuantityOverrides = splitInference.quantityOverrides;
         // DART 응답의 같은 날짜 행 순서가 사건 순서다. 유상증자 다음 무상증자처럼
         // 날짜만으로는 분모를 복원할 수 없는 경우에도 target 행 앞까지만 정확히 재생한다.
         const issuedShareChanges = issuanceRows
@@ -1067,9 +1340,15 @@ export function createDartFactSource(
                 ? []
                 : [{ row, order, dateKey, delta: null }];
             }
+            const splitQty = splitQuantityOverrides.get(row);
+            const deltaOverride =
+              splitQty !== undefined
+                ? splitQty
+                : nonHolderInference.deltaOverrides.get(row);
             const change = issuedShareChange(
               row,
               decreasingSplitRows.has(row) ? "DECREASE" : undefined,
+              deltaOverride,
             );
             return change === null ? [] : [{ row, order, ...change }];
           })
@@ -1148,14 +1427,21 @@ export function createDartFactSource(
 
         if (issuanceRows.length > 0) {
           for (const row of contradictedSplitRows) {
+            const rawQty = readDartString(row, "isu_dcrs_qy");
+            const parsedQty = rawQty === null ? null : parseAmount(rawQty);
+            const gapQuantity =
+              parsedQty !== null && Number.isSafeInteger(parsedQty) && parsedQty > 0
+                ? parsedQty
+                : undefined;
             gaps.push({
               symbol,
               periodKey: (() => {
                 const rawDate = readDartString(row, "isu_dcrs_de") ?? "-";
                 return normalizeDateKey(rawDate) ?? rawDate;
               })(),
-              reason: `분기 발행주식수와 일치하지 않는 주식분할 변동 수량입니다: ${readDartString(row, "isu_dcrs_qy") ?? "(없음)"}`,
+              reason: `분기 발행주식수와 일치하지 않는 주식분할 변동 수량입니다: ${rawQty ?? "(없음)"}`,
               severity: "BLOCKING",
+              ...(gapQuantity !== undefined ? { quantity: gapQuantity } : {}),
             });
           }
           const parsed = measureSync("dart.parse_issuance_rows", () => parseIssuanceRows(
@@ -1164,7 +1450,12 @@ export function createDartFactSource(
             sharesBefore,
             {
               directionForRow: (row) =>
-                decreasingSplitRows.has(row) ? "DECREASE" : undefined,
+                nonHolderInference.skipRows.has(row)
+                  ? "SKIP"
+                  : decreasingSplitRows.has(row)
+                    ? "DECREASE"
+                    : undefined,
+              quantityOverrideForRow: (row) => splitQuantityOverrides.get(row),
             },
           ), { itemCount: issuanceRows.length });
           for (const parsedFact of parsed.facts) {

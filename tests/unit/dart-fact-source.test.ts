@@ -1645,6 +1645,7 @@ describe('createDartFactSource — fetchCorporateActions 자본변동 접기', (
         periodKey: '2017.02.13',
         reason: '분류할 수 없는 발행형태: -',
         severity: 'BLOCKING',
+        quantity: 259973,
       }],
     });
   });
@@ -1680,8 +1681,190 @@ describe('createDartFactSource — fetchCorporateActions 자본변동 접기', (
         periodKey: '2017.03.07',
         reason: '분류할 수 없는 발행형태: -',
         severity: 'BLOCKING',
+        quantity: 72816,
       }],
     });
+  });
+
+  it('발행형태가 "-"여도 발행가액이 액면가를 초과하면 대가 수반 변동으로 SKIP한다', async () => {
+    const fetchImpl = (async (url: string) => {
+      const target = String(url);
+      if (target.includes('irdsSttus') && target.includes('reprt_code=11011')) {
+        return jsonResponse({
+          status: '000', message: '정상',
+          list: [{
+            isu_dcrs_de: '2021.04.02', isu_dcrs_stle: '-',
+            isu_dcrs_stock_knd: '보통주', isu_dcrs_qy: '1,915,067',
+            isu_dcrs_mstvdv_fval_amount: '500', isu_dcrs_mstvdv_amount: '15,801',
+            rcept_no: '20220320000100',
+          }],
+        });
+      }
+      return jsonResponse({ status: '013', message: 'no data' });
+    }) as unknown as typeof fetch;
+    const source = createDartFactSource(
+      { baseUrl: 'https://opendart.fss.or.kr', apiKey: 'K' }, LOGGER,
+      { fetchImpl, sleep: async () => undefined, corpCodeResolver: STUB_RESOLVER },
+    );
+
+    const result = await source.fetchCorporateActions({
+      symbols: ['000240'], years: [2021], shareYears: [2020, 2021], consolidated: true,
+    });
+    expect(result).toEqual({ facts: [], gaps: [] });
+  });
+
+  it('발행형태가 "-"인 행이 SHARE_STATUS의 이익소각(profit_incnr) 증가분과 일치하면 SKIP하고 후속 무상증자 분모에 반영한다', async () => {
+    const fetchImpl = (async (url: string) => {
+      const target = String(url);
+      if (target.includes('stockTotqySttus') && target.includes('bsns_year=2020') && target.includes('reprt_code=11013')) {
+        return jsonResponse({
+          status: '000', message: '정상',
+          list: [{
+            rcept_no: '20200515000001', se: '보통주', istc_totqy: '27,199,334',
+            redc: '-', profit_incnr: '-', rdmstk_repy: '-', etc: '-', stlm_dt: '2020-03-31',
+          }],
+        });
+      }
+      if (target.includes('stockTotqySttus') && target.includes('bsns_year=2020') && target.includes('reprt_code=11012')) {
+        return jsonResponse({
+          status: '000', message: '정상',
+          list: [{
+            rcept_no: '20200814000001', se: '보통주', istc_totqy: '25,567,334',
+            redc: '-', profit_incnr: '1,632,000', rdmstk_repy: '-', etc: '-', stlm_dt: '2020-06-30',
+          }],
+        });
+      }
+      if (target.includes('irdsSttus') && target.includes('reprt_code=11011')) {
+        return jsonResponse({
+          status: '000', message: '정상',
+          list: [
+            {
+              isu_dcrs_de: '2020.06.25', isu_dcrs_stle: '-',
+              isu_dcrs_stock_knd: '보통주', isu_dcrs_qy: '1,632,000',
+              isu_dcrs_mstvdv_fval_amount: '5,000', isu_dcrs_mstvdv_amount: '5,000',
+              rcept_no: '20210319001408',
+            },
+            {
+              isu_dcrs_de: '2020.07.03', isu_dcrs_stle: '무상증자',
+              isu_dcrs_stock_knd: '보통주', isu_dcrs_qy: '12,783,667',
+              isu_dcrs_mstvdv_fval_amount: '5,000', isu_dcrs_mstvdv_amount: '5,000',
+              rcept_no: '20210319001408',
+            },
+          ],
+        });
+      }
+      return jsonResponse({ status: '013', message: 'no data' });
+    }) as unknown as typeof fetch;
+    const source = createDartFactSource(
+      { baseUrl: 'https://opendart.fss.or.kr', apiKey: 'K' }, LOGGER,
+      { fetchImpl, sleep: async () => undefined, corpCodeResolver: STUB_RESOLVER },
+    );
+
+    const result = await source.fetchCorporateActions({
+      symbols: ['017800'], years: [2020], shareYears: [2019, 2020], consolidated: true,
+    });
+    expect(result.gaps).toEqual([]);
+    expect(result.facts).toMatchObject([{
+      key: '017800',
+      periodKey: '2020-07-03',
+      value: 1.5,
+      corporateActionBeforeShares: 25_567_334,
+      corporateActionAfterShares: 38_351_001,
+    }]);
+  });
+
+  it('변동 수량이 "-"인 액면감액 무상감자는 전후 분기 주식수가 불변일 때만 SKIP하고 변했으면 gap을 남긴다', async () => {
+    const runWithNextShares = async (nextShares: string) => {
+      const fetchImpl = (async (url: string) => {
+        const target = String(url);
+        if (target.includes('stockTotqySttus') && target.includes('bsns_year=2021') && target.includes('reprt_code=11012')) {
+          return jsonResponse({
+            status: '000', message: '정상',
+            list: [{ rcept_no: '20210814000001', se: '보통주', istc_totqy: '630,000,000', stlm_dt: '2021-06-30' }],
+          });
+        }
+        if (target.includes('stockTotqySttus') && target.includes('bsns_year=2021') && target.includes('reprt_code=11014')) {
+          return jsonResponse({
+            status: '000', message: '정상',
+            list: [{ rcept_no: '20211115000001', se: '보통주', istc_totqy: nextShares, stlm_dt: '2021-09-30' }],
+          });
+        }
+        if (target.includes('irdsSttus') && target.includes('reprt_code=11011')) {
+          return jsonResponse({
+            status: '000', message: '정상',
+            list: [{
+              isu_dcrs_de: '2021.07.26', isu_dcrs_stle: '무상감자',
+              isu_dcrs_stock_knd: '보통주', isu_dcrs_qy: '-',
+              isu_dcrs_mstvdv_fval_amount: '1,000', isu_dcrs_mstvdv_amount: '-',
+              rcept_no: '20220310001057',
+            }],
+          });
+        }
+        return jsonResponse({ status: '013', message: 'no data' });
+      }) as unknown as typeof fetch;
+      const source = createDartFactSource(
+        { baseUrl: 'https://opendart.fss.or.kr', apiKey: 'K' }, LOGGER,
+        { fetchImpl, sleep: async () => undefined, corpCodeResolver: STUB_RESOLVER },
+      );
+      return source.fetchCorporateActions({
+        symbols: ['010140'], years: [2021], shareYears: [2020, 2021], consolidated: true,
+      });
+    };
+
+    expect(await runWithNextShares('630,000,000')).toEqual({ facts: [], gaps: [] });
+    const changed = await runWithNextShares('315,000,000');
+    expect(changed.facts).toEqual([]);
+    expect(changed.gaps).toMatchObject([{
+      symbol: '010140',
+      periodKey: '2021-07-26',
+      reason: '변동 수량을 읽을 수 없습니다: -',
+      severity: 'BLOCKING',
+    }]);
+  });
+
+  it('주식분할 변동 수량에 분할 후 총 주식수가 기재된 경우 정수배 분할 비율로 복구한다', async () => {
+    const fetchImpl = (async (url: string) => {
+      const target = String(url);
+      if (target.includes('stockTotqySttus') && target.includes('bsns_year=2023') && target.includes('reprt_code=11013')) {
+        return jsonResponse({
+          status: '000', message: '정상',
+          list: [{ rcept_no: '20230515000001', se: '보통주', istc_totqy: '2,328,000', stlm_dt: '2023-03-31' }],
+        });
+      }
+      if (target.includes('stockTotqySttus') && target.includes('bsns_year=2023') && target.includes('reprt_code=11012')) {
+        return jsonResponse({
+          status: '000', message: '정상',
+          list: [{ rcept_no: '20230814000001', se: '보통주', istc_totqy: '23,280,000', stlm_dt: '2023-06-30' }],
+        });
+      }
+      if (target.includes('irdsSttus') && target.includes('reprt_code=11011')) {
+        return jsonResponse({
+          status: '000', message: '정상',
+          list: [{
+            isu_dcrs_de: '2023.04.07', isu_dcrs_stle: '주식분할',
+            isu_dcrs_stock_knd: '보통주', isu_dcrs_qy: '23,280,000',
+            rcept_no: '20240320001530',
+          }],
+        });
+      }
+      return jsonResponse({ status: '013', message: 'no data' });
+    }) as unknown as typeof fetch;
+    const source = createDartFactSource(
+      { baseUrl: 'https://opendart.fss.or.kr', apiKey: 'K' }, LOGGER,
+      { fetchImpl, sleep: async () => undefined, corpCodeResolver: STUB_RESOLVER },
+    );
+
+    const result = await source.fetchCorporateActions({
+      symbols: ['003200'], years: [2023], shareYears: [2022, 2023], consolidated: true,
+    });
+    expect(result.gaps).toEqual([]);
+    expect(result.facts).toMatchObject([{
+      key: '003200',
+      periodKey: '2023-04-07',
+      value: 10,
+      corporateActionBeforeShares: 2_328_000,
+      corporateActionAfterShares: 23_280_000,
+    }]);
   });
 
   it.each(['유상증자(주주우선공모)', '현물출자', '출자전환'])('같은 날짜의 %s를 무상증자의 직전 주식수에 먼저 반영한다', async (style) => {

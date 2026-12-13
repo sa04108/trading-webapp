@@ -44,6 +44,8 @@ export interface FactIngestionGap {
   readonly asOfTsMs?: number;
   /** 미공시·누적값 부족은 정상적인 PIT 결측이며, 형식 오류·충돌과 구분한다. */
   readonly kind?: "MISSING" | "INVALID" | "CONFLICT";
+  /** 자본변동 결손 행의 변동 수량(확인된 경우 KRX 상장주식수 변경일 매칭에 사용). */
+  readonly quantity?: number;
 }
 
 export interface FactIngestionResult {

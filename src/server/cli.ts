@@ -422,6 +422,30 @@ function backtestTelemetryReport(argv: readonly string[]): void {
   }
 }
 
+/** 저장된 DART 원문 스냅샷만으로 자본변동 잔여 gap 연도를 외부 호출 없이 재처리한다. */
+async function factsReprocessActionGaps(argv: readonly string[]): Promise<void> {
+  const allGapped = argv.includes("--all");
+  const unknown = argv.filter((arg) => arg !== "--all");
+  if (unknown.length > 0) {
+    throw new Error(`지원하지 않는 옵션입니다: ${unknown.join(", ")}`);
+  }
+  const config = loadConfig();
+  const container = createContainer(config);
+  try {
+    const report =
+      await container.factSyncService.reprocessCachedCorporateActionGaps({
+        allGapped,
+      });
+    console.log(
+      `자본변동 잔여 gap 오프라인 재처리 완료: 대상 ${report.checkedSymbolYears}건, ` +
+        `재처리 ${report.reprocessedSymbolYears}건 (해소 ${report.resolvedSymbolYears}건, 잔여 ${report.remainingGapSymbolYears}건), ` +
+        `캐시 미스 생략 ${report.skippedCacheMiss}건, 저장 팩트 ${report.savedFacts}건`,
+    );
+  } finally {
+    await container.close();
+  }
+}
+
 async function main(): Promise<void> {
   const command = process.argv[2];
   switch (command) {
@@ -451,6 +475,9 @@ async function main(): Promise<void> {
     case "backtest:telemetry-report":
       backtestTelemetryReport(process.argv.slice(3));
       break;
+    case "facts:reprocess-action-gaps":
+      await factsReprocessActionGaps(process.argv.slice(3));
+      break;
     default:
       // 재무·자본변동 수집은 더 이상 CLI 명령이 아니다 — 백테스트 준비(preparation)가
       // 필요한 구간만 자동으로 수집한다(스펙 2026-08-09, D-049). 여기서 옛 `facts:sync`
@@ -473,6 +500,9 @@ async function main(): Promise<void> {
       );
       console.log(
         "  backtest:telemetry-report  최근 실행 비용 보고서 (--since-days 30 [--agent-budget-mib N])",
+      );
+      console.log(
+        "  facts:reprocess-action-gaps  저장된 DART 원문만으로 자본변동 잔여 gap 오프라인 재처리 ([--all])",
       );
       process.exitCode = command ? 1 : 0;
   }
