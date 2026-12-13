@@ -1,7 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { ConfigurationSearchError, type ConfigurationSearchService } from "../application/configuration-search-service.js";
-import { IntradayError } from "../../intraday/application/intraday-service.js";
 
 type Auth = (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
 export function registerConfigurationSearchRoutes(app: FastifyInstance, service: ConfigurationSearchService, requireAuth: Auth): void {
@@ -11,7 +10,7 @@ export function registerConfigurationSearchRoutes(app: FastifyInstance, service:
     reply.header("cache-control", "no-store");
     try { return await action(); }
     catch (error) {
-      if (error instanceof ConfigurationSearchError || error instanceof IntradayError) return reply.code(error.statusCode).send({ error: error.message, code: error.statusCode === 409 ? "SEARCH_CONFLICT" : error.statusCode === 404 ? "SEARCH_NOT_FOUND" : "INVALID_SEARCH" });
+      if (error instanceof ConfigurationSearchError) return reply.code(error.statusCode).send({ error: error.message, code: error.statusCode === 409 ? "SEARCH_CONFLICT" : error.statusCode === 404 ? "SEARCH_NOT_FOUND" : "INVALID_SEARCH" });
       if (error instanceof z.ZodError) return reply.code(400).send({ error: error.issues.map(issue => issue.message).join("; "), code: "INVALID_REQUEST", issues: error.issues });
       throw error;
     }
@@ -20,8 +19,8 @@ export function registerConfigurationSearchRoutes(app: FastifyInstance, service:
   const timer = setInterval(pump, 1000); timer.unref();
   app.addHook("onReady", async () => { pump(); });
   app.addHook("preClose", async () => { clearInterval(timer); await service.stop(); });
-  for (const mode of ["daily", "intraday"] as const) {
-    const base = mode === "daily" ? "/backtests/:id/configuration-search" : "/intraday/runs/:id/configuration-search";
+  for (const mode of ["daily"] as const) {
+    const base = "/backtests/:id/configuration-search";
     app.get(`${base}/catalog`, auth, (request, reply) => respond(reply, () => ({ catalog: service.catalog(request.authUser!.id, mode, id(request)) })));
     app.post(`${base}/preview`, auth, (request, reply) => respond(reply, () => {
       const experiment = service.preview(request.authUser!.id, mode, id(request), request.body);

@@ -295,6 +295,13 @@
       "when": 1797074000000,
       "tag": "0041_trading_events_slot_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "6",
+      "when": 1797156000000,
+      "tag": "0042_remove_stock_intraday_trading",
+      "breakpoints": true
     }
   ]
 }

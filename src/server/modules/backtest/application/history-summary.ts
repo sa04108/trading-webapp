@@ -12,7 +12,7 @@ export function distribution(values: number[]): ExperimentReturnDistribution {
 }
 
 /** 목록에 보이는 원본의 스칼라 지표만 일괄 조회한다. 실험 결과 본문과 매매 시계열은 읽지 않는다. */
-export function searchCounts(database: DatabaseHandle, mode: "daily" | "intraday", ids: string[], ownerId?: string) {
+export function searchCounts(database: DatabaseHandle, mode: "daily", ids: string[], ownerId?: string) {
   const status = configurationSearches.status;
   const rows = database.db.select({
     source: configurationSearches.sourceJobId,

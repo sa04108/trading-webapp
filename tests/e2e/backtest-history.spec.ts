@@ -395,17 +395,10 @@ test("표시 항목과 순서를 저장하고 일봉·분봉에 같은 표 구�
   await page.reload();
   await expect(table.getByRole("columnheader")).toHaveText(headers);
   await expectAlignedHistoryColumns(page);
-  await page.goto("/backtests/intraday?view=table");
-  await expect(table.getByRole("columnheader")).toHaveText(headers);
-  await expect(page.getByRole("table")).toHaveCount(2);
-  await expectAlignedHistoryColumns(page);
-  await expect(table.locator("tbody tr").first().getByRole("cell").nth(3)).toHaveText("1.25");
-  await expect(table.locator("tbody tr").first().getByRole("cell").nth(5)).toHaveText("—");
   await page.getByRole("button", { name: "표시 항목", exact: true }).click();
   await expect(menu.getByRole("checkbox", { name: "CAGR 표시", exact: true })).not.toBeChecked();
   await menu.getByRole("checkbox", { name: "CAGR 표시", exact: true }).check();
   await page.keyboard.press("Escape");
-  await page.goto("/backtests?view=table");
   await expect(table.getByRole("columnheader")).toHaveText(["기간", "실행일", "수익률", "CAGR", "Sharpe", "MDD", /검증/]);
 });
 

@@ -1,7 +1,5 @@
 import type { CryptoRunDetail } from "@shared/crypto";
 import { CRYPTO_RISK_FIELDS, getCryptoStrategy } from "@shared/crypto-strategies";
-import type { IntradayRun } from "@shared/schemas/intraday";
-import { getIntradayStrategy, INTRADAY_TRADE_CONTROL_FIELDS } from "@shared/schemas/intraday-strategies";
 import {
   formatKrw,
   formatNumber,
@@ -15,7 +13,7 @@ import { historyPeriod } from "./history-controls";
 import { resolveJobTimeframe } from "./job-timeframe";
 import { formatUniverseRuleSummary } from "./universe-summary";
 
-export type CompareMode = "daily" | "intraday" | "crypto";
+export type CompareMode = "daily" | "crypto";
 
 export interface CompareColumn {
   id: string;
@@ -53,19 +51,13 @@ export interface CompareTableModel {
 
 /** 모드별 비교 페이지 경로를 만든다. */
 export function comparePath(mode: CompareMode, ids: readonly string[]): string {
-  const base =
-    mode === "intraday"
-      ? "/backtests/intraday/compare"
-      : mode === "crypto"
-        ? "/backtests/crypto/compare"
-        : "/backtests/compare";
+  const base = mode === "crypto" ? "/backtests/crypto/compare" : "/backtests/compare";
   const params = new URLSearchParams({ ids: ids.join(",") });
   return `${base}?${params}`;
 }
 
 /** 모드별 목록 페이지 경로를 반환한다. */
 export function compareListPath(mode: CompareMode): string {
-  if (mode === "intraday") return "/backtests/intraday";
   if (mode === "crypto") return "/backtests/crypto";
   return "/backtests";
 }
@@ -314,175 +306,6 @@ export function buildDailyCompareModel(
       label: "매도 체결",
       cells: details.map((item) => ({
         text: item.metrics ? `${item.metrics.tradeCount}건` : "—",
-      })),
-    },
-  ];
-
-  return { strategyId, columns, diffRows, metricRows, sameRows };
-}
-
-function formatIntradayParam(
-  key: string,
-  value: unknown,
-  fields: readonly { key: string; label: string }[],
-): { label: string; text: string } {
-  const num = typeof value === "number" ? value : null;
-  if (key === "allocationPct") return { label: "매수 비중", text: num == null ? "—" : `${formatNumberKo(num)}%` };
-  if (key === "stopLossPct") return { label: "손절 기준", text: num == null ? "—" : `-${formatNumberKo(num)}%` };
-  if (key === "takeProfitPct") return { label: "익절 기준", text: num == null ? "—" : `+${formatNumberKo(num)}%` };
-  if (key === "breakoutBps") return { label: "돌파 여유", text: num == null ? "—" : formatRateBps(num) };
-  const field = fields.find((candidate) => candidate.key === key);
-  const label = field?.label.replace(/ \((분|봉|배|회)\)$/, "") ?? key;
-  const unit =
-    field?.label.match(/\((분|봉|배|회)\)$/)?.[1] ??
-    (key === "fast" || key === "slow" ? "봉" : key === "bandStdDev" ? "배" : "");
-  return { label, text: num == null ? "—" : `${formatNumberKo(num)}${unit}` };
-}
-
-/** 분봉 백테스트 상세 목록으로 단일 비교 표 모델을 구성한다. */
-export function buildIntradayCompareModel(
-  runs: readonly IntradayRun[],
-  options: { stockNameOf?: (symbol: string) => string | null } = {},
-): CompareTableModel {
-  const strategyId = runs[0]?.request.strategyId ?? "";
-  const strategy = runs[0] ? getIntradayStrategy(runs[0].request.strategyId) : null;
-  const fields = strategy ? [...strategy.fields, ...INTRADAY_TRADE_CONTROL_FIELDS] : [...INTRADAY_TRADE_CONTROL_FIELDS];
-  const columns: CompareColumn[] = runs.map((run) => ({
-    id: run.id,
-    href: `/backtests/intraday/${encodeURIComponent(run.id)}`,
-    period: historyPeriod(run.request.period.from, run.request.period.to),
-    createdAtMs: run.createdAtMs,
-    strategyId: run.request.strategyId,
-  }));
-
-  const preferredOrder = [
-    ...(strategy ? strategy.fields.map((f) => f.key) : []),
-    "allocationPct",
-    "stopLossPct",
-    "takeProfitPct",
-    ...INTRADAY_TRADE_CONTROL_FIELDS.map((f) => f.key),
-  ];
-  const paramKeys = collectOrderedKeys(
-    preferredOrder,
-    runs.map((run) => run.request.parameters as Record<string, unknown>),
-  );
-
-  const drafts: SettingDraft[] = [];
-  for (const key of paramKeys) {
-    const rawValues = runs.map((run) => (run.request.parameters as Record<string, unknown>)[key]);
-    const formatted = rawValues.map((val) => formatIntradayParam(key, val, fields));
-    drafts.push({
-      key: `param:${key}`,
-      label: formatted[0]?.label ?? key,
-      rawValues,
-      displayValues: formatted.map((entry) => entry.text),
-    });
-  }
-
-  drafts.push(
-    {
-      key: "period",
-      label: "기간",
-      rawValues: runs.map((run) => `${run.request.period.from}~${run.request.period.to}`),
-      displayValues: runs.map((run) => historyPeriod(run.request.period.from, run.request.period.to)),
-    },
-    {
-      key: "symbol",
-      label: "종목",
-      rawValues: runs.map((run) => run.request.symbol),
-      displayValues: runs.map((run) => {
-        const name = options.stockNameOf?.(run.request.symbol);
-        return name ? `${name} (${run.request.symbol})` : run.request.symbol;
-      }),
-    },
-    {
-      key: "timeframe",
-      label: "봉 주기",
-      rawValues: runs.map((run) => run.request.timeframe),
-      displayValues: runs.map((run) => timeframeLabel(run.request.timeframe)),
-    },
-    {
-      key: "initialCash",
-      label: "초기 자금",
-      rawValues: runs.map((run) => run.request.initialCash),
-      displayValues: runs.map((run) => formatKrw(run.request.initialCash)),
-    },
-    {
-      key: "commissionBps",
-      label: "수수료",
-      rawValues: runs.map((run) => run.request.execution.commissionBps),
-      displayValues: runs.map((run) => formatRateBps(run.request.execution.commissionBps)),
-    },
-    {
-      key: "taxBps",
-      label: "세금",
-      rawValues: runs.map((run) => run.request.execution.taxBps),
-      displayValues: runs.map((run) => formatRateBps(run.request.execution.taxBps)),
-    },
-    {
-      key: "slippageBps",
-      label: "슬리피지",
-      rawValues: runs.map((run) => run.request.execution.slippageBps),
-      displayValues: runs.map((run) => formatRateBps(run.request.execution.slippageBps)),
-    },
-    {
-      key: "latencyMs",
-      label: "체결 대기",
-      rawValues: runs.map((run) => run.request.execution.latencyMs),
-      displayValues: runs.map((run) => `${formatNumberKo(run.request.execution.latencyMs / 1000)}초`),
-    },
-    {
-      key: "orderExpiryMinutes",
-      label: "주문 유효",
-      rawValues: runs.map((run) => run.request.execution.orderExpiryMinutes),
-      displayValues: runs.map((run) => `${formatNumberKo(run.request.execution.orderExpiryMinutes)}분`),
-    },
-    {
-      key: "maxParticipationPct",
-      label: "거래량 한도",
-      rawValues: runs.map((run) => run.request.execution.maxParticipationPct),
-      displayValues: runs.map((run) => `${formatNumberKo(run.request.execution.maxParticipationPct)}%`),
-    },
-    {
-      key: "strategyVersion",
-      label: "전략 버전",
-      rawValues: runs.map((run) => run.result?.strategyVersion ?? null),
-      displayValues: runs.map((run) => (run.result?.strategyVersion ? `v${run.result.strategyVersion}` : "—")),
-    },
-  );
-
-  const { diffRows, sameRows } = partitionSettingRows(drafts);
-
-  const metricRows: CompareMetricRow[] = [
-    {
-      key: "returnPct",
-      label: "수익률",
-      cells: runs.map((run) => ({
-        text: formatSignedPct(run.result?.metrics.returnPct),
-        className: `font-semibold ${pnlClass(run.result?.metrics.returnPct)}`,
-      })),
-    },
-    {
-      key: "mddPct",
-      label: "MDD",
-      cells: runs.map((run) => ({
-        text: formatSignedPct(run.result?.metrics.maxDrawdownPct),
-        className: pnlClass(run.result?.metrics.maxDrawdownPct),
-      })),
-    },
-    {
-      key: "sharpe",
-      label: "Sharpe",
-      cells: runs.map((run) => ({
-        text: formatNumber(run.result?.metrics.sharpe),
-        className: sharpeClass(run.result?.metrics.sharpe),
-      })),
-    },
-    {
-      key: "completedTrades",
-      label: "체결 수",
-      cells: runs.map((run) => ({
-        text: run.result ? `${run.result.metrics.completedTrades}건` : "—",
       })),
     },
   ];

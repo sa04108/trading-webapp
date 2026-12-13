@@ -1,6 +1,5 @@
 import { z } from "zod";
 import type { BacktestRequest } from "./backtest-request.js";
-import type { IntradayRequest } from "./intraday.js";
 
 export const searchValueSchema = z.union([z.string().max(200), z.number().finite(), z.boolean(), z.null()]);
 export type SearchValue = z.infer<typeof searchValueSchema>;
@@ -17,8 +16,8 @@ export const configurationSearchConfigSchema = z.object({
 export const configurationSearchPreviewSchema = z.object({ requestId: z.string().uuid(), config: configurationSearchConfigSchema }).strict();
 export type ConfigurationSearchConfig = z.infer<typeof configurationSearchConfigSchema>;
 export type SearchSetting = z.infer<typeof searchSettingSchema>;
-export type ConfigurationSearchMode = "daily" | "intraday";
-export type ConfigurationSearchRequest = BacktestRequest | IntradayRequest;
+export type ConfigurationSearchMode = "daily";
+export type ConfigurationSearchRequest = BacktestRequest;
 
 interface SearchFieldBase {
   key: string;

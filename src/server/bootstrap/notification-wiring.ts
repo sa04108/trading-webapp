@@ -13,7 +13,6 @@ import type {
 } from "../modules/backtest/application/job-queue.js";
 import type { NotificationInput } from "../modules/notification/application/notification-service.js";
 import type { IntradayTerminalEvent } from "../modules/intraday/application/intraday-service.js";
-import { INTRADAY_STRATEGIES } from "../../shared/schemas/intraday-strategies.js";
 import type { Logger } from "../shared/logger.js";
 
 // status 컬럼은 리터럴 유니온이 아니라 text() 라 string 이다 — Record 키를
@@ -35,7 +34,7 @@ function signedPct(value: number): string {
   return `${value > 0 ? "+" : ""}${value.toFixed(2)}%`;
 }
 
-/** 분봉 작업의 종료 전이를 사용자에게 알린다. */
+/** 분봉 수집 작업의 종료 전이를 사용자에게 알린다. */
 export function createIntradayNotificationListener(deps: {
   notify: (input: NotificationInput) => void;
   logger: Logger;
@@ -44,22 +43,12 @@ export function createIntradayNotificationListener(deps: {
     try {
       const completed = event.status === "COMPLETED";
       const period = `${event.period.from} ~ ${event.period.to}`;
-      const label = event.kind === "collection"
-        ? event.symbol
-        : `${INTRADAY_STRATEGIES.find((strategy) => strategy.id === event.strategyId)?.name ?? event.strategyId} · ${event.symbol}`;
-      const summary = event.kind === "run" && completed && event.returnPct !== null
-        ? `${label} · 수익률 ${signedPct(event.returnPct)}`
-        : label;
       deps.notify({
-        type: event.kind === "collection" ? "data-sync" : "backtest",
+        type: "data-sync",
         severity: completed ? "info" : "error",
-        title: event.kind === "collection"
-          ? `분봉 수집이 ${completed ? "완료되었습니다" : "실패했습니다"}`
-          : `분봉 백테스트가 ${completed ? "완료되었습니다" : "실패했습니다"}`,
-        body: [summary, period, ...(!completed && event.error ? [event.error] : [])].join("\n"),
-        link: event.kind === "collection"
-          ? `/jobs/${encodeURIComponent(`intraday-collection:${event.id}`)}`
-          : `/backtests/intraday/${encodeURIComponent(event.id)}`,
+        title: `분봉 수집이 ${completed ? "완료되었습니다" : "실패했습니다"}`,
+        body: [event.symbol, period, ...(!completed && event.error ? [event.error] : [])].join("\n"),
+        link: `/jobs/${encodeURIComponent(`intraday-collection:${event.id}`)}`,
       });
     } catch (error) {
       deps.logger.warn(

@@ -6,8 +6,6 @@ import { backtestValidations, backtestValidationTrials } from "../../src/server/
 import { backtestLineage, historyExtras } from "../../src/server/modules/backtest/presentation/backtest-experiment-routes.js";
 import type { DatabaseHandle } from "../../src/runtime/shared/db/database.js";
 import { configurationSearches, configurationSearchItems } from "../../src/server/shared/db/configuration-search-schema.js";
-import { intradayRuns } from "../../src/server/shared/db/intraday-schema.js";
-import { intradayValidations, intradayValidationTrials } from "../../src/server/shared/db/intraday-validation-schema.js";
 import { BacktestDeletionService } from "../../src/server/modules/backtest/application/backtest-deletion-service.js";
 
 function fixtures(database: DatabaseHandle) {
@@ -31,113 +29,94 @@ function fixtures(database: DatabaseHandle) {
 
 describe("백테스트 실험 요약과 결과 경로", () => {
   // 기존 계보 검사는 읽기 전용이다. 혼합된 실험 그래프의 실제 삭제·중복 집계·소유권·롤백은 별도로 보호한다.
-  for (const mode of ["daily", "intraday"] as const) {
-    it(`${mode} 삭제 확인은 중첩 실험을 중복 없이 집계하고 함께 삭제한다`, async ({ ctx, cookie, admin }) => {
-      const database = ctx.container.database, db = database.db, f = fixtures(database);
-      const owner = (database.sqlite.prepare("SELECT id FROM users WHERE username=?").get(admin.username) as { id: string }).id;
-      const job = (id: string) => mode === "daily" ? f.job(id, 10) : db.insert(intradayRuns).values({ id, ownerId: owner, requestJson: "{}", status: "COMPLETED", createdAtMs: 1, updatedAtMs: 1 }).run();
-      for (const id of ["source", "search-child", "validation-child", "independent"]) job(id);
-      db.insert(configurationSearches).values({ id: "search", ownerId: owner, requestId: "request", mode, sourceJobId: "source", configJson: "{}", catalogJson: "{}", runtimeIdentity: "v1", status: "COMPLETED", notifiedAtMs: 1, createdAtMs: 1 }).run();
-      db.insert(configurationSearchItems).values({ id: "item", searchId: "search", ordinal: 0, requestJson: "{}", valuesJson: "{}", status: "COMPLETED", jobId: "search-child" }).run();
-      if (mode === "daily") {
-        f.validation("validation", "search-child");
-        db.insert(backtestValidationTrials).values({ id: "trial", validationId: "validation", jobId: "validation-child", fold: 0, role: "OOS" }).run();
-        // 보통 복제는 연관 실험이 아니므로 함께 삭제하면 안 된다.
-        database.sqlite.prepare("UPDATE backtest_jobs SET clone_source_job_id='source' WHERE id='independent'").run();
-      } else {
-        db.insert(intradayValidations).values({ id: "validation", ownerId: owner, sourceJobId: "search-child", requestJson: "{}", configJson: "{}", planJson: "{}", executionVersion: "v1", validationVersion: "v1", strategyVersion: "1", dataRevision: "1", status: "COMPLETED", createdAtMs: 1 }).run();
-        db.insert(intradayValidationTrials).values({ id: "trial", validationId: "validation", runId: "validation-child", fold: 0, role: "OOS" }).run();
-      }
-      const preview = await ctx.app.inject({ method: "POST", url: "/api/v1/backtests/deletion-preview", cookies: { session: cookie }, payload: { mode, ids: ["source", "search-child"] } });
-      expect(preview.statusCode).toBe(200);
-      expect(preview.json()).toMatchObject({ backtestCount: 3, configurationSearchCount: 1, periodValidationCount: 1, blockers: [] });
-      const response = await ctx.app.inject({ method: "POST", url: "/api/v1/backtests/delete", cookies: { session: cookie }, payload: { mode, ids: ["source", "search-child"], token: preview.json().token } });
-      expect(response.statusCode, response.body).toBe(204);
-      expect(database.sqlite.prepare(`SELECT id FROM ${mode === "daily" ? "backtest_jobs" : "intraday_runs"}`).all()).toEqual([{ id: "independent" }]);
-      expect(db.select().from(configurationSearches).all()).toHaveLength(0);
-      expect(db.select().from(configurationSearchItems).all()).toHaveLength(0);
-      expect(database.sqlite.prepare(`SELECT id FROM ${mode === "daily" ? "backtest_validations" : "intraday_validations"}`).all()).toHaveLength(0);
-      expect(database.sqlite.pragma("foreign_key_check")).toEqual([]);
+  it("daily 삭제 확인은 중첩 실험을 중복 없이 집계하고 함께 삭제한다", async ({ ctx, cookie, admin }) => {
+    const database = ctx.container.database, db = database.db, f = fixtures(database);
+    const owner = (database.sqlite.prepare("SELECT id FROM users WHERE username=?").get(admin.username) as { id: string }).id;
+    for (const id of ["source", "search-child", "validation-child", "independent"]) f.job(id, 10);
+    db.insert(configurationSearches).values({ id: "search", ownerId: owner, requestId: "request", mode: "daily", sourceJobId: "source", configJson: "{}", catalogJson: "{}", runtimeIdentity: "v1", status: "COMPLETED", notifiedAtMs: 1, createdAtMs: 1 }).run();
+    db.insert(configurationSearchItems).values({ id: "item", searchId: "search", ordinal: 0, requestJson: "{}", valuesJson: "{}", status: "COMPLETED", jobId: "search-child" }).run();
+    f.validation("validation", "search-child");
+    db.insert(backtestValidationTrials).values({ id: "trial", validationId: "validation", jobId: "validation-child", fold: 0, role: "OOS" }).run();
+    // 보통 복제는 연관 실험이 아니므로 함께 삭제하면 안 된다.
+    database.sqlite.prepare("UPDATE backtest_jobs SET clone_source_job_id='source' WHERE id='independent'").run();
+    const preview = await ctx.app.inject({ method: "POST", url: "/api/v1/backtests/deletion-preview", cookies: { session: cookie }, payload: { mode: "daily", ids: ["source", "search-child"] } });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json()).toMatchObject({ backtestCount: 3, configurationSearchCount: 1, periodValidationCount: 1, blockers: [] });
+    const response = await ctx.app.inject({ method: "POST", url: "/api/v1/backtests/delete", cookies: { session: cookie }, payload: { mode: "daily", ids: ["source", "search-child"], token: preview.json().token } });
+    expect(response.statusCode, response.body).toBe(204);
+    expect(database.sqlite.prepare("SELECT id FROM backtest_jobs").all()).toEqual([{ id: "independent" }]);
+    expect(db.select().from(configurationSearches).all()).toHaveLength(0);
+    expect(db.select().from(configurationSearchItems).all()).toHaveLength(0);
+    expect(database.sqlite.prepare("SELECT id FROM backtest_validations").all()).toHaveLength(0);
+    expect(database.sqlite.pragma("foreign_key_check")).toEqual([]);
+  });
+
+  it("daily 전략 전체 선택은 해당 전략의 종료된 모든 최상위 결과와 제외 목록을 반영해 삭제한다", async ({ ctx, cookie }) => {
+    const database = ctx.container.database, f = fixtures(database);
+    const insert = (id: string, strategyId: string, status: "COMPLETED" | "FAILED" | "RUNNING" = "COMPLETED") =>
+      f.job(id, status === "COMPLETED" ? 10 : null, { strategyId, status });
+
+    insert("a-1", "strategy-a", "COMPLETED");
+    insert("a-2", "strategy-a", "FAILED");
+    insert("a-excluded", "strategy-a", "COMPLETED");
+    insert("a-running", "strategy-a", "RUNNING");
+    insert("b-1", "strategy-b", "COMPLETED");
+
+    const listRes = await ctx.app.inject({
+      method: "GET",
+      url: "/api/v1/backtests?strategyId=strategy-a&limit=2&offset=0",
+      cookies: { session: cookie },
     });
+    expect(listRes.statusCode).toBe(200);
+    expect(listRes.json()).toMatchObject({ total: 4, deletableCount: 3, selectionCount: 3 });
 
-    it(`${mode} 전략 전체 선택은 해당 전략의 종료된 모든 최상위 결과와 제외 목록을 반영해 삭제한다`, async ({ ctx, cookie, admin }) => {
-      const database = ctx.container.database, db = database.db, f = fixtures(database);
-      const owner = (database.sqlite.prepare("SELECT id FROM users WHERE username=?").get(admin.username) as { id: string }).id;
-      const insert = (id: string, strategyId: string, status: "COMPLETED" | "FAILED" | "RUNNING" = "COMPLETED") =>
-        mode === "daily"
-          ? f.job(id, status === "COMPLETED" ? 10 : null, { strategyId, status })
-          : db.insert(intradayRuns).values({
-              id,
-              ownerId: owner,
-              requestJson: JSON.stringify({ strategyId, symbol: "005930", timeframe: "5m", period: { from: "2026-01-01", to: "2026-02-01" } }),
-              status,
-              createdAtMs: 1,
-              updatedAtMs: 1,
-            }).run();
-
-      insert("a-1", "strategy-a", "COMPLETED");
-      insert("a-2", "strategy-a", "FAILED");
-      insert("a-excluded", "strategy-a", "COMPLETED");
-      insert("a-running", "strategy-a", "RUNNING");
-      insert("b-1", "strategy-b", "COMPLETED");
-
-      const listUrl = mode === "daily" ? "/api/v1/backtests" : "/api/v1/intraday/runs";
-      const listRes = await ctx.app.inject({
-        method: "GET",
-        url: `${listUrl}?strategyId=strategy-a&limit=2&offset=0`,
-        cookies: { session: cookie },
-      });
-      expect(listRes.statusCode).toBe(200);
-      expect(listRes.json()).toMatchObject({ total: 4, deletableCount: 3, selectionCount: 3 });
-
-      const excludedListRes = await ctx.app.inject({
-        method: "POST",
-        url: `${listUrl}/list`,
-        cookies: { session: cookie },
-        payload: { strategyId: "strategy-a", limit: 2, offset: 0, excludeIds: ["a-excluded", "nonexistent"] },
-      });
-      expect(excludedListRes.statusCode).toBe(200);
-      expect(excludedListRes.json()).toMatchObject({ total: 4, deletableCount: 3, selectionCount: 2 });
-
-      const target = { mode, all: true as const, strategyId: "strategy-a", excludeIds: ["a-excluded"] };
-      const preview = await ctx.app.inject({
-        method: "POST",
-        url: "/api/v1/backtests/deletion-preview",
-        cookies: { session: cookie },
-        payload: target,
-      });
-      expect(preview.statusCode).toBe(200);
-      expect(preview.json()).toMatchObject({ backtestCount: 2, configurationSearchCount: 0, periodValidationCount: 0, blockers: [] });
-
-      // 미리보기와 삭제 사이에 같은 전략의 완료 기록이 추가되면 토큰 불일치(409)로 재확인을 요구한다.
-      insert("a-late", "strategy-a", "COMPLETED");
-      const stale = await ctx.app.inject({
-        method: "POST",
-        url: "/api/v1/backtests/delete",
-        cookies: { session: cookie },
-        payload: { ...target, token: preview.json().token },
-      });
-      expect(stale.statusCode).toBe(409);
-
-      const refreshed = await ctx.app.inject({
-        method: "POST",
-        url: "/api/v1/backtests/deletion-preview",
-        cookies: { session: cookie },
-        payload: target,
-      });
-      expect(refreshed.json()).toMatchObject({ backtestCount: 3, blockers: [] });
-      const deleted = await ctx.app.inject({
-        method: "POST",
-        url: "/api/v1/backtests/delete",
-        cookies: { session: cookie },
-        payload: { ...target, token: refreshed.json().token },
-      });
-      expect(deleted.statusCode, deleted.body).toBe(204);
-
-      const remaining = (database.sqlite.prepare(`SELECT id FROM ${mode === "daily" ? "backtest_jobs" : "intraday_runs"} ORDER BY id`).all() as { id: string }[]).map((row) => row.id);
-      expect(remaining).toEqual(["a-excluded", "a-running", "b-1"]);
+    const excludedListRes = await ctx.app.inject({
+      method: "POST",
+      url: "/api/v1/backtests/list",
+      cookies: { session: cookie },
+      payload: { strategyId: "strategy-a", limit: 2, offset: 0, excludeIds: ["a-excluded", "nonexistent"] },
     });
-  }
+    expect(excludedListRes.statusCode).toBe(200);
+    expect(excludedListRes.json()).toMatchObject({ total: 4, deletableCount: 3, selectionCount: 2 });
+
+    const target = { mode: "daily" as const, all: true as const, strategyId: "strategy-a", excludeIds: ["a-excluded"] };
+    const preview = await ctx.app.inject({
+      method: "POST",
+      url: "/api/v1/backtests/deletion-preview",
+      cookies: { session: cookie },
+      payload: target,
+    });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json()).toMatchObject({ backtestCount: 2, configurationSearchCount: 0, periodValidationCount: 0, blockers: [] });
+
+    // 미리보기와 삭제 사이에 같은 전략의 완료 기록이 추가되면 토큰 불일치(409)로 재확인을 요구한다.
+    insert("a-late", "strategy-a", "COMPLETED");
+    const stale = await ctx.app.inject({
+      method: "POST",
+      url: "/api/v1/backtests/delete",
+      cookies: { session: cookie },
+      payload: { ...target, token: preview.json().token },
+    });
+    expect(stale.statusCode).toBe(409);
+
+    const refreshed = await ctx.app.inject({
+      method: "POST",
+      url: "/api/v1/backtests/deletion-preview",
+      cookies: { session: cookie },
+      payload: target,
+    });
+    expect(refreshed.json()).toMatchObject({ backtestCount: 3, blockers: [] });
+    const deleted = await ctx.app.inject({
+      method: "POST",
+      url: "/api/v1/backtests/delete",
+      cookies: { session: cookie },
+      payload: { ...target, token: refreshed.json().token },
+    });
+    expect(deleted.statusCode, deleted.body).toBe(204);
+
+    const remaining = (database.sqlite.prepare("SELECT id FROM backtest_jobs ORDER BY id").all() as { id: string }[]).map((row) => row.id);
+    expect(remaining).toEqual(["a-excluded", "a-running", "b-1"]);
+  });
 
   it("삭제 범위 변경·활성 후손·다른 소유자·실패는 어떤 결과도 부분 삭제하지 않는다", async ({ ctx, cookie }) => {
     const database = ctx.container.database, f = fixtures(database);

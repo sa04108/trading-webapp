@@ -54,13 +54,11 @@ describe('API reference & unified strategy catalog', () => {
 
     const byId = new Map(reference.endpoints.map((endpoint) => [endpoint.id, endpoint]));
 
-    // 주식 일봉·분봉·코인 백테스트와 기간 검증·설정 탐색은 모두 '백테스트' 단일 분류에 속한다.
+    // 주식 일봉·코인 백테스트와 기간 검증·설정 탐색은 모두 '백테스트' 단일 분류에 속한다.
     expect(byId.get('POST /api/v1/backtests')).toMatchObject({ group: '백테스트', tradingMode: 'STOCK_DAILY' });
-    expect(byId.get('POST /api/v1/intraday/runs')).toMatchObject({ group: '백테스트', tradingMode: 'STOCK_INTRADAY' });
     expect(byId.get('POST /api/v1/crypto/backtests')).toMatchObject({ group: '백테스트', tradingMode: 'CRYPTO' });
     expect(byId.get('GET /api/v1/backtest-validations/:id')).toMatchObject({ group: '백테스트', tradingMode: 'STOCK_DAILY' });
     expect(byId.get('POST /api/v1/backtests/:id/configuration-search/preview')).toMatchObject({ group: '백테스트', tradingMode: 'STOCK_DAILY' });
-    expect(byId.get('POST /api/v1/intraday/runs/:id/configuration-search/preview')).toMatchObject({ group: '백테스트', tradingMode: 'STOCK_INTRADAY' });
     expect(byId.get('POST /api/v1/configuration-searches/:id/start')).toMatchObject({ group: '백테스트', tradingMode: 'COMMON' });
 
     // 주식 운용과 코인 모의투자는 '운용' 분류로 통합된다.
@@ -104,34 +102,30 @@ describe('API reference & unified strategy catalog', () => {
     }
   });
 
-  it('전략 목록과 파라미터 스키마가 주식 일봉·주식 분봉·코인 3가지 매매방식을 명확히 구분해 반환한다', async ({ ctx, cookie }) => {
+  it('전략 목록과 파라미터 스키마가 주식 일봉·코인 2가지 매매방식을 명확히 구분해 반환한다', async ({ ctx, cookie }) => {
     const cookies = { session: cookie };
 
     // 중복 코인 전용 전략 엔드포인트는 제거되었다.
     expect((await ctx.app.inject({ method: 'GET', url: '/api/v1/crypto/strategies', cookies })).statusCode).toBe(404);
 
-    // 전체 조회: 3개 매매방식 메타데이터와 모든 전략 반환
+    // 전체 조회: 2개 매매방식 메타데이터와 모든 전략 반환
     const allRes = await ctx.app.inject({ method: 'GET', url: '/api/v1/strategies', cookies });
     expect(allRes.statusCode, allRes.body).toBe(200);
     const all = allRes.json<StrategyCatalogResponse>();
     expect(all.tradingModes.map((mode) => ({ code: mode.code, backtestEndpoint: mode.backtestEndpoint }))).toEqual([
       { code: 'STOCK_DAILY', backtestEndpoint: '/api/v1/backtests' },
-      { code: 'STOCK_INTRADAY', backtestEndpoint: '/api/v1/intraday/runs' },
       { code: 'CRYPTO', backtestEndpoint: '/api/v1/crypto/backtests' },
     ]);
 
     const daily = all.strategies.filter((s) => s.tradingMode === 'STOCK_DAILY');
-    const intraday = all.strategies.filter((s) => s.tradingMode === 'STOCK_INTRADAY');
     const crypto = all.strategies.filter((s) => s.tradingMode === 'CRYPTO');
     expect(daily.length).toBeGreaterThanOrEqual(7);
-    expect(intraday.length).toBeGreaterThanOrEqual(4);
     expect(crypto.length).toBeGreaterThanOrEqual(4);
     expect(daily.every((s) => s.backtestEndpoint === '/api/v1/backtests' && s.assetClass === 'STOCK' && s.barInterval === 'DAILY')).toBe(true);
-    expect(intraday.every((s) => s.backtestEndpoint === '/api/v1/intraday/runs' && s.assetClass === 'STOCK' && s.barInterval === 'INTRADAY')).toBe(true);
     expect(crypto.every((s) => s.backtestEndpoint === '/api/v1/crypto/backtests' && s.assetClass === 'CRYPTO' && s.barInterval === 'INTRADAY')).toBe(true);
 
     // 매매방식별 필터 조회
-    for (const mode of ['STOCK_DAILY', 'STOCK_INTRADAY', 'CRYPTO'] as const) {
+    for (const mode of ['STOCK_DAILY', 'CRYPTO'] as const) {
       const filteredRes = await ctx.app.inject({ method: 'GET', url: `/api/v1/strategies?tradingMode=${mode}`, cookies });
       expect(filteredRes.statusCode, filteredRes.body).toBe(200);
       const filtered = filteredRes.json<StrategyCatalogResponse>();
@@ -142,10 +136,9 @@ describe('API reference & unified strategy catalog', () => {
     // 잘못된 매매방식 필터는 400
     expect((await ctx.app.inject({ method: 'GET', url: '/api/v1/strategies?tradingMode=UNKNOWN_MODE', cookies })).statusCode).toBe(400);
 
-    // 3개 매매방식 전체 전략의 파라미터 스키마 조회 지원
+    // 2개 매매방식 전체 전략의 파라미터 스키마 조회 지원
     for (const sample of [
       { id: 'range-breakout', tradingMode: 'STOCK_DAILY', backtestEndpoint: '/api/v1/backtests' },
-      { id: 'intraday-vwap-pullback-reclaim', tradingMode: 'STOCK_INTRADAY', backtestEndpoint: '/api/v1/intraday/runs' },
       { id: 'crypto-donchian-breakout', tradingMode: 'CRYPTO', backtestEndpoint: '/api/v1/crypto/backtests' },
     ] as const) {
       const schemaRes = await ctx.app.inject({ method: 'GET', url: `/api/v1/strategies/${sample.id}/schema`, cookies });

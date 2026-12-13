@@ -7,12 +7,7 @@ import {
 import { ConfigurationSearchPage, ConfigurationSearchDetailPage } from "../features/backtests/configuration-search-page";
 import { PeriodValidationPage, PeriodValidationDetailPage } from "../features/backtests/period-validation-pages";
 import { createBrowserRouter } from "react-router";
-import {
-  IntradayDataPage,
-  IntradayDetailPage,
-  IntradayListPage,
-  IntradayNewPage,
-} from "../features/intraday/pages";
+import { IntradayDataPage } from "../features/intraday/intraday-data-page";
 import { LoginPage } from "../features/auth/login-page";
 import { BacktestComparePage } from "../features/backtests/backtest-compare-page";
 import { BacktestDetailPage } from "../features/backtests/backtest-detail-page";
@@ -44,8 +39,7 @@ export const router = createBrowserRouter([
         element: <AppShell />,
         children: [
           { index: true, element: <DashboardPage /> },
-          { path: "trading", element: <TradingPage mode="daily" /> },
-          { path: "trading/intraday", element: <TradingPage mode="intraday" /> },
+          { path: "trading", element: <TradingPage /> },
           { path: "trading/crypto", element: <CryptoPaperPage /> },
           { path: "backtests", element: <BacktestsPage /> },
           { path: "backtests/compare", element: <BacktestComparePage mode="daily" /> },
@@ -55,15 +49,8 @@ export const router = createBrowserRouter([
           { path: "backtests/crypto/:id/validations", element: <PeriodValidationPage mode="crypto" /> },
           { path: "backtests/crypto/validations/:validationId", element: <PeriodValidationDetailPage mode="crypto" /> },
           { path: "backtests/crypto/:id", element: <CryptoBacktestDetailPage /> },
-          { path: "backtests/intraday", element: <IntradayListPage /> },
-          { path: "backtests/intraday/compare", element: <BacktestComparePage mode="intraday" /> },
-          { path: "backtests/intraday/new", element: <IntradayNewPage /> },
-          { path: "backtests/intraday/:id", element: <IntradayDetailPage /> },
-          { path: "backtests/intraday/:id/search", element: <ConfigurationSearchPage mode="intraday" /> },
           { path: "backtests/searches/:searchId", element: <ConfigurationSearchDetailPage /> },
           { path: "backtests/:id/search", element: <ConfigurationSearchPage /> },
-          { path: "backtests/intraday/:id/validations", element: <PeriodValidationPage mode="intraday" /> },
-          { path: "backtests/intraday/validations/:validationId", element: <PeriodValidationDetailPage mode="intraday" /> },
           { path: "backtests/new", element: <NewBacktestEntry /> },
           { path: "backtests/new/:step", element: <NewBacktestWizard /> },
           { path: "backtests/:id/validations", element: <PeriodValidationPage /> },

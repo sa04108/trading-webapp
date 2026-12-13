@@ -409,7 +409,6 @@ export function createContainer(
       now: () => clock.now(),
       getName: (symbol) => symbolService.getLocalNames([symbol]).get(symbol)?.name,
     }),
-    intraday: intradayService,
     artifacts: tradingArtifacts,
     prepareData: (need, onProgress, shouldStop) => tradingDataPreparation.prepare(need, onProgress, shouldStop),
     now: () => clock.now(),
@@ -420,7 +419,7 @@ export function createContainer(
       now: () => clock.now(),
     }),
     notify: (message, presetId) => notificationService.create({ type: "trading", severity: "error", title: "자동매매 주문 중지", body: message, link: presetId ? `/trading?presetId=${encodeURIComponent(presetId)}` : "/trading" }),
-  }), (err) => logger.error({ err }, "모의투자 실행 오류"), (owner, id) => intradayService.getRun(owner, id));
+  }), (err) => logger.error({ err }, "모의투자 실행 오류"));
 
   const fredSource = createFredBenchmarkSource(
     config.fredApiKey

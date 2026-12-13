@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { universeRuleSchema } from "./universe-rule.js";
-import { intradayRequestSchema, type IntradayRequest, type IntradayTimeframe } from "./intraday.js";
 
 export const PAPER_TRADING_ACCOUNT_ID = "PAPER";
 export const paperTradingAccountId = (slot: number): string => slot === 1 ? PAPER_TRADING_ACCOUNT_ID : `PAPER-${slot}`;
@@ -35,7 +34,7 @@ export const tradingSetupSchema = z.object({
 export type TradingSetup = z.infer<typeof tradingSetupSchema>;
 export type TradingStatus = "INACTIVE" | "ACTIVE" | "STOPPING" | "ERROR";
 
-export type TradingPresetKind = "daily" | "intraday";
+export type TradingPresetKind = "daily";
 
 export interface TradingPresetSummary {
   id: string;
@@ -72,20 +71,6 @@ export interface TradingDeployment extends TradingSetup {
   activity: string;
   latestArtifactHash: string | null;
   latestVersion: string | null;
-}
-
-export interface IntradayTradingSetup {
-  kind: "intraday";
-  title?: string;
-  sourceRunId: string | null;
-  executionVersion: string;
-  request: IntradayRequest;
-}
-
-export interface IntradayTradingDeployment extends IntradayTradingSetup,
-  Pick<TradingDeployment, "id" | "name" | "version" | "status" | "createdAtMs" | "updatedAtMs" | "activatedAtMs" | "lastDecisionAtMs" | "lastError" | "activity"> {
-  timeframe: IntradayTimeframe;
-  strategyId: IntradayRequest["strategyId"];
 }
 
 export interface TradingPosition {
@@ -158,7 +143,7 @@ export interface TradingSnapshot {
     message: string;
   } | null;
   paperCapital: { initialCashKrw: number; canEdit: boolean } | null;
-  deployment: TradingDeployment | IntradayTradingDeployment | null;
+  deployment: TradingDeployment | null;
   broker: {
     provider: "TOSS" | "PAPER";
     configured: boolean;
@@ -204,27 +189,6 @@ export const tradingWriteSchema = tradingSetupSchema.extend({
 });
 
 export const tradingPresetCreateSchema = tradingWriteSchema.extend({ expectedRevision: z.literal(0), requestId: z.string().uuid() });
-/** 분봉 모의투자 생성 요청: 완료된 백테스트 ID 기반 또는 직접 설정 입력을 모두 허용한다. */
-export const intradayTradingPresetSchema = z.union([
-  z.object({
-    sourceRunId: z.string().min(1).max(100),
-    requestId: z.string().uuid(),
-    title: z.string().trim().max(100).optional(),
-  }).strict(),
-  z.object({
-    request: intradayRequestSchema,
-    requestId: z.string().uuid(),
-    title: z.string().trim().max(100).optional(),
-    initialCashKrw: paperInitialCashSchema.optional(),
-    sourceRunId: z.string().min(1).max(100).nullable().optional(),
-  }).strict(),
-]);
-/** OFF 상태 분봉 모의투자 설정 수정 요청 스키마. */
-export const intradayTradingUpdateSchema = tradingRevisionSchema.extend({
-  request: intradayRequestSchema,
-  title: z.string().trim().max(100).optional(),
-  initialCashKrw: paperInitialCashSchema.optional(),
-}).strict();
 export const tradingPresetTitleSchema = tradingRevisionSchema.extend({
   deploymentId: z.string().uuid(),
   expectedTitle: z.string().max(100),

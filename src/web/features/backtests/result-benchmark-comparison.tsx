@@ -12,7 +12,7 @@ import type { SeriesPoint } from "./types";
 
 export function ResultBenchmarkComparison({ jobId, mode = "daily", period, strategy, strategyDownsampled = false, initialCash }: {
   jobId: string;
-  mode?: "daily" | "intraday" | "crypto";
+  mode?: "daily" | "crypto";
   period: { from: string; to: string };
   strategy: SeriesPoint[];
   strategyDownsampled?: boolean;
@@ -22,17 +22,13 @@ export function ResultBenchmarkComparison({ jobId, mode = "daily", period, strat
   const [pendingSelection, setPendingSelection] = useState<BenchmarkId[] | null>(null);
   const encodedId = encodeURIComponent(jobId);
   const key =
-    mode === "intraday"
-      ? (["intraday-run", jobId, "benchmarks"] as const)
-      : mode === "crypto"
-        ? (["crypto", "backtest", jobId, "benchmarks"] as const)
-        : (["backtests", jobId, "benchmarks"] as const);
+    mode === "crypto"
+      ? (["crypto", "backtest", jobId, "benchmarks"] as const)
+      : (["backtests", jobId, "benchmarks"] as const);
   const path =
-    mode === "intraday"
-      ? `/intraday/runs/${encodedId}/benchmarks`
-      : mode === "crypto"
-        ? `/crypto/backtests/${encodedId}/benchmarks`
-        : `/backtests/${encodedId}/benchmarks`;
+    mode === "crypto"
+      ? `/crypto/backtests/${encodedId}/benchmarks`
+      : `/backtests/${encodedId}/benchmarks`;
   const query = useQuery({
     queryKey: key,
     queryFn: () => api<BenchmarkComparisons>(path),

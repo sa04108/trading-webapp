@@ -1,7 +1,7 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, LockKeyhole } from "lucide-react";
-import { Link, Navigate, useLocation, useSearchParams } from "react-router";
+import { Link, useLocation, useSearchParams } from "react-router";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -49,20 +49,6 @@ import {
   type TradingSetup,
   type TradingSnapshot,
 } from "@shared/schemas/trading";
-import {
-  getIntradayStrategy,
-  INTRADAY_STRATEGIES,
-  INTRADAY_TRADE_CONTROL_FIELDS,
-  intradayRunRequestSchema,
-  type IntradayStrategyId,
-} from "@shared/schemas/intraday-strategies";
-import {
-  intradayDate,
-  intradayFirstBacktestDate,
-  type IntradayRequest,
-  type IntradayRun,
-  type IntradayTimeframe,
-} from "@shared/schemas/intraday";
 import type { RebalanceInterval } from "@shared/schemas/universe-rule";
 import { DEFAULT_UNIVERSE_MARKETS } from "@shared/universe-markets";
 import { UniverseStageEditor } from "../backtests/universe-stage-editor";
@@ -165,31 +151,6 @@ const baseSetup = (artifact: TradingArtifact): TradingSetup => {
   };
 };
 
-const defaultIntradayRequest = (
-  strategyId: IntradayStrategyId = "intraday-vwap-pullback-reclaim",
-): IntradayRequest => {
-  const def = getIntradayStrategy(strategyId);
-  const yesterday = intradayDate(Date.now() - 86_400_000);
-  return {
-    mode: "intraday",
-    strategyId,
-    symbol: "005930",
-    period: { from: intradayFirstBacktestDate(), to: yesterday },
-    timeframe: def.defaultTimeframe,
-    initialCash: 10_000_000,
-    parameters: { ...def.defaults },
-    execution: {
-      holdingPolicy: def.holdingPolicy,
-      commissionBps: 1.5,
-      taxBps: 20,
-      slippageBps: 5,
-      latencyMs: 1000,
-      orderExpiryMinutes: 3,
-      maxParticipationPct: 1,
-    },
-  } as IntradayRequest;
-};
-
 const money = (v: number | null | undefined) => (v == null ? "—" : `${v.toLocaleString()}원`);
 const date = (v: number | null) => (v === null ? "—" : new Date(v).toLocaleString());
 const numericFields = [
@@ -255,112 +216,21 @@ function ParameterFields({
   );
 }
 
-/** 주식 분봉 모의투자 종목 검색 입력. */
-function IntradaySymbolInput({
-  value,
-  onChange,
-  disabled,
-}: {
-  value: string;
-  onChange: (symbol: string) => void;
-  disabled: boolean;
-}) {
-  const [query, setQuery] = useState(value);
-  useEffect(() => {
-    setQuery(value);
-  }, [value]);
-  const symbols = useQuery({
-    queryKey: ["intraday-symbols", query],
-    queryFn: () =>
-      api<{ symbols: { symbol: string; name: string }[] }>(
-        `/intraday/symbols?${new URLSearchParams({ q: query })}`,
-      ),
-    enabled: !disabled && query.trim().length > 0,
-  });
-
-  return (
-    <div className="space-y-2">
-      <Label htmlFor="intraday-paper-symbol">종목 (이름 또는 6자리 코드)</Label>
-      <Input
-        id="intraday-paper-symbol"
-        value={query}
-        disabled={disabled}
-        placeholder="예: 005930 또는 삼성전자"
-        onChange={(e) => {
-          setQuery(e.target.value);
-          onChange(e.target.value.trim());
-        }}
-      />
-      {!disabled && symbols.data?.symbols.length ? (
-        <div className="flex flex-wrap gap-1.5">
-          {symbols.data.symbols.slice(0, 6).map((item) => (
-            <Button
-              key={item.symbol}
-              type="button"
-              variant={value === item.symbol ? "default" : "outline"}
-              size="sm"
-              onClick={() => {
-                onChange(item.symbol);
-                setQuery(item.symbol);
-              }}
-            >
-              {item.name} ({item.symbol})
-            </Button>
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-export function TradingPage({ mode }: { mode: "daily" | "intraday" }) {
+export function TradingPage() {
   const [search, setSearch] = useSearchParams();
   const location = useLocation();
   const sourceId = search.get("sourceJobId");
   const presetId = search.get("presetId");
-  const sourceRunId = search.get("sourceRunId");
   const state = location.state as { tradingRequestId?: string } | null;
   const requestId = state?.tradingRequestId ?? null;
   const autoOpen = search.get("settings") === "open";
-  const presets = useTradingPresets();
-
-  // 기존 /trading?sourceRunId=... 링크로 진입하면 주식 분봉 탭으로 자동 이동한다.
-  if (mode === "daily" && sourceRunId) {
-    return (
-      <Navigate
-        to={{ pathname: "/trading/intraday", search: location.search }}
-        state={location.state}
-        replace
-      />
-    );
-  }
-  if (mode === "intraday" && sourceId) {
-    return (
-      <Navigate
-        to={{ pathname: "/trading", search: location.search }}
-        state={location.state}
-        replace
-      />
-    );
-  }
-  // 알림·작업 목록의 /trading?presetId=... 링크가 분봉/일봉 다른 트랙이면 해당 탭으로 자동 이동한다.
-  if (presetId && presets.data) {
-    const matched = presets.data.presets.find((item) => item.id === presetId);
-    const matchedKind = matched?.kind ?? "daily";
-    if (matched && matchedKind !== mode) {
-      const targetPath = matchedKind === "intraday" ? "/trading/intraday" : "/trading";
-      return <Navigate to={{ pathname: targetPath, search: location.search }} replace />;
-    }
-  }
 
   return (
     <div className="space-y-4">
-      <PaperNavigation mode={mode} />
+      <PaperNavigation mode="daily" />
       <TradingSession
-        key={JSON.stringify([mode, sourceId, sourceRunId, presetId, requestId])}
-        mode={mode}
+        key={JSON.stringify([sourceId, presetId, requestId])}
         sourceId={sourceId}
-        sourceRunId={sourceRunId}
         presetId={presetId}
         requestId={requestId}
         autoOpen={autoOpen}
@@ -377,18 +247,14 @@ export function TradingPage({ mode }: { mode: "daily" | "intraday" }) {
 }
 
 function TradingSession({
-  mode,
   sourceId,
-  sourceRunId,
   presetId,
   requestId,
   autoOpen,
   selectPreset,
   clearAutoOpen,
 }: {
-  mode: "daily" | "intraday";
   sourceId: string | null;
-  sourceRunId: string | null;
   presetId: string | null;
   requestId: string | null;
   autoOpen: boolean;
@@ -404,9 +270,7 @@ function TradingSession({
   }, []);
 
   const presets = useTradingPresets();
-  const trackPresets = (presets.data?.presets ?? []).filter(
-    (preset) => (preset.kind ?? "daily") === mode,
-  );
+  const trackPresets = presets.data?.presets ?? [];
   const selectedId =
     presetId && trackPresets.some((preset) => preset.id === presetId)
       ? presetId
@@ -415,31 +279,22 @@ function TradingSession({
   const snapshot = useTrading(selectedId);
 
   useEffect(() => {
-    if (!presets.data || presets.isFetching || sourceId || sourceRunId || requestId) return;
+    if (!presets.data || presets.isFetching || sourceId || requestId) return;
     if (presetId && !trackPresets.some((preset) => preset.id === presetId)) {
       selectPreset(trackPresets[0]?.id ?? null, { replace: true });
     } else if (!presetId && trackPresets[0]) {
       selectPreset(trackPresets[0].id, { replace: true });
     }
-  }, [presetId, sourceId, sourceRunId, requestId, presets.data, presets.isFetching, trackPresets, selectPreset]);
+  }, [presetId, sourceId, requestId, presets.data, presets.isFetching, trackPresets, selectPreset]);
 
   const artifacts = useTradingArtifacts();
   const source = useTradingSource(sourceId);
-  const minuteSource = useQuery({
-    queryKey: ["intraday-run", sourceRunId],
-    queryFn: () => api<IntradayRun>(`/intraday/runs/${encodeURIComponent(sourceRunId!)}`),
-    enabled: sourceRunId !== null,
-  });
-  const minuteResult = minuteSource.data?.status === "COMPLETED" ? minuteSource.data.result : null;
-  const minuteRequest = minuteResult?.request ?? null;
 
   const client = useQueryClient();
   const createRequestId = useRef<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [title, setTitle] = useState("");
   const [draft, setDraft] = useState<TradingSetup | null>(null);
-  const [minuteDraft, setMinuteDraft] = useState<IntradayRequest | null>(null);
-  const [importedSourceRunId, setImportedSourceRunId] = useState<string | null>(null);
   const [initialCashKrw, setInitialCashKrw] = useState(PAPER_TRADING_INITIAL_CASH_KRW);
   const [initialized, setInitialized] = useState<string | null>(null);
   const [draftRevision, setDraftRevision] = useState<number | null>(null);
@@ -454,9 +309,7 @@ function TradingSession({
   const [versionParams, setVersionParams] = useState<Record<string, unknown>>({});
 
   const data = snapshot.data;
-  const deployment = hasSelection ? data?.deployment : null;
-  const dailyDeployment = deployment?.timeframe === "1d" ? deployment : null;
-  const minuteDeployment = deployment && deployment.timeframe !== "1d" ? deployment : null;
+  const deployment = hasSelection ? data?.deployment ?? null : null;
   const list = artifacts.data?.strategies ?? [];
   const artifact = list.find(
     (a) => a.strategyId === draft?.strategyId && a.artifactHash === draft.artifactHash,
@@ -475,32 +328,15 @@ function TradingSession({
   const canChangeTarget = creating || (inactive && !toggling && !hasOpenPositions);
 
   const openSettings = () => {
-    if (mode === "intraday") {
-      if (sourceRunId && !deployment) {
-        openNew();
-        return;
-      }
-      if (!data || !minuteDeployment) return;
-      setCreating(false);
-      setTitle(minuteDeployment.title ?? "");
-      setMinuteDraft(minuteDeployment.request);
-      setImportedSourceRunId(minuteDeployment.sourceRunId);
-      setInitialCashKrw(data.paperCapital?.initialCashKrw ?? minuteDeployment.request.initialCash);
-      setDraftRevision(data.revision);
-      setInitialized(contextKey);
-      setError(null);
-      setSettingsOpen(true);
-      return;
-    }
     if (!data || !artifacts.data) return;
     setCreating(false);
     setTitle(deployment?.title ?? "");
-    if (dailyDeployment) {
+    if (deployment) {
       const parsed = tradingSetupSchema.safeParse(
         Object.fromEntries(
           Object.keys(tradingSetupSchema.shape).map((k) => [
             k,
-            dailyDeployment[k as keyof typeof dailyDeployment],
+            deployment[k as keyof typeof deployment],
           ]),
         ),
       );
@@ -524,15 +360,6 @@ function TradingSession({
     setError(null);
     setDraftRevision(0);
     setInitialized(contextKey);
-    if (mode === "intraday") {
-      const base = minuteRequest ?? defaultIntradayRequest();
-      setMinuteDraft(base);
-      setImportedSourceRunId(sourceRunId ?? null);
-      setTitle("");
-      setInitialCashKrw(Math.round(base.initialCash));
-      setSettingsOpen(true);
-      return;
-    }
     const first = list.find((a) => a.latest);
     const nextDraft = sourceId && source.data?.setup ? source.data.setup : first ? baseSetup(first) : null;
     setDraft(nextDraft);
@@ -542,20 +369,18 @@ function TradingSession({
   };
 
   const handoff = async () => {
-    if (!requestId || handoffStarted.current || (!sourceRunId && !source.data?.setup)) return;
+    if (!requestId || handoffStarted.current || !source.data?.setup) return;
     handoffStarted.current = true;
     setHandoffError(null);
     try {
-      const body = sourceRunId
-        ? { sourceRunId, requestId }
-        : {
-            ...source.data!.setup,
-            initialCashKrw: source.data!.setup!.budgetKrw,
-            expectedRevision: 0,
-            requestId,
-          };
+      const body = {
+        ...source.data.setup,
+        initialCashKrw: source.data.setup.budgetKrw,
+        expectedRevision: 0,
+        requestId,
+      };
       const result = await api<{ id: string; snapshot: TradingSnapshot }>(
-        sourceRunId ? "/trading/intraday-presets" : "/trading/presets",
+        "/trading/presets",
         { method: "POST", body: JSON.stringify(body) },
       );
       client.setQueryData(tradingKey(result.id), result.snapshot);
@@ -568,30 +393,27 @@ function TradingSession({
   };
 
   useEffect(() => {
-    if (requestId && ((sourceRunId && minuteRequest) || (sourceId && source.data?.setup))) {
+    if (requestId && sourceId && source.data?.setup) {
       void handoff();
     }
-  }, [requestId, sourceRunId, minuteRequest, sourceId, source.data?.setup]);
+  }, [requestId, sourceId, source.data?.setup]);
 
   useEffect(() => {
-    if (autoOpen && hasSelection && data && (mode === "intraday" ? !!minuteDeployment : !!artifacts.data)) {
+    if (autoOpen && hasSelection && data && !!artifacts.data) {
       openSettings();
       clearAutoOpen();
     }
-  }, [autoOpen, hasSelection, data, artifacts.data, minuteDeployment, mode]);
+  }, [autoOpen, hasSelection, data, artifacts.data]);
 
-  // URL에 ?sourceRunId= 또는 ?sourceJobId=가 있고 requestId 없이 직접 열었을 때 생성 모달을 연다.
+  // URL에 ?sourceJobId=가 있고 requestId 없이 직접 열었을 때 생성 모달을 연다.
   const sourceModalOpened = useRef(false);
   useEffect(() => {
     if (requestId || sourceModalOpened.current) return;
-    if (mode === "intraday" && sourceRunId && minuteRequest) {
-      sourceModalOpened.current = true;
-      openNew();
-    } else if (mode === "daily" && sourceId && source.data?.setup && artifacts.data) {
+    if (sourceId && source.data?.setup && artifacts.data) {
       sourceModalOpened.current = true;
       openNew();
     }
-  }, [requestId, mode, sourceRunId, minuteRequest, sourceId, source.data?.setup, artifacts.data]);
+  }, [requestId, sourceId, source.data?.setup, artifacts.data]);
 
   const write = useMutation({
     mutationFn: async ({
@@ -644,15 +466,13 @@ function TradingSession({
       client.setQueryData(tradingKey(selectedId), result as TradingSnapshot);
       void client.invalidateQueries({ queryKey: tradingPresetsKey });
       void client.invalidateQueries({ queryKey: tradingKey(null), exact: true });
-      if (["/trading/strategy", "/trading/intraday-preset", "/trading/version"].includes(variables.path)) {
+      if (["/trading/strategy", "/trading/version"].includes(variables.path)) {
         setInitialized(null);
       }
       setError(null);
       setDialog(null);
       setToggleMode(null);
-      if (
-        ["/trading/strategy", "/trading/intraday-preset", "/trading/title"].includes(variables.path)
-      ) {
+      if (["/trading/strategy", "/trading/title"].includes(variables.path)) {
         setSettingsOpen(false);
       }
     },
@@ -675,49 +495,6 @@ function TradingSession({
   const paramError = draft ? parameterError(artifact, draft.parameters) : null;
 
   const save = () => {
-    if (mode === "intraday") {
-      if (!minuteDraft || contextChanged || (!creating && (!inactive || toggling))) return;
-      const canEditCapital = creating || Boolean(data?.paperCapital?.canEdit);
-      const capitalValidation = canEditCapital
-        ? paperInitialCashSchema.safeParse(initialCashKrw)
-        : null;
-      if (capitalValidation && !capitalValidation.success) {
-        setError("초기 모의자금은 10,000원 이상 1조원 이하의 정수로 입력하세요.");
-        return;
-      }
-      const nextRequest: IntradayRequest = {
-        ...minuteDraft,
-        initialCash: canEditCapital ? initialCashKrw : minuteDraft.initialCash,
-      };
-      const parsed = intradayRunRequestSchema.safeParse(nextRequest);
-      if (!parsed.success) {
-        setError(parsed.error.issues.map((i) => i.message).join(" · "));
-        return;
-      }
-      if (creating) {
-        submit(
-          "/trading/intraday-presets",
-          "POST",
-          {
-            request: parsed.data,
-            requestId: createRequestId.current ?? crypto.randomUUID(),
-            title: title.trim() || undefined,
-            initialCashKrw,
-            sourceRunId: importedSourceRunId,
-          },
-          true,
-        );
-        return;
-      }
-      submit("/trading/intraday-preset", "PUT", {
-        expectedRevision: draftRevision ?? data!.revision,
-        request: parsed.data,
-        title: title.trim() || undefined,
-        ...(canEditCapital ? { initialCashKrw } : {}),
-      });
-      return;
-    }
-
     if (!draft || contextChanged || (!creating && (!inactive || toggling))) return;
     const canEditCapital = creating || Boolean(data?.paperCapital?.canEdit);
     const capitalValidation = canEditCapital
@@ -752,19 +529,6 @@ function TradingSession({
   const setField = <K extends keyof TradingSetup>(key: K, value: TradingSetup[K]) =>
     setDraft((old) => (old ? { ...old, [key]: value } : old));
 
-  const setMinuteParam = (key: string, value: number) =>
-    setMinuteDraft((old) =>
-      old ? ({ ...old, parameters: { ...old.parameters, [key]: value } } as IntradayRequest) : old,
-    );
-
-  const setMinuteExecution = (
-    key: Exclude<keyof IntradayRequest["execution"], "holdingPolicy">,
-    value: number,
-  ) =>
-    setMinuteDraft((old) =>
-      old ? { ...old, execution: { ...old.execution, [key]: value } } : old,
-    );
-
   const accountSelector = (
     <div className="flex flex-wrap items-center gap-2">
       <Label htmlFor="trading-preset">모의투자 선택</Label>
@@ -784,7 +548,7 @@ function TradingSession({
       </select>
       <Button
         variant="outline"
-        disabled={write.isPending || (mode === "daily" && !artifacts.data)}
+        disabled={write.isPending || !artifacts.data}
         onClick={openNew}
       >
         새 모의투자
@@ -795,9 +559,7 @@ function TradingSession({
   if (requestId) {
     const sourceFailed = sourceId
       ? source.isError || (source.isSuccess && !source.data?.setup)
-      : sourceRunId
-        ? minuteSource.isError || (minuteSource.isSuccess && !minuteRequest)
-        : true;
+      : true;
     return (
       <div className="space-y-3">
         {handoffError ? (
@@ -816,7 +578,7 @@ function TradingSession({
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => void (sourceId ? source.refetch() : minuteSource.refetch())}
+                onClick={() => void source.refetch()}
               >
                 다시 시도
               </Button>
@@ -831,8 +593,7 @@ function TradingSession({
 
   const fieldsDisabled = write.isPending || (!creating && (!inactive || toggling));
   const renameOnly = !creating && !inactive && deployment !== null;
-  const savedTitle = (minuteDeployment ? minuteDeployment.title : dailyDeployment?.title) ?? "";
-  const minuteStrategy = minuteDraft ? getIntradayStrategy(minuteDraft.strategyId) : null;
+  const savedTitle = deployment?.title ?? "";
 
   return (
     <div className="space-y-4">
@@ -849,8 +610,7 @@ function TradingSession({
       ) : null}
       {presets.data && trackPresets.length === 0 ? (
         <p className="text-sm text-muted-foreground">
-          등록된 {mode === "daily" ? "주식 일봉" : "주식 분봉"} 모의투자가 없습니다. 새 모의투자를
-          만들어 주세요.
+          등록된 주식 일봉 모의투자가 없습니다. 새 모의투자를 만들어 주세요.
         </p>
       ) : null}
       {hasSelection && !data ? (
@@ -867,18 +627,13 @@ function TradingSession({
               {data.broker.selectedAccountId ? (
                 <CardDescription>
                   모의계좌 · {data.broker.selectedAccountId}
-                  {minuteDeployment?.lastDecisionAtMs
-                    ? ` · 평가 기준 ${date(minuteDeployment.lastDecisionAtMs)} 확정 봉 종가`
-                    : ""}
                 </CardDescription>
               ) : null}
             </CardHeader>
             <CardContent className="space-y-2 text-sm">
               <p>
-                초기 모의자금 {money(data.paperCapital?.initialCashKrw)} ·{" "}
-                {minuteDeployment
-                  ? "확정된 1분 OHLCV로 모의 체결하며 수수료와 세금이 적용됩니다."
-                  : "최신 시세로 모의 체결하며 수수료와 세금이 적용됩니다."}
+                초기 모의자금 {money(data.paperCapital?.initialCashKrw)} · 최신 시세로 모의 체결하며
+                수수료와 세금이 적용됩니다.
               </p>
               <p>
                 주문 가능 {money(data.account?.cashBuyingPower)} · 보유 평가액{" "}
@@ -895,17 +650,11 @@ function TradingSession({
             <CardHeader>
               <div className="flex flex-wrap items-center gap-2">
                 <CardTitle>모의투자 운용</CardTitle>
-                <TargetModeBadge track={mode} />
+                <TargetModeBadge track="daily" />
               </div>
               <CardDescription>
                 {deployment
-                  ? `${deployment.name} · v${deployment.version} · ${tradingStatusLabel[deployment.status]}${
-                      minuteDeployment
-                        ? ` · ${minuteDeployment.request.symbol} (${minuteDeployment.timeframe})`
-                        : dailyDeployment
-                          ? ` · ${formatUniverseRuleSummary(dailyDeployment.universeRule)}`
-                          : ""
-                    }${preparation ? "" : ` · ${deployment.activity}`}`
+                  ? `${deployment.name} · v${deployment.version} · ${tradingStatusLabel[deployment.status]} · ${formatUniverseRuleSummary(deployment.universeRule)}${preparation ? "" : ` · ${deployment.activity}`}`
                   : "등록된 모의투자가 없습니다."}
               </CardDescription>
             </CardHeader>
@@ -967,7 +716,7 @@ function TradingSession({
               <div className="flex flex-wrap gap-2">
                 <Button
                   variant="outline"
-                  disabled={mode === "daily" && !artifacts.data}
+                  disabled={!artifacts.data}
                   onClick={openSettings}
                 >
                   {!inactive ? <LockKeyhole aria-hidden="true" /> : null}
@@ -999,7 +748,7 @@ function TradingSession({
                           ? "자동 매매 ON"
                           : "자동 매매 OFF"}
                     </Button>
-                    {inactive && dailyDeployment ? (
+                    {inactive ? (
                       <Button
                         variant="outline"
                         disabled={write.isPending || preparing || toggling}
@@ -1015,35 +764,33 @@ function TradingSession({
                             : "데이터 확인·복구"}
                       </Button>
                     ) : null}
-                    {dailyDeployment ? (
-                      <Button
-                        variant="outline"
-                        disabled={
-                          !inactive ||
-                          toggling ||
-                          write.isPending ||
-                          !latest ||
-                          latest.artifactHash === dailyDeployment.artifactHash
-                        }
-                        onClick={() => {
-                          if (latest) {
-                            setVersionParams({
-                              ...defaults(latest),
-                              ...Object.fromEntries(
-                                Object.entries(dailyDeployment.parameters).filter(
-                                  ([key]) => key in properties(latest),
-                                ),
+                    <Button
+                      variant="outline"
+                      disabled={
+                        !inactive ||
+                        toggling ||
+                        write.isPending ||
+                        !latest ||
+                        latest.artifactHash === deployment.artifactHash
+                      }
+                      onClick={() => {
+                        if (latest) {
+                          setVersionParams({
+                            ...defaults(latest),
+                            ...Object.fromEntries(
+                              Object.entries(deployment.parameters).filter(
+                                ([key]) => key in properties(latest),
                               ),
-                            });
-                          }
-                          setError(null);
-                          setDialogRevision(data.revision);
-                          setDialog("version");
-                        }}
-                      >
-                        전략 버전 업데이트
-                      </Button>
-                    ) : null}
+                            ),
+                          });
+                        }
+                        setError(null);
+                        setDialogRevision(data.revision);
+                        setDialog("version");
+                      }}
+                    >
+                      전략 버전 업데이트
+                    </Button>
                     <Button
                       variant="outline"
                       disabled={!inactive || toggling || write.isPending}
@@ -1130,7 +877,7 @@ function TradingSession({
                         "종목",
                         "방향",
                         "수량 / 체결",
-                        minuteDeployment ? "신호가 / 평균 체결가" : "주문가 / 평균 체결가",
+                        "주문가 / 평균 체결가",
                         "상태",
                         "사유",
                       ].map((x) => (
@@ -1175,13 +922,13 @@ function TradingSession({
         </>
       ) : null}
 
-      {artifacts.error && mode === "daily" ? (
+      {artifacts.error ? (
         <Alert variant="destructive">
           <AlertDescription>전략 버전 목록을 불러오지 못했습니다.</AlertDescription>
         </Alert>
       ) : null}
 
-      {/* 모의투자 설정 다이얼로그 (주식 일봉 / 주식 분봉 공통 4블록 구조) */}
+      {/* 모의투자 설정 다이얼로그 */}
       <Dialog
         open={settingsOpen}
         onOpenChange={(open) => {
@@ -1195,15 +942,13 @@ function TradingSession({
               <DialogTitle className="text-lg font-semibold">
                 {creating ? "새 모의투자 설정" : "모의투자 설정"}
               </DialogTitle>
-              <TargetModeBadge track={mode} />
+              <TargetModeBadge track="daily" />
             </div>
           </DialogHeader>
           <div className="min-h-0 min-w-0 space-y-5 overflow-y-auto overscroll-contain px-5 py-5 lg:px-7">
             <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:items-start lg:gap-8">
               <DialogDescription className="leading-relaxed break-keep">
-                {mode === "intraday"
-                  ? "주식 분봉 모의투자는 확정된 1분 OHLCV로 모의 체결합니다. 저장과 자동 매매 활성화는 별도 단계이며, OFF 상태에서 설정을 수정할 수 있습니다."
-                  : "일봉 전략은 거래일 09:00~09:10(KST)에 전일 확정 봉으로 판단합니다. 저장과 자동 매매 활성화는 별도 단계이며, 손실 한도는 주문 중지 기준입니다."}
+                일봉 전략은 거래일 09:00~09:10(KST)에 전일 확정 봉으로 판단합니다. 저장과 자동 매매 활성화는 별도 단계이며, 손실 한도는 주문 중지 기준입니다.
               </DialogDescription>
               <div className="min-w-0 space-y-2">
                 <Label htmlFor="preset-title">모의투자 이름 (선택)</Label>
@@ -1211,197 +956,14 @@ function TradingSession({
                   id="preset-title"
                   maxLength={100}
                   value={title}
-                  placeholder={
-                    mode === "intraday"
-                      ? minuteStrategy?.name ?? "전략 이름"
-                      : artifact?.name ?? "전략 이름"
-                  }
+                  placeholder={artifact?.name ?? "전략 이름"}
                   disabled={write.isPending}
                   onChange={(e) => setTitle(e.target.value)}
                 />
               </div>
             </div>
 
-            {mode === "intraday" && minuteDraft && minuteStrategy ? (
-              <fieldset
-                disabled={fieldsDisabled}
-                className="grid min-w-0 gap-6 border-t pt-5 lg:grid-cols-2 lg:gap-8"
-              >
-                <section className="min-w-0 space-y-4">
-                  <div className="space-y-3">
-                    <h3 className="font-semibold">1. 전략 및 파라미터</h3>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="intraday-paper-strategy">분봉 전략</Label>
-                      <Select
-                        disabled={fieldsDisabled || !canChangeTarget}
-                        value={minuteDraft.strategyId}
-                        onValueChange={(value) => {
-                          const next = INTRADAY_STRATEGIES.find((s) => s.id === value);
-                          if (!next) return;
-                          setMinuteDraft(
-                            (prev) =>
-                              prev &&
-                              ({
-                                ...prev,
-                                strategyId: next.id,
-                                timeframe: next.defaultTimeframe,
-                                parameters: { ...next.defaults },
-                                execution: { ...prev.execution, holdingPolicy: next.holdingPolicy },
-                              } as IntradayRequest),
-                          );
-                        }}
-                      >
-                        <SelectTrigger id="intraday-paper-strategy">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {INTRADAY_STRATEGIES.map((s) => (
-                            <SelectItem key={s.id} value={s.id}>
-                              {s.name} ({s.regime})
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      {!creating && !canChangeTarget ? (
-                        <p className="text-xs text-muted-foreground">
-                          보유 종목이 없을 때만 전략·종목·봉 주기를 변경할 수 있습니다.
-                        </p>
-                      ) : null}
-                    </div>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      {[...INTRADAY_TRADE_CONTROL_FIELDS, ...minuteStrategy.fields].map((field) => (
-                        <div key={field.key} className="space-y-1">
-                          <Label htmlFor={`min-param-${field.key}`}>{field.label}</Label>
-                          <Input
-                            id={`min-param-${field.key}`}
-                            type="number"
-                            step={field.step ?? 1}
-                            min={field.min}
-                            max={field.max}
-                            value={
-                              (minuteDraft.parameters as Record<string, number>)[field.key] ??
-                              (minuteStrategy.defaults as Record<string, number>)[field.key] ??
-                              0
-                            }
-                            onChange={(e) => setMinuteParam(field.key, Number(e.target.value))}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-3 border-t pt-4">
-                    <div className="flex items-center gap-2">
-                      <h3 className="font-semibold">2. 투자 대상</h3>
-                      <TargetModeBadge track="intraday" />
-                    </div>
-                    <IntradaySymbolInput
-                      value={minuteDraft.symbol}
-                      disabled={fieldsDisabled || !canChangeTarget}
-                      onChange={(symbol) =>
-                        setMinuteDraft((prev) => (prev ? { ...prev, symbol } : prev))
-                      }
-                    />
-                    <div className="space-y-1.5">
-                      <Label htmlFor="intraday-paper-tf">봉 주기</Label>
-                      <Select
-                        disabled={fieldsDisabled || !canChangeTarget}
-                        value={minuteDraft.timeframe}
-                        onValueChange={(tf) =>
-                          setMinuteDraft((prev) =>
-                            prev ? { ...prev, timeframe: tf as IntradayTimeframe } : prev,
-                          )
-                        }
-                      >
-                        <SelectTrigger id="intraday-paper-tf">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {minuteStrategy.timeframes.map((tf) => (
-                            <SelectItem key={tf} value={tf}>
-                              {Number.parseInt(tf, 10)}분
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-                </section>
-
-                <section className="min-w-0 space-y-4 border-t pt-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-8">
-                  <h3 className="font-semibold">3. 자금 · 체결 및 리스크</h3>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="intraday-initial-cash">초기 모의자금 (원)</Label>
-                    <Input
-                      id="intraday-initial-cash"
-                      type="number"
-                      min={10000}
-                      max={1000000000000}
-                      step={100000}
-                      disabled={fieldsDisabled || (!creating && !data?.paperCapital?.canEdit)}
-                      value={Number.isFinite(initialCashKrw) ? initialCashKrw : ""}
-                      onChange={(e) =>
-                        setInitialCashKrw(e.target.value === "" ? NaN : Number(e.target.value))
-                      }
-                    />
-                    {!creating && data?.paperCapital && !data.paperCapital.canEdit ? (
-                      <p className="text-xs text-muted-foreground">
-                        첫 체결 이후에는 초기 모의자금을 변경할 수 없습니다.
-                      </p>
-                    ) : null}
-                  </div>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <Label htmlFor="min-alloc">매수 비중 (%)</Label>
-                      <Input
-                        id="min-alloc"
-                        type="number"
-                        min={10}
-                        max={100}
-                        value={minuteDraft.parameters.allocationPct}
-                        onChange={(e) => setMinuteParam("allocationPct", Number(e.target.value))}
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label htmlFor="min-holding-policy">보유 정책 (전략별 고정)</Label>
-                      <Input
-                        id="min-holding-policy"
-                        readOnly
-                        disabled
-                        value={
-                          minuteStrategy.holdingPolicy === "ALLOW_OVERNIGHT"
-                            ? "오버나잇 단기 스윙 (고정)"
-                            : "당일 청산 (고정)"
-                        }
-                      />
-                    </div>
-                  </div>
-                  <div className="grid gap-3 border-t pt-4 sm:grid-cols-2">
-                    {(
-                      [
-                        ["commissionBps", "수수료 (bps)", "0.1"],
-                        ["taxBps", "세금 (bps)", "0.1"],
-                        ["slippageBps", "슬리피지 (bps)", "0.1"],
-                        ["latencyMs", "지연 (ms)", "1"],
-                        ["orderExpiryMinutes", "주문 만료 (분)", "1"],
-                        ["maxParticipationPct", "최대 참여율 (%)", "0.1"],
-                      ] as const
-                    ).map(([key, label, step]) => (
-                      <div key={key} className="space-y-1">
-                        <Label htmlFor={`min-exec-${key}`}>{label}</Label>
-                        <Input
-                          id={`min-exec-${key}`}
-                          type="number"
-                          step={step}
-                          value={minuteDraft.execution[key]}
-                          onChange={(e) => setMinuteExecution(key, Number(e.target.value))}
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              </fieldset>
-            ) : mode === "daily" && draft ? (
+            {draft ? (
               <fieldset
                 disabled={fieldsDisabled}
                 className="grid min-w-0 gap-6 border-t pt-5 lg:grid-cols-2 lg:gap-8"
@@ -1651,7 +1213,7 @@ function TradingSession({
               <Button
                 type="button"
                 className="flex-1 sm:flex-none"
-                disabled={contextChanged || fieldsDisabled || (mode === "daily" && !artifact)}
+                disabled={contextChanged || fieldsDisabled || !artifact}
                 onClick={save}
               >
                 설정 저장
@@ -1734,10 +1296,10 @@ function TradingSession({
                 : "자동 매매가 꺼진 상태에서만 변경됩니다."}
             </DialogDescription>
           </DialogHeader>
-          {dialog === "version" && dailyDeployment && latest ? (
+          {dialog === "version" && deployment && latest ? (
             <div className="space-y-3">
               <p className="text-sm">
-                v{dailyDeployment.version} → v{latest.version}
+                v{deployment.version} → v{latest.version}
               </p>
               <ParameterFields
                 disabled={!inactive}

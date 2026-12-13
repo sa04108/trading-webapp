@@ -3,8 +3,6 @@ import { z } from "zod";
 import type { StrategyRegistry } from "../../../../runtime/modules/strategy/application/strategy-registry.js";
 import { CRYPTO_PARAMETER_SCHEMAS } from "../../../../shared/crypto.js";
 import { CRYPTO_STRATEGIES } from "../../../../shared/crypto-strategies.js";
-import { INTRADAY_PARAMETER_SCHEMAS } from "../../../../shared/schemas/intraday.js";
-import { INTRADAY_STRATEGIES } from "../../../../shared/schemas/intraday-strategies.js";
 import {
   STRATEGY_TRADING_MODE_INFOS,
   getStrategyTradingModeInfo,
@@ -35,7 +33,7 @@ function modeFields(mode: StrategyTradingMode) {
   };
 }
 
-/** 주식 일봉·주식 분봉·코인 3개 매매방식의 전략 카탈로그를 하나의 응답 규격으로 조합한다. */
+/** 주식 일봉·코인 2개 매매방식의 전략 카탈로그를 하나의 응답 규격으로 조합한다. */
 function buildStrategyCatalog(
   registry: StrategyRegistry,
   tradingMode?: StrategyTradingMode,
@@ -53,27 +51,6 @@ function buildStrategyCatalog(
         description: strategy.description,
         requiresFundamentals: strategy.requiresFundamentals,
         supportsRandomSeed: strategy.supportsRandomSeed,
-      });
-    }
-  }
-
-  if (!tradingMode || tradingMode === "STOCK_INTRADAY") {
-    const common = modeFields("STOCK_INTRADAY");
-    for (const strategy of INTRADAY_STRATEGIES) {
-      items.push({
-        ...common,
-        id: strategy.id,
-        version: strategy.version,
-        name: strategy.name,
-        description: strategy.description,
-        regime: strategy.regime,
-        defaultTimeframe: strategy.defaultTimeframe,
-        timeframes: [...strategy.timeframes],
-        caution: strategy.caution,
-        entry: strategy.entry,
-        exit: strategy.exit,
-        defaults: { ...(strategy.defaults as Record<string, number>) },
-        fields: strategy.fields.map((field) => ({ ...field })),
       });
     }
   }
@@ -113,19 +90,6 @@ function resolveStrategyParameterSchema(
   if (dailySchema) {
     return { tradingMode: "STOCK_DAILY", schema: dailySchema };
   }
-  if (strategyId in INTRADAY_PARAMETER_SCHEMAS) {
-    const zodSchema =
-      INTRADAY_PARAMETER_SCHEMAS[
-        strategyId as keyof typeof INTRADAY_PARAMETER_SCHEMAS
-      ];
-    return {
-      tradingMode: "STOCK_INTRADAY",
-      schema: z.toJSONSchema(zodSchema, { io: "input" }) as Record<
-        string,
-        unknown
-      >,
-    };
-  }
   if (strategyId in CRYPTO_PARAMETER_SCHEMAS) {
     const zodSchema =
       CRYPTO_PARAMETER_SCHEMAS[
@@ -151,8 +115,7 @@ export function registerStrategyRoutes(
     const parsed = strategyListQuerySchema.safeParse(request.query ?? {});
     if (!parsed.success) {
       return reply.code(400).send({
-        error:
-          "tradingMode는 STOCK_DAILY, STOCK_INTRADAY, CRYPTO 중 하나여야 합니다.",
+        error: "tradingMode는 STOCK_DAILY, CRYPTO 중 하나여야 합니다.",
       });
     }
     return {

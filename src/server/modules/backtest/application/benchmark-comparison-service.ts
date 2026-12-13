@@ -7,7 +7,6 @@ import { BENCHMARK_NAMES, benchmarkSelectionSchema, type BenchmarkComparison, ty
 import {
   backtestBenchmarkSelections,
   cryptoBenchmarkSelections,
-  intradayBenchmarkSelections,
 } from "../../../shared/db/backtest-benchmark-schema.js";
 import type { BenchmarkService } from "../../market-data/application/benchmark-service.js";
 import type { ResultsService } from "./results-service.js";
@@ -29,19 +28,6 @@ export class BenchmarkComparisonService {
   save(userId: string, jobId: string, benchmarkIds: BenchmarkId[]): void {
     this.db.insert(backtestBenchmarkSelections).values({ userId, jobId, benchmarkIdsJson: JSON.stringify(benchmarkIds) })
       .onConflictDoUpdate({ target: [backtestBenchmarkSelections.userId, backtestBenchmarkSelections.jobId], set: { benchmarkIdsJson: JSON.stringify(benchmarkIds) } }).run();
-  }
-
-  intradaySelection(userId: string, runId: string): BenchmarkId[] {
-    const row = this.db.select().from(intradayBenchmarkSelections).where(and(
-      eq(intradayBenchmarkSelections.userId, userId), eq(intradayBenchmarkSelections.runId, runId),
-    )).get();
-    if (!row) return [];
-    return benchmarkSelectionSchema.parse({ benchmarkIds: JSON.parse(row.benchmarkIdsJson) }).benchmarkIds;
-  }
-
-  saveIntraday(userId: string, runId: string, benchmarkIds: BenchmarkId[]): void {
-    this.db.insert(intradayBenchmarkSelections).values({ userId, runId, benchmarkIdsJson: JSON.stringify(benchmarkIds) })
-      .onConflictDoUpdate({ target: [intradayBenchmarkSelections.userId, intradayBenchmarkSelections.runId], set: { benchmarkIdsJson: JSON.stringify(benchmarkIds) } }).run();
   }
 
   cryptoSelection(userId: string, runId: string): BenchmarkId[] {
@@ -68,16 +54,6 @@ export class BenchmarkComparisonService {
       period = null;
     }
     return this.compare(benchmarkIds, period, metrics?.totalReturnPct);
-  }
-
-  getIntraday(
-    userId: string,
-    runId: string,
-    period: { from: string; to: string },
-    strategyReturnPct: number | null | undefined,
-  ): BenchmarkComparisons {
-    const benchmarkIds = this.intradaySelection(userId, runId);
-    return this.compare(benchmarkIds, period, strategyReturnPct);
   }
 
   getCrypto(

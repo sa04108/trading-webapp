@@ -3,11 +3,9 @@ import {
   CandlestickSeries,
   ColorType,
   createChart,
-  createSeriesMarkers,
   HistogramSeries,
   TickMarkType,
   type CandlestickData,
-  type SeriesMarker,
   type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
@@ -19,8 +17,6 @@ import type {
   IntradayBar,
   IntradayChart,
   IntradayChartTimeframe,
-  IntradayFill,
-  IntradaySignal,
 } from "../../../shared/schemas/intraday";
 
 interface IntradayChartViewProps {
@@ -29,9 +25,6 @@ interface IntradayChartViewProps {
   to: string;
   timeframe: IntradayChartTimeframe;
   showSummary?: boolean;
-  expectedRevision?: string;
-  signals?: IntradaySignal[];
-  fills?: IntradayFill[];
 }
 
 const kstDateTime = new Intl.DateTimeFormat("ko-KR", {
@@ -59,60 +52,12 @@ const formatTime = (ms: number) => kstDateTime.format(ms);
 const timestamp = (ms: number) => (ms / 1000) as UTCTimestamp;
 const seconds = (time: Time) => (typeof time === "number" ? time : 0);
 
-function periodKey(ms: number, timeframe: IntradayChartTimeframe): string {
-  const date = new Date(ms + 9 * 3_600_000);
-  if (timeframe === "1mo") return date.toISOString().slice(0, 7);
-  if (timeframe === "1w") {
-    date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
-  }
-  return date.toISOString().slice(0, 10);
-}
-
-function markersForBars(
-  bars: IntradayBar[],
-  timeframe: IntradayChartTimeframe,
-  signals: IntradaySignal[],
-  fills: IntradayFill[],
-): SeriesMarker<Time>[] {
-  const calendar = timeframe === "1d" || timeframe === "1w" || timeframe === "1mo";
-  const calendarBars = new Map<string, IntradayBar>();
-  if (calendar) {
-    for (const bar of bars) calendarBars.set(periodKey(bar.endMs, timeframe), bar);
-  }
-  const findBar = (ms: number, fill: boolean): IntradayBar | undefined => {
-    if (calendar) return calendarBars.get(periodKey(ms, timeframe));
-    let lo = 0;
-    let hi = bars.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (bars[mid]!.endMs < ms || (fill && bars[mid]!.endMs === ms)) lo = mid + 1;
-      else hi = mid;
-    }
-    const bar = bars[lo];
-    const duration = Number.parseInt(timeframe, 10) * (timeframe === "1h" ? 3_600_000 : 60_000);
-    return bar && (fill ? ms >= bar.endMs - duration : ms > bar.endMs - duration) ? bar : undefined;
-  };
-  const markers: SeriesMarker<Time>[] = [];
-  for (const signal of signals) {
-    const bar = findBar(signal.atMs, false);
-    if (bar) markers.push({ time: timestamp(bar.endMs), position: "aboveBar", color: "#a855f7", shape: "arrowDown", text: `신호 ${signal.side}` });
-  }
-  for (const fill of fills) {
-    const bar = findBar(fill.atMs, true);
-    if (bar) markers.push({ time: timestamp(bar.endMs), position: "belowBar", color: "#16a34a", shape: "circle", text: `체결 ${fill.side}` });
-  }
-  return markers.sort((a, b) => seconds(a.time) - seconds(b.time));
-}
-
 export function IntradayChartView({
   symbol,
   from,
   to,
   timeframe,
   showSummary = false,
-  expectedRevision,
-  signals,
-  fills,
 }: IntradayChartViewProps) {
   const { resolvedTheme } = useTheme();
   const container = useRef<HTMLDivElement>(null);
@@ -132,12 +77,7 @@ export function IntradayChartView({
   const bars = query.data?.bars;
   const chartTimeframe = query.data?.timeframe ?? timeframe;
   const barByTime = useMemo(() => new Map((bars ?? []).map((bar) => [bar.endMs / 1000, bar])), [bars]);
-  const showMarkers = !!expectedRevision && query.data?.revision === expectedRevision;
   const dark = resolvedTheme === "dark";
-  const markers = useMemo(
-    () => showMarkers && bars ? markersForBars(bars, chartTimeframe, signals ?? [], fills ?? []) : [],
-    [showMarkers, bars, chartTimeframe, signals, fills],
-  );
 
   useEffect(() => {
     const element = container.current;
@@ -170,7 +110,6 @@ export function IntradayChartView({
     chart.panes()[1]?.setStretchFactor(1);
     candles.setData(bars.map((bar) => ({ time: timestamp(bar.endMs), open: bar.open, high: bar.high, low: bar.low, close: bar.close })));
     volume.setData(bars.map((bar) => ({ time: timestamp(bar.endMs), value: bar.volume, color: bar.close >= bar.open ? "#ef444499" : "#3b82f699" })));
-    const markerSeries = createSeriesMarkers(candles, markers);
     chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, bars.length - 100), to: bars.length + 3 });
     setHovered(null);
     const onCrosshair = (param: Parameters<Parameters<typeof chart.subscribeCrosshairMove>[0]>[0]) => {
@@ -188,10 +127,9 @@ export function IntradayChartView({
     return () => {
       observer.disconnect();
       chart.unsubscribeCrosshairMove(onCrosshair);
-      markerSeries.detach();
       chart.remove();
     };
-  }, [dark, bars, barByTime, markers, chartTimeframe]);
+  }, [dark, bars, barByTime, chartTimeframe]);
 
   const displayed = hovered?.bar ?? bars?.[bars.length - 1];
   return (
@@ -205,15 +143,12 @@ export function IntradayChartView({
       })()}
       {query.error && <Alert variant="destructive"><AlertDescription>{query.error instanceof Error ? query.error.message : "차트를 불러오지 못했습니다."}</AlertDescription></Alert>}
       <p role="status" aria-label="차트 조회 상태" className="h-5 text-sm text-muted-foreground">{query.isFetching ? "차트 불러오는 중…" : ""}</p>
-      {expectedRevision && query.data && !showMarkers && <Alert><AlertDescription>수집 데이터가 갱신되어 실행 당시 차트와 다를 수 있습니다.</AlertDescription></Alert>}
       {query.data?.truncated && <Alert><AlertDescription>표시 가능한 봉 수를 초과했습니다. 날짜 범위를 좁혀 주세요.</AlertDescription></Alert>}
       {query.data && <div className="text-sm text-muted-foreground">
         <p>{number.format(query.data.totalBars)}개 봉 · 누락 구간 {number.format(query.data.gaps.length)}개</p>
         {query.data.gaps.length > 0 && <details><summary className="cursor-pointer">누락 구간 보기</summary><ul className="mt-1 space-y-1">{query.data.gaps.slice(0, 20).map((gap) => <li key={`${gap.fromMs}-${gap.toMs}`}>{formatTime(gap.fromMs)} ~ {formatTime(gap.toMs)} ({gap.missingMinutes}분)</li>)}</ul>{query.data.gaps.length > 20 && <p>외 {number.format(query.data.gaps.length - 20)}개 구간</p>}</details>}
       </div>}
-      {query.data && query.data.gaps.length > 0 && <Alert><AlertDescription>분봉이 누락된 구간이 있습니다. 백테스트는 경고와 함께 계속되며, 누락 구간에서는 매매를 시뮬레이션하지 않습니다.</AlertDescription></Alert>}
-      {markers.length > 0 && <ul className="sr-only" aria-label="차트 신호 및 체결">{markers.slice(0, 100).map((marker, index) => <li key={index}>{marker.text} · {formatTime(seconds(marker.time) * 1000)} KST</li>)}</ul>}
-      {showMarkers && <p className="text-sm text-muted-foreground">▼ 보라색: 신호 · ● 초록색: 체결 (한국 시각)</p>}
+      {query.data && query.data.gaps.length > 0 && <Alert><AlertDescription>분봉이 누락된 구간이 있습니다.</AlertDescription></Alert>}
       {bars && bars.length > 0 ? (
         <div className="overflow-hidden rounded border bg-background">
           <div className="flex flex-wrap gap-x-3 px-3 py-2 text-xs text-muted-foreground" aria-live="off">

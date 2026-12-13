@@ -9,7 +9,7 @@ export const API_REFERENCE_GROUPS = [
 
 export type ApiReferenceGroup = (typeof API_REFERENCE_GROUPS)[number];
 
-export type ApiTradingMode = 'STOCK_DAILY' | 'STOCK_INTRADAY' | 'CRYPTO' | 'COMMON';
+export type ApiTradingMode = 'STOCK_DAILY' | 'CRYPTO' | 'COMMON';
 
 export interface ApiParameter {
   name: string;

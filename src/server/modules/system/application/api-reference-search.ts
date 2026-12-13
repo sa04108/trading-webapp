@@ -34,7 +34,7 @@ const catalog = {
   type: 'object',
   required: ['mode', 'sourceJobId', 'strategyId', 'strategyName', 'period', 'maxCount', 'fields'],
   properties: {
-    mode: { enum: ['daily', 'intraday'] },
+    mode: { enum: ['daily'] },
     sourceJobId: { type: 'string' },
     strategyId: { type: 'string' },
     strategyName: { type: 'string' },
@@ -64,7 +64,7 @@ const item = {
     ordinal: { type: 'integer', minimum: 0 },
     status: { enum: ['PENDING', 'PREPARING', 'QUEUED', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED'] },
     values: { type: 'object', additionalProperties: searchValue, description: '탐색한 키와 실제 샘플 값' },
-    request: { type: 'object', description: '자식 일봉 또는 분봉 백테스트 전체 설정' },
+    request: { type: 'object', description: '자식 일봉 백테스트 전체 설정' },
     jobId: nullableString,
     resultHref: nullableString,
     error: nullableString,
@@ -74,7 +74,7 @@ const item = {
 const summaryProperties = {
   id: { type: 'string' },
   sourceJobId: { type: 'string' },
-  mode: { enum: ['daily', 'intraday'] },
+  mode: { enum: ['daily'] },
   strategyId: { type: 'string' },
   strategyName: { type: 'string' },
   period: catalog.properties.period,
@@ -118,12 +118,6 @@ const searchTargets = [
     tradingMode: 'STOCK_DAILY' as const,
     prefix: '[주식 일봉]',
     exampleSettings: { 'parameters.lookbackBars': { kind: 'RANGE', min: 10, max: 11 } },
-  },
-  {
-    base: '/api/v1/intraday/runs/:id/configuration-search',
-    tradingMode: 'STOCK_INTRADAY' as const,
-    prefix: '[주식 분봉]',
-    exampleSettings: { 'parameters.fast': { kind: 'RANGE', min: 2, max: 3 } },
   },
 ];
 

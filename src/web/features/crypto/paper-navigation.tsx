@@ -4,7 +4,7 @@ import {
   type StrategyTrack,
 } from "@/components/strategy-track-tabs";
 
-/** 모의투자 상단 공통 헤더 — 백테스트 헤더와 동일한 3트랙 탭과 대상 방식 배지를 제공한다. */
+/** 모의투자 상단 공통 헤더 — 백테스트 헤더와 동일한 트랙 탭과 대상 방식 배지를 제공한다. */
 export function PaperNavigation({ mode }: { mode: StrategyTrack }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">

@@ -5,8 +5,7 @@ import { authenticatedTest as it } from "../helpers/test-fixtures.js";
 import { createTestAdmin } from "../helpers/test-app.js";
 import type { Container } from "../../src/server/bootstrap/container.js";
 import { backtestJobs, backtestPreparationJobs } from "../../src/runtime/shared/db/operations-schema.js";
-import { intradayValidations, intradayValidationTrials } from "../../src/server/shared/db/intraday-validation-schema.js";
-import { intradayCollections, intradayRuns } from "../../src/server/shared/db/intraday-schema.js";
+import { intradayCollections } from "../../src/server/shared/db/intraday-schema.js";
 import { backtestMetrics } from "../../src/server/shared/db/backtest-result-schema.js";
 import { backtestValidations, backtestValidationTrials } from "../../src/server/shared/db/backtest-validation-schema.js";
 import { backgroundJobHistory, jobDismissals } from "../../src/server/shared/db/job-center-schema.js";
@@ -54,24 +53,6 @@ describe("작업 관찰·취소·이력 경계", () => {
     expect(ctx.container.database.sqlite.prepare("SELECT status, message FROM trading_toggle_jobs WHERE id=?").get("failed")).toEqual({ status: "FAILED", message: "연결 실패" });
   });
 
-  it("분봉 검증의 완료와 미평가 수를 작업 센터에 표시한다", async ({ ctx, cookie, admin }) => {
-    const now = Date.now(), ownerId = ctx.container.userRepository.findByUsername(admin.username)!.id;
-    const db = ctx.container.database.db;
-    db.insert(intradayRuns).values([
-      { id: "intraday-validation-source", ownerId, status: "COMPLETED", requestJson: JSON.stringify(request), createdAtMs: now, updatedAtMs: now },
-      { id: "intraday-validation-child", ownerId, status: "COMPLETED", requestJson: JSON.stringify(request), resultJson: "large result must not be read", createdAtMs: now, updatedAtMs: now },
-    ]).run();
-    db.insert(intradayValidations).values({ id: "intraday-validation-progress", ownerId, sourceJobId: "intraday-validation-source", requestJson: JSON.stringify(request), configJson: "{}", planJson: JSON.stringify({ totalRuns: 3 }), executionVersion: "1", validationVersion: "1", strategyVersion: "1", dataRevision: "1", status: "COMPLETED", createdAtMs: now, completedAtMs: now }).run();
-    db.insert(intradayValidationTrials).values([
-      { id: "intraday-progress-train", validationId: "intraday-validation-progress", fold: 0, role: "TRAIN", runId: "intraday-validation-child" },
-      { id: "intraday-progress-skip", validationId: "intraday-validation-progress", fold: 0, role: "OOS", skipReason: "NO_ELIGIBLE_CANDIDATE" },
-      { id: "intraday-progress-pending", validationId: "intraday-validation-progress", fold: 0, role: "BASELINE" },
-    ]).run();
-    const response = await ctx.app.inject({ method: "GET", url: "/api/v1/jobs/intraday-validation:intraday-validation-progress", cookies: { session: cookie } });
-    expect(response.statusCode, response.body).toBe(200);
-    expect(response.json<JobResponse>().job).toMatchObject({ description: "005930 · 2026-01-05 ~ 2026-02-05", progress: { current: 2, total: 3 } });
-  });
-
   // 서비스의 미평가 DTO 검사만으로는 작업 센터의 JOIN이 이 행을 누락하는 문제를 찾지 못한다.
   it("선택 OOS가 미평가여도 종료된 기간검증의 진행률과 사유를 표시한다", async ({ ctx, cookie }) => {
     const now = Date.now();
@@ -103,43 +84,41 @@ describe("작업 관찰·취소·이력 경계", () => {
     expect((await ctx.app.inject({ method: "DELETE", url: "/api/v1/jobs", cookies: { session: cookie }, payload: { ids: [] } })).statusCode).toBe(400);
   });
 
-  it("활성 작업은 보관 기간과 무관하게 보여주며 최근 종료 이력을 페이지화하고 소유자별 분봉·내부 수집을 구분한다", async ({ ctx, cookie, admin }) => {
+  it("활성 작업은 보관 기간과 무관하게 보여주며 최근 종료 이력을 페이지화하고 소유자별 분봉 수집을 구분한다", async ({ ctx, cookie, admin }) => {
     const now = Date.now();
+    const ownerId = ctx.container.userRepository.findByUsername(admin.username)!.id;
     backtest(ctx.container, "old-active", "RUNNING", now - 30 * day, { progressBars: 25, totalBars: 100, executionActivity: "CALCULATING_BACKTEST" });
     backtest(ctx.container, "expired", "COMPLETED", now - 20 * day, { completedAtMs: now - 8 * day });
     backtest(ctx.container, "recent-finish", "COMPLETED", now - 20 * day, { completedAtMs: now });
     for (let i = 0; i < 3; i++) backtest(ctx.container, `finished-${i}`, "FAILED", now - i, { completedAtMs: now - i });
     backtest(ctx.container, "interrupted", "INTERRUPTED", now - 10, { completedAtMs: now - 10 });
     backtest(ctx.container, "user-cancelled", "CANCELLED", now - 11, { completedAtMs: now - 11 });
-    for (const [id, ownerId, status] of [["own", ctx.container.userRepository.findByUsername(admin.username)!.id, "PREPARING"], ["foreign", "another-owner", "RUNNING"], ["foreign-failed", "another-owner", "FAILED"]]) {
-      ctx.container.database.db.insert(intradayRuns).values({ id: id!, ownerId: ownerId!, status: status!, requestJson: JSON.stringify(request), resultJson: "not parsed for observation", createdAtMs: now, updatedAtMs: now }).run();
-    }
-    for (const [id, parentRunId] of [["manual", null], ["internal", "own"]]) {
-      ctx.container.database.db.insert(intradayCollections).values({ id: id!, ownerId: ctx.container.userRepository.findByUsername(admin.username)!.id, parentRunId, symbol: "005930", periodJson: JSON.stringify(request.period), status: "RUNNING", fetchedBars: 120, pages: 3, createdAtMs: now, updatedAtMs: now }).run();
+    for (const [id, colOwnerId, parentRunId] of [["manual", ownerId, null], ["foreign", "another-owner", null], ["internal", ownerId, "legacy-run"]] as const) {
+      ctx.container.database.db.insert(intradayCollections).values({ id, ownerId: colOwnerId, parentRunId, symbol: "005930", periodJson: JSON.stringify(request.period), status: "RUNNING", fetchedBars: 120, pages: 3, createdAtMs: now, updatedAtMs: now }).run();
     }
     const get = (path: string) => ctx.app.inject({ method: "GET", url: `/api/v1/jobs${path}`, cookies: { session: cookie } });
     const first = await get("?limit=2");
     expect(first.statusCode, first.body).toBe(200);
     expect(first.headers["cache-control"]).toBe("no-store");
     const page = first.json<JobsResponse>();
-    expect(page.total).toBe(9);
-    expect(page.activeCount).toBe(3);
+    expect(page.total).toBe(8);
+    expect(page.activeCount).toBe(2);
     expect(page.jobs).toHaveLength(2);
     expect(page.jobs.every((job) => job.finishedAtMs === null)).toBe(true);
     const all = (await get("")).json<JobsResponse>().jobs;
-    for (const hidden of ["backtest:expired", "intraday-backtest:foreign", "intraday-collection:internal"]) expect(all.map((job) => job.id)).not.toContain(hidden);
+    for (const hidden of ["backtest:expired", "intraday-collection:foreign", "intraday-collection:internal"]) expect(all.map((job) => job.id)).not.toContain(hidden);
     expect(all.find((job) => job.id === "backtest:old-active")?.progress?.percent).toBe(25);
-    expect(all.find((job) => job.id === "intraday-backtest:own")?.progress).toMatchObject({ current: 120, total: null, percent: null });
-    expect((await get("?status=finished")).json<JobsResponse>()).toMatchObject({ total: 6, activeCount: 3 });
-    expect((await get("?limit=2&offset=100")).json<JobsResponse>()).toMatchObject({ offset: 8, total: 9 });
+    expect(all.find((job) => job.id === "intraday-collection:manual")?.progress).toMatchObject({ current: 120, total: null, percent: null });
+    expect((await get("?status=finished")).json<JobsResponse>()).toMatchObject({ total: 6, activeCount: 2 });
+    expect((await get("?limit=2&offset=100")).json<JobsResponse>()).toMatchObject({ offset: 7, total: 8 });
     const errors = (await get("?status=error&limit=2&offset=2")).json<JobsResponse>();
-    expect(errors).toMatchObject({ total: 4, activeCount: 3, limit: 2, offset: 2 });
+    expect(errors).toMatchObject({ total: 4, activeCount: 2, limit: 2, offset: 2 });
     expect(errors.jobs.map((job) => job.id)).toEqual(["backtest:finished-2", "backtest:interrupted"]);
     const allErrors = (await get("?status=error")).json<JobsResponse>();
     expect(allErrors.jobs.map((job) => job.status)).toEqual(["FAILED", "FAILED", "FAILED", "INTERRUPTED"]);
-    for (const path of ["/intraday-backtest:foreign", "/intraday-collection:internal"]) expect((await get(path)).statusCode).toBe(404);
-    expect((await ctx.app.inject({ method: "POST", url: "/api/v1/jobs/intraday-backtest:foreign/cancel", cookies: { session: cookie } })).statusCode).toBe(404);
-    expect((await ctx.app.inject({ method: "DELETE", url: "/api/v1/jobs", cookies: { session: cookie }, payload: { ids: ["intraday-backtest:foreign"] } })).statusCode).toBe(404);
+    for (const path of ["/intraday-collection:foreign", "/intraday-collection:internal"]) expect((await get(path)).statusCode).toBe(404);
+    expect((await ctx.app.inject({ method: "POST", url: "/api/v1/jobs/intraday-collection:foreign/cancel", cookies: { session: cookie } })).statusCode).toBe(404);
+    expect((await ctx.app.inject({ method: "DELETE", url: "/api/v1/jobs", cookies: { session: cookie }, payload: { ids: ["intraday-collection:foreign"] } })).statusCode).toBe(404);
   });
 
   it("필터의 모든 종료 이력을 페이지 경계 밖까지 제외 항목과 활성 작업을 보존하며 삭제한다", async ({ ctx, cookie, admin }) => {
@@ -147,7 +126,7 @@ describe("작업 관찰·취소·이력 경계", () => {
     for (let i = 0; i < 105; i++) backtest(ctx.container, `bulk-${i}`, "FAILED", now, { completedAtMs: now });
     backtest(ctx.container, "bulk-completed", "COMPLETED", now, { completedAtMs: now });
     backtest(ctx.container, "bulk-active", "RUNNING", now);
-    ctx.container.database.db.insert(intradayRuns).values({ id: "foreign-bulk", ownerId: "another-owner", status: "FAILED", requestJson: JSON.stringify(request), createdAtMs: now, updatedAtMs: now }).run();
+    ctx.container.database.db.insert(intradayCollections).values({ id: "foreign-bulk", ownerId: "another-owner", parentRunId: null, symbol: "005930", periodJson: JSON.stringify(request.period), status: "FAILED", fetchedBars: 0, pages: 0, createdAtMs: now, updatedAtMs: now }).run();
     const get = (query: string) => ctx.app.inject({ method: "GET", url: `/api/v1/jobs${query}`, cookies: { session: cookie } });
     const remove = (payload: object) => ctx.app.inject({ method: "DELETE", url: "/api/v1/jobs", cookies: { session: cookie }, payload });
     expect((await get("?status=error&limit=2")).json()).toMatchObject({ total: 105, finishedCount: 105, activeCount: 1 });
@@ -172,9 +151,9 @@ describe("작업 관찰·취소·이력 경계", () => {
     backtest(ctx.container, "selection-a", "FAILED", now, { completedAtMs: now });
     backtest(ctx.container, "selection-b", "FAILED", now, { completedAtMs: now });
     backtest(ctx.container, "selection-active", "RUNNING", now);
-    ctx.container.database.db.insert(intradayRuns).values({ id: "selection-foreign", ownerId: "another-owner", status: "FAILED", requestJson: JSON.stringify(request), createdAtMs: now, updatedAtMs: now }).run();
+    ctx.container.database.db.insert(intradayCollections).values({ id: "selection-foreign", ownerId: "another-owner", parentRunId: null, symbol: "005930", periodJson: JSON.stringify(request.period), status: "FAILED", fetchedBars: 0, pages: 0, createdAtMs: now, updatedAtMs: now }).run();
     const list = (payload: object, authenticated = true) => ctx.app.inject({ method: "POST", url: "/api/v1/jobs/list", ...(authenticated ? { cookies: { session: cookie } } : {}), payload });
-    const payload = { status: "all", limit: 1, excludeIds: ["backtest:selection-a", "backtest:selection-a", "backtest:missing", "backtest:selection-active", "intraday-backtest:selection-foreign"] };
+    const payload = { status: "all", limit: 1, excludeIds: ["backtest:selection-a", "backtest:selection-a", "backtest:missing", "backtest:selection-active", "intraday-collection:selection-foreign"] };
     expect((await list(payload, false)).statusCode).toBe(401);
     expect((await list({ ...payload, unexpected: true })).statusCode).toBe(400);
     expect((await list(payload)).json()).toMatchObject({ total: 3, activeCount: 1, finishedCount: 2, selectionCount: 1 });
@@ -320,7 +299,5 @@ describe("작업 관찰·취소·이력 경계", () => {
     expect(btPlan).toContain("COVERING INDEX idx_backtest_jobs_center");
     const prepPlan = (sqlite.prepare("EXPLAIN QUERY PLAN SELECT id, status, cancel_requested, created_at_ms, updated_at_ms, completed_at_ms FROM backtest_preparation_jobs").all() as Array<{ detail: string }>).map((r) => r.detail).join(" ");
     expect(prepPlan).toContain("COVERING INDEX idx_preparation_jobs_center");
-    const intradayPlan = (sqlite.prepare("EXPLAIN QUERY PLAN SELECT id, status, created_at_ms, updated_at_ms FROM intraday_runs WHERE owner_id=?").all("owner") as Array<{ detail: string }>).map((r) => r.detail).join(" ");
-    expect(intradayPlan).toContain("COVERING INDEX idx_intraday_runs_center");
   });
 });

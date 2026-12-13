@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { dailySearchCatalog, intradaySearchCatalog, sampleConfigurations } from "../../src/server/modules/backtest/application/configuration-search-catalog.js";
+import { dailySearchCatalog, sampleConfigurations } from "../../src/server/modules/backtest/application/configuration-search-catalog.js";
 import { StrategyRegistry } from "../../src/runtime/modules/strategy/application/strategy-registry.js";
 import { backtestRequestSchema } from "../../src/shared/schemas/backtest-request.js";
-import { intradayRequestSchema } from "../../src/shared/schemas/intraday.js";
 
 const registry = new StrategyRegistry();
 const daily = backtestRequestSchema.parse({ strategyId: "range-breakout", parameters: registry.get("range-breakout")!.parameterSchema.parse({}),
@@ -20,7 +19,6 @@ describe("설정 탐색의 유효 조합 추출", () => {
     expect(samples).toHaveLength(8);
     expect(new Set(samples.map(s => JSON.stringify(s.values))).size).toBe(8);
     for (const { request } of samples) {
-      if (request.mode === "intraday") throw new Error("일봉 요청이어야 합니다.");
       expect(request).toMatchObject({ strategyId: daily.strategyId, period: daily.period, randomSeed: 42, universeRule: daily.universeRule });
       expect(request.parameters.stopAtrMultiplier).toBeGreaterThanOrEqual(1);
       expect(request.parameters.stopAtrMultiplier).toBeLessThanOrEqual(1.03);
@@ -43,7 +41,6 @@ describe("설정 탐색의 유효 조합 추출", () => {
       "universeRule.markets.0": { kind: "CHOICE", values: ["KOSPI+KOSDAQ", "KOSPI", "KOSDAQ"] },
     } }, registry);
     const marketsByChoice = Object.fromEntries(samples.map(({ request, values }) => {
-      if (request.mode === "intraday") throw new Error("일봉 요청이어야 합니다.");
       return [String(values["universeRule.markets.0"]), request.universeRule.markets];
     }));
     expect(marketsByChoice).toEqual({ "KOSPI+KOSDAQ": ["KOSPI", "KOSDAQ"], KOSPI: ["KOSPI"], KOSDAQ: ["KOSDAQ"] });
@@ -62,21 +59,5 @@ describe("설정 탐색의 유효 조합 추출", () => {
     } }, registry);
     expect(samples.map(sample => sample.values["universeRule.stages.1.limit"]).sort()).toEqual([10, 11]);
     expect(samples.every(sample => sample.values["universeRule.stages.1.criterion"] === "ROE")).toBe(true);
-  });
-
-  // 분봉 신규 전략(A1)의 파라미터 경계와 시드 미지원 조건을 검증한다.
-  it("분봉 신규 전략의 파라미터 관계와 범위를 적용하고 없는 시드는 받지 않는다", () => {
-    const source = intradayRequestSchema.parse({ mode: "intraday", strategyId: "intraday-vwap-pullback-reclaim", symbol: "005930", timeframe: "5m", period: { from: "2026-10-01", to: "2026-10-30" }, initialCash: 10000000,
-      parameters: { entryStartMinutes: 15, entryDeadlineMinutes: 150, minExcursionPct: 1.5, pullbackToleranceBps: 30, maxDipFromHighPct: 3, takeProfitPct: 2.5, stopLossPct: 1, maxHoldingMinutes: 120, cooldownMinutes: 30, allocationPct: 50 },
-      execution: { holdingPolicy: "DAY_ONLY", commissionBps: 1.5, taxBps: 20, slippageBps: 5, latencyMs: 100, orderExpiryMinutes: 1, maxParticipationPct: 1 } });
-    const catalog = intradaySearchCatalog("original", source);
-    expect(catalog.fields.some(field => field.group === "universe" || field.group === "seed")).toBe(false);
-    const samples = sampleConfigurations(source, catalog, { count: 10, settings: { "parameters.entryStartMinutes": { kind: "RANGE", min: 10, max: 30 }, "parameters.entryDeadlineMinutes": { kind: "RANGE", min: 60, max: 120 } } }, registry);
-    for (const sample of samples) {
-      const request = intradayRequestSchema.parse(sample.request);
-      if (request.strategyId !== "intraday-vwap-pullback-reclaim") throw new Error("A1 전략이어야 합니다.");
-      expect(request.parameters.entryStartMinutes).toBeLessThan(request.parameters.entryDeadlineMinutes);
-    }
-    expect(() => sampleConfigurations(source, catalog, { count: 1, settings: { "parameters.entryStartMinutes": { kind: "RANGE", min: 60, max: 60 }, "parameters.entryDeadlineMinutes": { kind: "RANGE", min: 60, max: 60 } } }, registry)).toThrow("유효 조합을 0개");
   });
 });

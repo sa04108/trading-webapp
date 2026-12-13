@@ -30,17 +30,14 @@ import { registerStrategyRoutes } from "../modules/strategy/presentation/strateg
 import { registerTradingRoutes } from "../modules/trading/presentation/trading-routes.js";
 import { registerCryptoRoutes } from "../modules/crypto/routes.js";
 import { registerCryptoValidationRoutes } from "../modules/crypto/crypto-validation-routes.js";
-import { registerIntradayValidationRoutes } from "../modules/intraday/presentation/intraday-validation-routes.js";
 import { registerIntradayRoutes } from "../modules/intraday/presentation/intraday-routes.js";
 import { registerBacktestRoutes } from "../modules/backtest/presentation/backtest-routes.js";
 import { BenchmarkComparisonService } from "../modules/backtest/application/benchmark-comparison-service.js";
 import {
   registerCryptoBenchmarkRoutes,
-  registerIntradayBenchmarkRoutes,
 } from "../modules/backtest/presentation/benchmark-comparison-routes.js";
 import { registerConfigurationSearchRoutes } from "../modules/backtest/presentation/configuration-search-routes.js";
 import { ConfigurationSearchService } from "../modules/backtest/application/configuration-search-service.js";
-import { createIntradaySearchAdapter } from "../modules/backtest/application/intraday-search-adapter.js";
 import { PreparationReferenceService } from "../modules/backtest/application/preparation-reference-service.js";
 import { registerBacktestWizardDraftRoutes } from "../modules/backtest/presentation/backtest-wizard-draft-routes.js";
 import { registerBacktestPreparationRoutes } from "../modules/backtest/presentation/backtest-preparation-routes.js";
@@ -86,12 +83,10 @@ export async function buildServer(
   registerRequestObservability(app);
   const apiReference = installApiReference(app);
 
-  let stopIntradayValidations: (() => Promise<void>) | undefined;
   let stopCryptoValidations: (() => Promise<void>) | undefined;
   let stopConfigurationSearches: (() => Promise<void>) | undefined;
   app.addHook("preClose", async () => {
     await stopConfigurationSearches?.();
-    await stopIntradayValidations?.();
     await stopCryptoValidations?.();
     await container.cryptoPaperService.close();
     await container.cryptoBacktestService.close();
@@ -204,10 +199,7 @@ export async function buildServer(
         container.resultsService,
       );
       registerCryptoBenchmarkRoutes(api, benchmarkComparisons, container.cryptoBacktestService, requireAuth);
-      registerIntradayRoutes(api, container.intradayService, requireAuth, requireSession);
-      registerIntradayBenchmarkRoutes(api, benchmarkComparisons, container.intradayService, requireAuth);
-      const intradayValidations = registerIntradayValidationRoutes(api, container.database, container.intradayService, requireAuth, requireSession);
-      stopIntradayValidations = () => intradayValidations.stop();
+      registerIntradayRoutes(api, container.intradayService, requireAuth);
       registerBacktestWizardDraftRoutes(
         api,
         container.backtestWizardDraftService,
@@ -242,7 +234,6 @@ export async function buildServer(
           executionProgress: (job) => container.agentCoordinator.backtestProgress(job),
           clock: container.clock,
           benchmarks: container.benchmarkService,
-          isIntradayDraining: id => container.intradayService.isDraining(id),
           database: container.database,
           refreshProviderFilings: container.config.dartApiKey === null ? undefined : () => container.refreshProviderFilings(),
           onRefreshFinished: (job) => {
@@ -283,7 +274,7 @@ export async function buildServer(
       );
       const configurationSearches = new ConfigurationSearchService({
         database: container.database, clock: container.clock,
-        adapters: { daily: searchAdapter, intraday: createIntradaySearchAdapter(container.database, container.intradayService, container.strategyRegistry) },
+        adapters: { daily: searchAdapter },
         collectPreparations: () => { new PreparationReferenceService(container.database).collect(); },
         onFinished: experiment => { container.notificationService.create({ type: "backtest", severity: experiment.status === "FAILED" ? "error" : "info",
           title: experiment.status === "COMPLETED" ? "설정 탐색 실험이 완료되었습니다" : experiment.status === "FAILED" ? "설정 탐색 실험에 실패한 작업이 있습니다" : "설정 탐색 실험을 취소했습니다",
@@ -313,7 +304,7 @@ export async function buildServer(
         container.notificationService,
         requireSession,
       );
-      registerJobCenterRoutes(api, container, validations, requireAuth, refreshJobs, intradayValidations, configurationSearches, cryptoValidations, requireSession);
+      registerJobCenterRoutes(api, container, validations, requireAuth, refreshJobs, configurationSearches, cryptoValidations, requireSession);
       registerSymbolMasterRoutes(
         api,
         {

@@ -23,7 +23,7 @@ describe('OpenAPI 토큰 인증', () => {
     expect(reference.statusCode, reference.body).toBe(200);
     const strategies = await ctx.app.inject({ method: 'GET', url: '/api/v1/strategies', headers });
     expect(strategies.statusCode, strategies.body).toBe(200);
-    expect(strategies.json().tradingModes).toHaveLength(3);
+    expect(strategies.json().tradingModes).toHaveLength(2);
 
     // READ_WRITE 토큰으로 공개 OpenAPI 쓰기 경로 실행 가능
     const clearJobs = await ctx.app.inject({ method: 'DELETE', url: '/api/v1/jobs', headers, payload: { all: true } });
@@ -54,9 +54,6 @@ describe('OpenAPI 토큰 인증', () => {
       ['POST', '/api/v1/backtests/deletion-preview', { mode: 'daily', ids: ['missing'] }],
       ['GET', '/api/v1/backtests/history-extras?jobIds=missing', undefined],
       ['GET', '/api/v1/backtests/missing/clone-draft', undefined],
-      ['GET', '/api/v1/intraday/runs/groups', undefined],
-      ['POST', '/api/v1/intraday/runs/list', {}],
-      ['GET', '/api/v1/intraday/experiments/summary?jobIds=missing', undefined],
       ['GET', '/api/v1/crypto/backtests/groups', undefined],
       ['POST', '/api/v1/crypto/backtests/list', {}],
       ['POST', '/api/v1/crypto/history/delete', { ids: [] }],

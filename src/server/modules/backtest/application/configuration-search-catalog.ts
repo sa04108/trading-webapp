@@ -1,8 +1,6 @@
 import { randomInt } from "node:crypto";
 import { UNIVERSE_MARKET_OPTIONS, getUniverseMarketSelection, getUniverseMarkets } from "../../../../shared/universe-markets.js";
 import { backtestRequestSchema, MAX_RANDOM_SEED, type BacktestRequest } from "../../../../shared/schemas/backtest-request.js";
-import type { IntradayRequest } from "../../../../shared/schemas/intraday.js";
-import { getIntradayStrategy, INTRADAY_TRADE_CONTROL_FIELDS, intradayRunRequestSchema } from "../../../../shared/schemas/intraday-strategies.js";
 import type { ConfigurationSearchCatalog, ConfigurationSearchConfig, ConfigurationSearchField, ConfigurationSearchRequest, SearchValue } from "../../../../shared/schemas/configuration-search.js";
 import type { StrategyRegistry } from "../../../../runtime/modules/strategy/application/strategy-registry.js";
 import { listCostProfiles, listSlippageProfiles } from "../../../../runtime/modules/backtest/domain/cost-profiles.js";
@@ -14,12 +12,6 @@ const recommendedParameters: Record<string, [number, number]> = {
   topN: [10, 40], fastEmaBars: [5, 20], slowEmaBars: [20, 60], entryThresholdPercent: [0.1, 1],
   correlationBars: [40, 120], correlationThreshold: [0.3, 0.7], rsiPeriod: [7, 21], entryRsi: [20, 35], exitRsi: [50, 70],
   formationDays: [126, 252], skipDays: [5, 21], staleQuarters: [1, 4], priceMomentumDays: [60, 180],
-  fast: [2, 6], slow: [7, 16], openingMinutes: [5, 30], entryWindowMinutes: [90, 180], breakoutBps: [0, 15],
-  volumeMultiplier: [1, 2], trendPeriod: [4, 12], volumePeriod: [2, 8], bandPeriod: [10, 30],
-  recoveryBars: [1, 4], maxDailyEntries: [1, 3], cooldownMinutes: [15, 60], maxHoldingMinutes: [30, 120],
-  intradayDriftLookbackDays: [0, 20],
-  breakoutDays: [10, 40], atrDays: [10, 20], maxHoldingDays: [5, 20], cooldownDays: [0, 10], trendMaDays: [0, 40],
-  bandStdDev: [1.5, 2.5], oversold: [25, 40], allocationPct: [25, 60], stopLossPct: [0.5, 3], takeProfitPct: [1, 6],
 };
 const round = (value: number) => Number(value.toFixed(8));
 function numeric(key: string, label: string, group: NumberField["group"], current: SearchValue, min: number, max: number, step: number, recommended?: [number, number], allowUnset = false, description?: string): NumberField {
@@ -72,26 +64,8 @@ export function dailySearchCatalog(sourceJobId: string, request: BacktestRequest
   return { mode: "daily", sourceJobId, strategyId: request.strategyId, strategyName: strategies.describe(request.strategyId)!.name, period: request.period, fields, maxCount: 100 };
 }
 
-export function intradaySearchCatalog(sourceJobId: string, request: IntradayRequest): ConfigurationSearchCatalog {
-  const strategy = getIntradayStrategy(request.strategyId), fields: ConfigurationSearchField[] = [];
-  const defaults = strategy.defaults as Record<string, number>;
-  const seen = new Set(strategy.fields.map((field) => field.key));
-  const extra: { key: string; label: string; min: number; max: number; step?: number }[] = [];
-  if (!seen.has("allocationPct")) extra.push({ key: "allocationPct", label: "투자 비율 (%)", min: 10, max: 100, step: 1 });
-  if (!seen.has("stopLossPct") && "stopLossPct" in defaults) extra.push({ key: "stopLossPct", label: "손절 (%)", min: 0.1, max: 50, step: 0.1 });
-  if (!seen.has("takeProfitPct") && "takeProfitPct" in defaults) extra.push({ key: "takeProfitPct", label: "익절 (%)", min: 0.1, max: 100, step: 0.1 });
-  const parameters = [...strategy.fields, ...INTRADAY_TRADE_CONTROL_FIELDS, ...extra];
-  for (const field of parameters) fields.push(numeric(`parameters.${field.key}`, field.label, "strategy", (request.parameters as unknown as Record<string, number>)[field.key] ?? defaults[field.key]!, field.min, field.max, field.step ?? 1, recommendedParameters[field.key]));
-  const executionFields: [keyof IntradayRequest["execution"], string, number, number, number, [number, number]][] = [
-    ["commissionBps", "수수료 (bps)", 0, 100, 0.01, [0, 5]], ["taxBps", "매도세 (bps)", 0, 100, 0.01, [15, 30]], ["slippageBps", "슬리피지 (bps)", 0, 100, 0.01, [0, 10]],
-    ["latencyMs", "주문 지연 (ms)", 1, 60000, 1, [100, 2000]], ["orderExpiryMinutes", "주문 유효 기간 (분)", 1, 10, 1, [1, 5]], ["maxParticipationPct", "거래량 참여 상한 (%)", 0.1, 10, 0.1, [0.1, 2]],
-  ];
-  for (const [key, label, min, max, step, recommended] of executionFields) fields.push(numeric(`execution.${key}`, label, "execution", request.execution[key], min, max, step, recommended));
-  return { mode: "intraday", sourceJobId, strategyId: request.strategyId, strategyName: strategy.name, period: request.period, fields, maxCount: 100 };
-}
-
 function setValue(request: ConfigurationSearchRequest, key: string, value: SearchValue): void {
-  if (key === "universeRule.markets.0" && request.mode !== "intraday") {
+  if (key === "universeRule.markets.0") {
     request.universeRule.markets = getUniverseMarkets(String(value));
     return;
   }
@@ -102,13 +76,12 @@ function setValue(request: ConfigurationSearchRequest, key: string, value: Searc
   if (value === null) delete target[last]; else target[last] = value;
 }
 function getValue(request: ConfigurationSearchRequest, key: string): SearchValue {
-  if (key === "universeRule.markets.0" && request.mode !== "intraday") return getUniverseMarketSelection(request.universeRule.markets);
+  if (key === "universeRule.markets.0") return getUniverseMarketSelection(request.universeRule.markets);
   let value: unknown = request;
   for (const part of key.split(".")) value = (value as Record<string, unknown> | undefined)?.[part];
   return value === undefined ? null : value as SearchValue;
 }
 function normalize(request: ConfigurationSearchRequest, strategies: StrategyRegistry): ConfigurationSearchRequest {
-  if (request.mode === "intraday") return intradayRunRequestSchema.parse(request);
   for (const stage of request.universeRule.stages) {
     const record = stage as unknown as Record<string, unknown>;
     if (stage.criterion !== "DECLINE") delete record.lookbackTradingDays;
