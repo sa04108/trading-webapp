@@ -306,13 +306,13 @@ test("모의투자를 만들고 계좌별 자금과 설정을 분리한다", asy
 // 분봉 계좌는 주식 분봉 탭으로 자동 이동하고 OFF 상태에서 설정을 편집·확인한 뒤 켤 수 있다.
 test("분봉 모의투자는 주식 분봉 탭에서 설정을 표시하고 확인 후 켠다", async ({ page }) => {
   await login(page);
-  await page.route("**/api/v1/trading/presets", (route) => route.fulfill({ json: { presets: [{ id: "minute-preset", title: "분봉 전략", status: "INACTIVE", createdAtMs: 1, kind: "intraday", timeframe: "5m", strategyId: "intraday-orb", symbol: "005930" }], archived: [], defaultAccountPresetId: "minute-preset" } }));
+  await page.route("**/api/v1/trading/presets", (route) => route.fulfill({ json: { presets: [{ id: "minute-preset", title: "분봉 전략", status: "INACTIVE", createdAtMs: 1, kind: "intraday", timeframe: "5m", strategyId: "intraday-opening-range-breakout", symbol: "005930" }], archived: [], defaultAccountPresetId: "minute-preset" } }));
   let current: TradingSnapshot = { ...snapshot, deployment: {
-    id: "minute-preset", kind: "intraday", name: "시초가 범위 돌파", strategyId: "intraday-orb", version: "3.0.0", status: "INACTIVE",
+    id: "minute-preset", kind: "intraday", name: "오프닝 레인지 돌파 (A2)", strategyId: "intraday-opening-range-breakout", version: "1.0.0", status: "INACTIVE",
     timeframe: "5m", sourceRunId: "run-1", executionVersion: "execution-1", createdAtMs: 1, updatedAtMs: 1,
     activatedAtMs: null, lastDecisionAtMs: null, lastError: null, activity: "대기",
-    request: { mode: "intraday", strategyId: "intraday-orb", symbol: "005930", timeframe: "5m", period: { from: "2026-01-02", to: "2026-01-02" }, initialCash: 10_000_000,
-      parameters: { maxDailyEntries: 1, cooldownMinutes: 30, maxHoldingMinutes: 120, openingMinutes: 15, entryWindowMinutes: 150, breakoutBps: 5, volumeMultiplier: 1, allocationPct: 50, stopLossPct: 1.5, takeProfitPct: 3 },
+    request: { mode: "intraday", strategyId: "intraday-opening-range-breakout", symbol: "005930", timeframe: "5m", period: { from: "2026-01-02", to: "2026-01-02" }, initialCash: 10_000_000,
+      parameters: { openingMinutes: 15, breakoutBufferBps: 10, minRangePct: 1, maxRangePct: 3, breakoutVolumeMultiple: 1.2, entryDeadlineMinutes: 90, takeProfitRangeMultiple: 1.5, takeProfitPct: 3, stopLossPct: 1.2, maxHoldingMinutes: 90, allocationPct: 50 },
       execution: { holdingPolicy: "DAY_ONLY", commissionBps: 1.5, taxBps: 20, slippageBps: 5, latencyMs: 1000, orderExpiryMinutes: 3, maxParticipationPct: 1 } },
   } };
   await page.route("**/api/v1/trading?presetId=minute-preset", (route) => route.fulfill({ json: current }));
