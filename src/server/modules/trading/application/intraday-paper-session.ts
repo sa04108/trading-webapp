@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { DatabaseHandle } from "../../../../runtime/shared/db/database.js";
 import { advanceIntradaySession, initialIntradayState, type IntradaySessionState } from "../../../../runtime/modules/intraday/domain/session-engine.js";
-import { intradayBarSchema, intradayDate, MINUTE_MS, type IntradayBar, type IntradayFill, type IntradayOrderEvent } from "../../../../shared/schemas/intraday.js";
+import { intradayBarSchema, intradayDate, isLegacyIntradayStrategyId, MINUTE_MS, type IntradayBar, type IntradayFill, type IntradayOrderEvent } from "../../../../shared/schemas/intraday.js";
 import { paperTradingAccountId, type IntradayTradingSetup, type TradingOrder } from "../../../../shared/schemas/trading.js";
 import { paperTradingAccount, paperTradingOrders, tradingControl, tradingDeployments, tradingEvents, tradingOrders } from "../../../shared/db/trading-schema.js";
 import type { BrokerOrder } from "./broker-port.js";
@@ -12,7 +12,13 @@ export interface IntradayPaperData {
   readonly paperDataConfigured: boolean;
   paperTradingDate?(date: string): boolean;
   paperBars(symbol: string, fromMs: number, throughMs: number): Promise<IntradayBar[]>;
+  /** 외부 API 호출 없이 저장소에서 워밍업용 1분봉을 조회한다. */
+  storedPaperBars?(symbol: string, fromMs: number, throughMs: number): Promise<IntradayBar[]>;
 }
+
+/** 폐기된 기존 5전략 계좌 실행·활성화 시 자동매매를 차단하고 수동 청산을 안내하는 메시지. */
+export const LEGACY_INTRADAY_PAPER_BLOCK_MESSAGE =
+  "폐기된 분봉 전략으로 자동매매가 중단되었습니다. 보유 포지션은 수동으로 청산한 뒤 신규 전략 계좌를 생성하세요.";
 
 type Row = typeof tradingDeployments.$inferSelect;
 type Db = DatabaseHandle["db"];
@@ -57,6 +63,7 @@ const checkpointSchema = z.object({
       openingCount: count.optional(),
       previousClose: z.number().nullable().optional(),
       previousVwap: z.number().nullable().optional(),
+      prevSignalDayHigh: z.number().nullable().optional(),
       weightedPrice: z.number().optional(),
       totalVolume: z.number().optional(),
       trend: z.number().optional(),
@@ -71,8 +78,30 @@ const checkpointSchema = z.object({
       dayHigh: z.number().nullable().optional(),
       dayLow: z.number().nullable().optional(),
       dayLastClose: z.number().nullable().optional(),
+      dayVolume: z.number().optional(),
+      dayVolumeByMinute: z.record(z.string(), z.number()).optional(),
+      dayRangePctByMinute: z.record(z.string(), z.number()).optional(),
       dailyIntradayReturns: z.array(z.number()).optional(),
-      dailyBars: z.array(z.object({ open: z.number(), high: z.number(), low: z.number(), close: z.number() })).optional(),
+      dailyBars: z.array(z.object({
+        open: z.number(),
+        high: z.number(),
+        low: z.number(),
+        close: z.number(),
+        volume: z.number().optional(),
+        volumeByMinute: z.record(z.string(), z.number()).optional(),
+        rangePctByMinute: z.record(z.string(), z.number()).optional(),
+      })).optional(),
+      a1Armed: z.boolean().optional(),
+      a1Invalidated: z.boolean().optional(),
+      a1Touched: z.boolean().optional(),
+      a1PullbackHigh: z.number().nullable().optional(),
+      a1PullbackLow: z.number().nullable().optional(),
+      a1ActiveStopLow: z.number().nullable().optional(),
+      a3Armed: z.boolean().optional(),
+      a3DipTriggered: z.boolean().optional(),
+      a3DipLow: z.number().nullable().optional(),
+      a3ActiveStopLow: z.number().nullable().optional(),
+      b1EvaluatedToday: z.boolean().optional(),
     }).optional(),
     totalCosts: z.number(),
     commissionCosts: z.number().optional(),
@@ -84,6 +113,7 @@ const checkpointSchema = z.object({
       orbIncompleteOpeningDays: count,
       entryControlBlockedSignals: count,
       corporateActionAdjustments: count.optional(),
+      chaseGuardBlocked: count.optional(),
     }).optional(),
     lastCorporateActionTsMs: z.number().nullable().optional(),
     tradingDayIndex: count.optional(),
@@ -97,6 +127,7 @@ const checkpointSchema = z.object({
     maxDrawdownPct: z.number(), completedTrades: count, processedBars: count,
     pending: z.object({
       id: z.string().min(1), eligibleAtMs: count, expiresAtMs: count, requestedQty: count.positive(), remainingQty: count.positive(),
+      signalPrice: z.number().optional(),
       signal: z.object({ id: z.string(), atMs: count, side: z.enum(["BUY", "SELL"]), reason: z.string() }),
     }).refine(order => order.signal.id === order.id && order.remainingQty <= order.requestedQty && order.eligibleAtMs <= order.expiresAtMs).nullable(),
   }),
@@ -114,6 +145,9 @@ export function upgradeMinuteCheckpoint(row: Row): string {
 }
 
 export function startMinuteCheckpoint(row: Row, setup: IntradayTradingSetup, now: number): Checkpoint {
+  if (isLegacyIntradayStrategyId(setup.request.strategyId)) {
+    throw new Error(LEGACY_INTRADAY_PAPER_BLOCK_MESSAGE);
+  }
   const checkpoint = row.checkpoint ? compatibleMinuteCheckpoint(row) : { state: initialIntradayState(setup.request) };
   const { state } = checkpoint;
   const allowOvernight = setup.request.execution.holdingPolicy === "ALLOW_OVERNIGHT";
@@ -124,6 +158,46 @@ export function startMinuteCheckpoint(row: Row, setup: IntradayTradingSetup, now
     throw new Error("당일 청산 기한을 지난 잔여 포지션이 있습니다. 이 계좌의 보유·체결 이력을 확인하고 새 모의투자를 생성해 주세요.");
   }
   return { ...checkpoint, formatVersion: CHECKPOINT_FORMAT, signalAfterMs: now };
+}
+
+/**
+ * 최초 활성화된 모의투자 계좌에 이미 저장된 1분봉(직전 35일 + 당일 09:00~활성화 직전)을
+ * 신호 미발생(warmup) 모드로 투입해 일별 프로파일(dailyBars)과 당일 장중 상태(VWAP·고점·오프닝 레인지 등)를 복원한다.
+ */
+export function backfillMinuteCheckpoint(
+  checkpoint: Checkpoint,
+  setup: IntradayTradingSetup,
+  storedBars: readonly IntradayBar[],
+  now: number,
+): Checkpoint {
+  if (checkpoint.state.lastBarMs !== null || storedBars.length === 0) return checkpoint;
+  const maxEndMs = Math.floor(now / MINUTE_MS) * MINUTE_MS - MINUTE_MS;
+  const usable = storedBars
+    .filter((bar) => bar.endMs <= maxEndMs)
+    .sort((a, b) => a.endMs - b.endMs);
+  if (usable.length === 0) return checkpoint;
+  const throughMs = usable.at(-1)!.endMs;
+  const warmed = advanceIntradaySession(setup.request, checkpoint.state, usable, {
+    throughMs,
+    signalAfterMs: Math.max(now, throughMs),
+  });
+  return {
+    ...checkpoint,
+    state: {
+      ...warmed.state,
+      processedBars: 0,
+      maxDrawdownPct: 0,
+      peak: setup.request.initialCash,
+      diagnostics: {
+        volumeRejectedSignals: 0,
+        driftFilterRejectedSignals: 0,
+        orbIncompleteOpeningDays: 0,
+        entryControlBlockedSignals: 0,
+        corporateActionAdjustments: 0,
+        chaseGuardBlocked: 0,
+      },
+    },
+  };
 }
 
 /** 최근 누락 봉에는 두 분의 재조회 여유를 준 뒤, 실제로 관측한 봉만 확정한다. */

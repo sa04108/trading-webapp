@@ -22,7 +22,8 @@ export function IntradayReproductionInfo({ result }: {
     if (key === "stopLossPct") return ["손절 기준", `평균 매수가 대비 −${number(value)}%`];
     if (key === "takeProfitPct") return ["익절 기준", `평균 매수가 대비 +${number(value)}%`];
     const field = [...INTRADAY_TRADE_CONTROL_FIELDS, ...strategy.fields].find((candidate) => candidate.key === key);
-    if (key === "breakoutBps") return ["돌파 여유", rate(value)];
+    if (key === "breakoutBps" || key === "breakoutBufferBps") return ["돌파 여유", rate(value)];
+    if (key === "pullbackToleranceBps") return ["VWAP 터치 여유", rate(value)];
     if (key === "intradayDriftLookbackDays") return ["최근 장중 수익률 필터", value === 0 ? "미사용" : `${number(value)}일`];
     const label = field?.label.replace(/ \((분|봉|배|회|일|%)\)$/, "") ?? key;
     const unit = field?.label.match(/\((분|봉|배|회|일|%)\)$/)?.[1]

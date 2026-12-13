@@ -13,7 +13,7 @@ import { intradayValidationTrials } from "../../src/server/shared/db/intraday-va
 import { runIntradayBacktest } from "../../src/runtime/modules/intraday/domain/engine.js";
 import type { IntradayRequest } from "../../src/shared/schemas/intraday.js";
 
-const request: IntradayRequest = { mode: "intraday", strategyId: "intraday-ema", symbol: "005930", period: { from: "2026-10-01", to: "2026-10-10" }, timeframe: "15m", initialCash: 100_000, parameters: { fast: 2, slow: 5, volumePeriod: 4, volumeMultiplier: 1.3, maxDailyEntries: 2, cooldownMinutes: 30, maxHoldingMinutes: 120, intradayDriftLookbackDays: 0, allocationPct: 95, stopLossPct: 3, takeProfitPct: 6 }, execution: { holdingPolicy: "DAY_ONLY", commissionBps: 1, taxBps: 1, slippageBps: 1, latencyMs: 1000, orderExpiryMinutes: 3, maxParticipationPct: 10 } };
+const request: IntradayRequest = { mode: "intraday", strategyId: "intraday-vwap-pullback-reclaim", symbol: "005930", period: { from: "2026-10-01", to: "2026-10-10" }, timeframe: "5m", initialCash: 100_000, parameters: { entryStartMinutes: 15, entryDeadlineMinutes: 150, minExcursionPct: 1.5, pullbackToleranceBps: 30, maxDipFromHighPct: 3, takeProfitPct: 2.5, stopLossPct: 1, maxHoldingMinutes: 120, cooldownMinutes: 30, allocationPct: 50 }, execution: { holdingPolicy: "DAY_ONLY", commissionBps: 1, taxBps: 1, slippageBps: 1, latencyMs: 1000, orderExpiryMinutes: 3, maxParticipationPct: 10 } };
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanups.splice(0)) await close(); });
 function fixture(synthetic = false, block?: Promise<void>, source = request) {
@@ -25,10 +25,10 @@ function fixture(synthetic = false, block?: Promise<void>, source = request) {
   const captured: IntradayRequest[] = [];
   const reads: { from: number; to: number }[] = [];
   const runs = new IntradayService({ db: database.db, now: () => Date.parse("2026-11-01T00:00:00Z"), store: { list: async () => [], read: async (_symbol, from, to) => { reads.push({ from, to }); return { revision, bars: bars.filter(b => b.endMs >= from && b.endMs <= to) }; }, merge: async () => { throw Error("unexpected collection"); }, prune: async () => {} }, source: null, calendar: { classify: () => ({ state: "OPEN" }) }, search: async () => [], execute: async (input) => { captured.push(input.request); if (block) await block; const result = runIntradayBacktest(input); result.executionVersion = readRuntimeVersions().executionVersion; if (synthetic) {
-      const fast = input.request.strategyId === "intraday-ema" ? input.request.parameters.fast : 0;
-      result.metrics.sharpe = fast;
+      const score = input.request.strategyId === "intraday-vwap-pullback-reclaim" ? input.request.parameters.entryStartMinutes : 0;
+      result.metrics.sharpe = score;
       result.metrics.completedTrades = 1;
-      const common = { orderId: "order", signalAtMs: 1, eligibleAtMs: 2, atMs: 3, price: 1000, commission: 0, tax: 0, reason: "EMA" as const };
+      const common = { orderId: "order", signalAtMs: 1, eligibleAtMs: 2, atMs: 3, price: 1000, commission: 0, tax: 0, reason: "VWAP_PULLBACK" as const };
       result.fills = [{ ...common, side: "BUY", qty: 2 }, { ...common, side: "SELL", qty: 1 }, { ...common, side: "SELL", qty: 1 }];
     } return result; } });
   database.db.insert(intradayRuns).values({ id: "source", ownerId: "owner", status: "COMPLETED", requestJson: JSON.stringify(source), createdAtMs: 1, updatedAtMs: 1 }).run();
@@ -59,7 +59,7 @@ describe("분봉 기간 검증", () => {
   });
   it("부분 매도 건수를 사용하고 IS 성과만으로 OOS 후보를 선택한다", async () => {
     const f = fixture(true);
-    const created = await f.validations.create("owner", "source", { mode: "HOLDOUT", splitDate: "2026-10-06", optimization: { axes: [{ key: "fast", values: [2, 3] }], objective: "sharpe", minTrades: 2, maxDrawdownPct: 30 } });
+    const created = await f.validations.create("owner", "source", { mode: "HOLDOUT", splitDate: "2026-10-06", optimization: { axes: [{ key: "entryStartMinutes", values: [15, 20] }], objective: "sharpe", minTrades: 2, maxDrawdownPct: 30 } });
     const result = await settle(f, created.id);
     expect(result.status).toBe("COMPLETED");
     expect(result.trials.find(t => t.role === "OOS")?.candidate).toBe(1);
@@ -75,7 +75,7 @@ describe("분봉 기간 검증", () => {
     const source = { ...request, period: { from: "2026-08-01", to: "2026-10-31" } };
     const f = fixture(false, undefined, source);
     const config = { mode: "WALK_FORWARD", trainMonths: 1, testMonths: 1,
-      ...(optimize ? { optimization: { axes: [{ key: "fast", values: [2, 3] }], objective: "sharpe", minTrades: 2, maxDrawdownPct: 30 } } : {}),
+      ...(optimize ? { optimization: { axes: [{ key: "entryStartMinutes", values: [15, 20] }], objective: "sharpe", minTrades: 2, maxDrawdownPct: 30 } } : {}),
     };
     const created = await f.validations.create("owner", "source", config);
     const result = await settle(f, created.id);
@@ -166,7 +166,7 @@ describe("분봉 기간 검증", () => {
     const submit = vi.spyOn(f.runs, "createInternalRun");
     submit.mockImplementationOnce(() => { throw new IntradayError("용량 부족", 429); });
     try {
-      const created = await f.validations.create("owner", "source", { mode: "HOLDOUT", splitDate: "2026-10-06", optimization: { axes: [{ key: "fast", values: [2, 3] }], objective: "sharpe", minTrades: 1, maxDrawdownPct: 30 } });
+      const created = await f.validations.create("owner", "source", { mode: "HOLDOUT", splitDate: "2026-10-06", optimization: { axes: [{ key: "entryStartMinutes", values: [15, 20] }], objective: "sharpe", minTrades: 1, maxDrawdownPct: 30 } });
       for (let i = 0; i < 50 && !f.captured.length; i++) { await f.validations.pump(); await new Promise(resolve => setImmediate(resolve)); }
       expect(f.captured).toHaveLength(1);
       for (let i = 0; i < 10; i++) await f.validations.pump();

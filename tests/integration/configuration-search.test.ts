@@ -6,7 +6,7 @@ import type { BacktestRequest } from '../../src/shared/schemas/backtest-request.
 import type { IntradayRequest } from '../../src/shared/schemas/intraday.js';
 
 const daily: BacktestRequest = { strategyId: 'range-breakout', parameters: {}, universeRule: { markets: ['KOSPI'], stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 20 }], rebalanceInterval: { unit: 'NONE', value: 1 } }, period: { from: '2025-01-01', to: '2025-03-01' }, capital: { initialCash: 10000000, currency: 'KRW' }, execution: { fillTiming: 'NEXT_BAR_OPEN', commissionProfileId: 'kr-equity-default', slippageProfileId: 'fixed-5bps' }, risk: { maxPositions: 20 }, randomSeed: 42 };
-const intraday: IntradayRequest = { mode: 'intraday', strategyId: 'intraday-ema', symbol: '005930', period: { from: '2025-01-01', to: '2025-01-02' }, timeframe: '15m', initialCash: 100000, parameters: { fast: 2, slow: 5, volumePeriod: 4, volumeMultiplier: 1.3, maxDailyEntries: 2, cooldownMinutes: 30, maxHoldingMinutes: 120, allocationPct: 95, stopLossPct: 3, takeProfitPct: 6 }, execution: { holdingPolicy: 'DAY_ONLY', commissionBps: 1, taxBps: 1, slippageBps: 1, latencyMs: 1000, orderExpiryMinutes: 3, maxParticipationPct: 10 } };
+const intraday: IntradayRequest = { mode: 'intraday', strategyId: 'intraday-vwap-pullback-reclaim', symbol: '005930', period: { from: '2025-01-01', to: '2025-01-02' }, timeframe: '5m', initialCash: 100000, parameters: { entryStartMinutes: 15, entryDeadlineMinutes: 150, minExcursionPct: 1.5, pullbackToleranceBps: 30, maxDipFromHighPct: 3, takeProfitPct: 2.5, stopLossPct: 1, maxHoldingMinutes: 120, cooldownMinutes: 30, allocationPct: 50 }, execution: { holdingPolicy: 'DAY_ONLY', commissionBps: 1, taxBps: 1, slippageBps: 1, latencyMs: 1000, orderExpiryMinutes: 3, maxParticipationPct: 10 } };
 
 describe('configuration search HTTP', () => {
   it('폐기한 난수 복제 API와 갱신 우회 요청을 거부하며 새 작업을 만들지 않는다', async ({ ctx, cookie }) => {
@@ -86,7 +86,7 @@ describe('configuration search HTTP', () => {
     const intra = await ctx.app.inject({ method: 'GET', url: intradayUrl, cookies: auth });
     expect(intra.statusCode, intra.body).toBe(200);
     const keys = (intra.json().catalog.fields as Array<{ key: string }>).map(f => f.key);
-    expect(keys).toContain('parameters.fast'); expect(keys).not.toContain('randomSeed'); expect(keys.some(k => k.startsWith('universeRule.'))).toBe(false);
+    expect(keys).toContain('parameters.entryStartMinutes'); expect(keys).not.toContain('randomSeed'); expect(keys.some(k => k.startsWith('universeRule.'))).toBe(false);
     expect((await ctx.app.inject({ method: 'GET', url: intradayUrl, cookies: { session: otherCookie } })).statusCode).toBe(404);
   });
 });

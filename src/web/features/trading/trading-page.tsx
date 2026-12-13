@@ -166,7 +166,7 @@ const baseSetup = (artifact: TradingArtifact): TradingSetup => {
 };
 
 const defaultIntradayRequest = (
-  strategyId: IntradayStrategyId = "intraday-orb",
+  strategyId: IntradayStrategyId = "intraday-vwap-pullback-reclaim",
 ): IntradayRequest => {
   const def = getIntradayStrategy(strategyId);
   const yesterday = intradayDate(Date.now() - 86_400_000);
@@ -179,7 +179,7 @@ const defaultIntradayRequest = (
     initialCash: 10_000_000,
     parameters: { ...def.defaults },
     execution: {
-      holdingPolicy: "DAY_ONLY",
+      holdingPolicy: def.holdingPolicy,
       commissionBps: 1.5,
       taxBps: 20,
       slippageBps: 5,
@@ -1244,10 +1244,9 @@ function TradingSession({
                               ({
                                 ...prev,
                                 strategyId: next.id,
-                                timeframe: next.timeframes.includes(prev.timeframe)
-                                  ? prev.timeframe
-                                  : next.defaultTimeframe,
+                                timeframe: next.defaultTimeframe,
                                 parameters: { ...next.defaults },
+                                execution: { ...prev.execution, holdingPolicy: next.holdingPolicy },
                               } as IntradayRequest),
                           );
                         }}
@@ -1351,34 +1350,29 @@ function TradingSession({
                       </p>
                     ) : null}
                   </div>
-                  <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
                     <div className="space-y-1">
                       <Label htmlFor="min-alloc">매수 비중 (%)</Label>
                       <Input
                         id="min-alloc"
                         type="number"
+                        min={10}
+                        max={100}
                         value={minuteDraft.parameters.allocationPct}
                         onChange={(e) => setMinuteParam("allocationPct", Number(e.target.value))}
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label htmlFor="min-sl">손절 (%)</Label>
+                      <Label htmlFor="min-holding-policy">보유 정책 (전략별 고정)</Label>
                       <Input
-                        id="min-sl"
-                        type="number"
-                        step="0.1"
-                        value={minuteDraft.parameters.stopLossPct}
-                        onChange={(e) => setMinuteParam("stopLossPct", Number(e.target.value))}
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label htmlFor="min-tp">익절 (%)</Label>
-                      <Input
-                        id="min-tp"
-                        type="number"
-                        step="0.1"
-                        value={minuteDraft.parameters.takeProfitPct}
-                        onChange={(e) => setMinuteParam("takeProfitPct", Number(e.target.value))}
+                        id="min-holding-policy"
+                        readOnly
+                        disabled
+                        value={
+                          minuteStrategy.holdingPolicy === "ALLOW_OVERNIGHT"
+                            ? "오버나잇 단기 스윙 (고정)"
+                            : "당일 청산 (고정)"
+                        }
                       />
                     </div>
                   </div>

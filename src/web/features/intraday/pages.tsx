@@ -99,18 +99,19 @@ const message = (error: unknown) =>
   error instanceof Error ? error.message : "요청에 실패했습니다.";
 const yesterday = () => intradayDate(Date.now() - 86_400_000);
 const defaults = (
-  strategyId: IntradayStrategyId = "intraday-orb",
-): IntradayRequest =>
-  ({
+  strategyId: IntradayStrategyId = "intraday-vwap-pullback-reclaim",
+): IntradayRequest => {
+  const def = getIntradayStrategy(strategyId);
+  return {
     mode: "intraday",
     strategyId,
     symbol: "",
     period: { from: intradayFirstBacktestDate(), to: yesterday() },
-    timeframe: getIntradayStrategy(strategyId).defaultTimeframe,
+    timeframe: def.defaultTimeframe,
     initialCash: 10_000_000,
-    parameters: { ...getIntradayStrategy(strategyId).defaults },
+    parameters: { ...def.defaults },
     execution: {
-      holdingPolicy: "DAY_ONLY",
+      holdingPolicy: def.holdingPolicy,
       commissionBps: 1.5,
       taxBps: 20,
       slippageBps: 5,
@@ -118,7 +119,8 @@ const defaults = (
       orderExpiryMinutes: 3,
       maxParticipationPct: 1,
     },
-  }) as IntradayRequest;
+  } as IntradayRequest;
+};
 function ErrorAlert({ error }: { error: unknown }) {
   return error ? (
     <Alert variant="destructive" role="alert">
@@ -608,9 +610,9 @@ function IntradayNewEditor({ initialRequest, cloneError }: { initialRequest: Int
                     ({
                       ...r,
                       strategyId: next.id,
-                      timeframe: next.timeframes.includes(r.timeframe) ? r.timeframe : next.defaultTimeframe,
+                      timeframe: next.defaultTimeframe,
                       parameters: { ...next.defaults },
-                      execution: { ...r.execution, holdingPolicy: next.defaultHoldingPolicy ?? "DAY_ONLY" },
+                      execution: { ...r.execution, holdingPolicy: next.holdingPolicy },
                     }) as IntradayRequest,
                 );
                 setValidation("");
@@ -633,8 +635,8 @@ function IntradayNewEditor({ initialRequest, cloneError }: { initialRequest: Int
           </p>
           <p className="text-sm text-muted-foreground">{strategy.caution}</p>
           <p className="text-xs text-muted-foreground">
-            전략 변경 시 지표·손절·익절 파라미터에 해당 전략의 기본값을 적용합니다.
-            연속 지표는 거래일 간 유지하고 당일 VWAP·ORB 시초 범위만 매일 초기화합니다(09:00~15:20, 진입 마감 15:10, 청산 신호 15:15).
+            전략 변경 시 파라미터·보유 정책에 해당 전략의 고정 기본값을 적용합니다.
+            전 전략 5분봉 확정 종가 판정 → 다음 1분봉 시가 체결(+0.5% 추격 가드 적용) 관례를 따릅니다.
           </p>
           <div className="grid gap-3 sm:grid-cols-3">
             {[...INTRADAY_TRADE_CONTROL_FIELDS, ...strategy.fields].map((field) => (
@@ -676,7 +678,7 @@ function IntradayNewEditor({ initialRequest, cloneError }: { initialRequest: Int
       }
       executionSection={
         <>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-3 sm:grid-cols-2">
             {numberField("초기 자금 (원)", request.initialCash, (n) =>
               setRequest((r) => ({ ...r, initialCash: n })),
             )}
@@ -684,18 +686,8 @@ function IntradayNewEditor({ initialRequest, cloneError }: { initialRequest: Int
               "투자 비율 (%)",
               request.parameters.allocationPct,
               (n) => params("allocationPct", n),
-            )}
-            {numberField(
-              "손절 (%)",
-              request.parameters.stopLossPct,
-              (n) => params("stopLossPct", n),
-              "0.1",
-            )}
-            {numberField(
-              "익절 (%)",
-              request.parameters.takeProfitPct,
-              (n) => params("takeProfitPct", n),
-              "0.1",
+              "1",
+              { min: 10, max: 100 },
             )}
           </div>
           <div className="space-y-3 border-t pt-4">
@@ -738,27 +730,17 @@ function IntradayNewEditor({ initialRequest, cloneError }: { initialRequest: Int
                 (n) => execution("maxParticipationPct", n),
                 "0.1",
               )}
-              <Field label="보유 정책">
-                <Select
-                  value={request.execution.holdingPolicy}
-                  onValueChange={(value) =>
-                    setRequest((r) => ({
-                      ...r,
-                      execution: {
-                        ...r.execution,
-                        holdingPolicy: value as IntradayRequest["execution"]["holdingPolicy"],
-                      },
-                    }))
+              <Field label="보유 정책 (전략별 고정)">
+                <Input
+                  readOnly
+                  disabled
+                  aria-label="보유 정책"
+                  value={
+                    strategy.holdingPolicy === "ALLOW_OVERNIGHT"
+                      ? "오버나잇 단기 스윙 (고정)"
+                      : "당일 청산 (고정)"
                   }
-                >
-                  <SelectTrigger className="w-full" aria-label="보유 정책">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="DAY_ONLY">당일 청산 (15:15)</SelectItem>
-                    <SelectItem value="ALLOW_OVERNIGHT">오버나잇 보유 허용</SelectItem>
-                  </SelectContent>
-                </Select>
+                />
               </Field>
             </div>
           </div>
@@ -774,7 +756,7 @@ function IntradayNewEditor({ initialRequest, cloneError }: { initialRequest: Int
               ["봉 주기", `${Number.parseInt(request.timeframe, 10)}분`],
               ["기간", `${request.period.from} ~ ${request.period.to}`],
               ["초기 자금", formatKrw(request.initialCash)],
-              ["손절 / 익절", `${request.parameters.stopLossPct}% / ${request.parameters.takeProfitPct}%`],
+              ["투자 비율", `${request.parameters.allocationPct}%`],
             ].map(([label, value]) => (
               <div key={label} className="flex justify-between gap-3 py-2">
                 <dt className="text-muted-foreground">{label}</dt>
@@ -934,8 +916,9 @@ function IntradayResult({ id }: { id: string }) {
             <span className="inline-block">거래량 조건 탈락 {money(result.diagnostics.volumeRejectedSignals)}회</span>{" · "}
             <span className="inline-block">장중 수익률 필터 차단 {money(result.diagnostics.driftFilterRejectedSignals)}회</span>{" · "}
             <span className="inline-block">진입 제어 차단 {money(result.diagnostics.entryControlBlockedSignals)}회</span>
+            {(result.diagnostics.chaseGuardBlocked ?? 0) > 0 ? <>{" · "}<span className="inline-block">추격 가드 차단 {money(result.diagnostics.chaseGuardBlocked ?? 0)}회</span></> : null}
             {(result.diagnostics.corporateActionAdjustments ?? 0) > 0 ? <>{" · "}<span className="inline-block">자본변동 보정 {money(result.diagnostics.corporateActionAdjustments ?? 0)}회</span></> : null}
-            {result.request.strategyId === "intraday-orb" ? <>{" · "}<span className="inline-block">시초 범위 누락 {money(result.diagnostics.orbIncompleteOpeningDays)}일</span></> : null}
+            {result.request.strategyId === "intraday-opening-range-breakout" || result.request.strategyId === "intraday-orb" ? <>{" · "}<span className="inline-block">시초 범위 누락 {money(result.diagnostics.orbIncompleteOpeningDays)}일</span></> : null}
           </div> : null}
         </CardContent></Card>
       </section>

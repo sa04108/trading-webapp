@@ -10,16 +10,19 @@ import type { IntradayBar, IntradayRequest, IntradayRun } from "../../src/shared
 const date = "2026-11-12";
 const at = (time: string) => Date.parse(`${date}T${time}:00+09:00`);
 const request: IntradayRequest = {
-  mode: "intraday", strategyId: "intraday-ema", symbol: "005930", period: { from: date, to: date },
-  timeframe: "15m", initialCash: 100_000,
-  parameters: { fast: 2, slow: 3, volumePeriod: 2, volumeMultiplier: 1, maxDailyEntries: 10, cooldownMinutes: 0, maxHoldingMinutes: 380, allocationPct: 95, stopLossPct: 50, takeProfitPct: 100 },
+  mode: "intraday", strategyId: "intraday-opening-range-breakout", symbol: "005930", period: { from: date, to: date },
+  timeframe: "5m", initialCash: 100_000,
+  parameters: { openingMinutes: 15, breakoutBufferBps: 0, minRangePct: 1, maxRangePct: 3, breakoutVolumeMultiple: 1, entryDeadlineMinutes: 90, takeProfitRangeMultiple: 3, takeProfitPct: 6, stopLossPct: 2.5, maxHoldingMinutes: 240, allocationPct: 95 },
   execution: { holdingPolicy: "DAY_ONLY", commissionBps: 2, taxBps: 10, slippageBps: 0, latencyMs: 1, orderExpiryMinutes: 3, maxParticipationPct: 10 },
 };
-const bars: IntradayBar[] = Array.from({ length: 380 }, (_, i) => ({
-  endMs: at("09:00") + (i + 1) * 60_000, open: i < 15 ? 1000 : i < 30 ? 990 : i < 45 ? 980 : 1010,
-  high: i < 15 ? 1000 : i < 30 ? 990 : i < 45 ? 980 : 1010, low: i < 15 ? 1000 : i < 30 ? 990 : i < 45 ? 980 : 1010,
-  close: i < 15 ? 1000 : i < 30 ? 990 : i < 45 ? 980 : 1010, volume: i === 61 ? 100 : 1000,
-}));
+const bars: IntradayBar[] = Array.from({ length: 380 }, (_, i) => {
+  const endMs = at("09:00") + (i + 1) * 60_000;
+  // 09:01~09:15 시초 범위 990~1005(폭 1.52%), 09:56~10:00 1010 돌파 → 10:00 BUY 신호, 10:02 10주 부분체결, 10:03 잔량 체결
+  if (i < 15) return { endMs, open: 990, high: 1005, low: 990, close: 1000, volume: 1000 };
+  if (i < 55) return { endMs, open: 1000, high: 1005, low: 1000, close: 1000, volume: 1000 };
+  if (i < 60) return { endMs, open: 1005, high: 1010, low: 1005, close: 1010, volume: 1000 };
+  return { endMs, open: 1010, high: 1010, low: 1010, close: 1010, volume: i === 61 ? 100 : 1000 };
+});
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanup.splice(0)) await close(); });
 
@@ -212,7 +215,7 @@ it("보관 기간이 지난 이전 실행의 설정을 가져와 오늘 확정�
   f.result.executionVersion = "previous-execution";
   const input = { sourceRunId: f.run.id, requestId: "a26fe604-8498-4b73-a93f-f9eb07c20005" };
   const version = f.result.strategyVersion;
-  f.result.strategyVersion = "1.0.0";
+  f.result.strategyVersion = "0.9.0";
   await expect(f.presets.createIntraday(input, "owner")).rejects.toMatchObject({ code: "UNSUPPORTED_EXECUTION" });
   f.result.strategyVersion = version;
   const created = await f.presets.createIntraday(input, "owner");
@@ -310,4 +313,29 @@ it("백테스트 없이 분봉 모의투자를 직접 생성하고 OFF 상태에
     request: { parameters: expect.objectContaining({ takeProfitPct: 5 }) },
   });
   expect(paramOnly.positions).toHaveLength(1);
+});
+
+it("폐기된 기존 5전략의 활성 모의계좌는 보유 포지션과 원장을 보존한 채 수동 청산 안내와 함께 안전 정지한다", async () => {
+  const f = fixture();
+  const created = await f.presets.createIntraday({ sourceRunId: "run-1", requestId: "a26fe604-8498-4b73-a93f-f9eb07c20011" }, "owner");
+  const service = f.presets.forPreset(created.id);
+  await service.activate(created.snapshot.revision, "owner");
+  f.setNow(at("10:03"));
+  await service.tick();
+  const before = service.snapshot();
+  expect(before.positions).toMatchObject([{ symbol: "005930", quantity: 10 }]);
+  // 기존 활성 계좌가 폐기된 EMA 전략이었던 상태를 재현한다.
+  const stored = f.database.sqlite.prepare("SELECT setup_json FROM trading_deployments WHERE id = ?").get(created.id) as { setup_json: string };
+  const legacySetup = JSON.parse(stored.setup_json);
+  legacySetup.request.strategyId = "intraday-ema";
+  f.database.sqlite.prepare("UPDATE trading_deployments SET setup_json = ? WHERE id = ?").run(JSON.stringify(legacySetup), created.id);
+  f.intraday.paperBars.mockClear();
+  f.setNow(at("10:04"));
+  await service.tick();
+  const after = service.snapshot();
+  expect(after.deployment?.status).toBe("INACTIVE");
+  expect(after.deployment?.lastError).toContain("수동으로 청산");
+  expect(after.positions).toMatchObject([{ symbol: "005930", quantity: 10 }]);
+  expect(after.account?.cashBuyingPower).toBe(before.account?.cashBuyingPower);
+  expect(f.intraday.paperBars).not.toHaveBeenCalled();
 });

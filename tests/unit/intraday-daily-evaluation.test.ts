@@ -9,18 +9,23 @@ const rates: RiskFreeRateHistory = {
   series: "KRW_MSB_91D", source: "USER_CSV", sourceSha256: "a".repeat(64), version: "b".repeat(64),
   coveredFrom: dates[0]!, coveredTo: dates.at(-1)!, changes: [{ date: dates[0]!, annualRatePct: 2.52 }],
 };
-function input() {
+function input(holdingPolicy: "DAY_ONLY" | "ALLOW_OVERNIGHT" = "DAY_ONLY", openQty = 0) {
   const equity: IntradayResult["equity"] = [], fills: IntradayResult["fills"] = [];
   let cash = 1000;
   for (const [i, rate] of [1, -2, 0, 3, -1, null, -1, 2].entries()) {
     if (rate === null) continue;
     const start = Date.parse(`${dates[i]}T09:00:00+09:00`), minutes = i === 7 ? 100 : 380;
     const closing = cash * (1 + rate / 100);
-    for (let j = 1; j <= minutes; j++) equity.push({ endMs: start + j * 60_000, equity: j === minutes ? closing : cash, cash: j === minutes ? closing : cash, quantity: 0 });
+    for (let j = 1; j <= minutes; j++) equity.push({ endMs: start + j * 60_000, equity: j === minutes ? closing : cash, cash: j === minutes ? closing : cash, quantity: openQty });
     if (rate !== 0) fills.push({ orderId: `fill-${i}`, atMs: start + 60_000, signalAtMs: start, eligibleAtMs: start + 1, side: "SELL", qty: 1, price: 100, commission: 0, tax: 0, reason: "DAY_EXIT" });
     cash = closing;
   }
-  return { request: { initialCash: 1000 } as IntradayResult["request"], equity, fills, position: { quantity: 0, averagePrice: 0, lastPrice: 100 } };
+  return {
+    request: { initialCash: 1000, execution: { holdingPolicy } } as IntradayResult["request"],
+    equity,
+    fills,
+    position: { quantity: openQty, averagePrice: openQty > 0 ? 100 : 0, lastPrice: 100 },
+  };
 }
 
 // 기존 엔진 체결 검사는 누락일과 정상 무거래일의 통계 분모, 불완전한 후보의 선택을 구분하지 않는다.
@@ -47,5 +52,11 @@ describe("분봉 일별 평가의 관측 범위", () => {
     expect(evaluateValidationCandidate(metrics, optimization)).toEqual({ eligible: false, reasons: ["INCOMPLETE_PERIOD", "INSUFFICIENT_TRADING_DAYS"] });
     expect(evaluateValidationCandidate({ ...metrics, intradayDaily: undefined }, optimization)).toEqual({ eligible: false, reasons: ["TRADING_DAYS_UNAVAILABLE"] });
     expect(evaluateValidationCandidate({ ...metrics, intradayDaily: { ...summary, isComplete: true, activeDays: 6 } }, optimization)).toEqual({ eligible: true, reasons: [] });
+  });
+  it("ALLOW_OVERNIGHT 전략의 종료 시점 보유 포지션은 당일 청산 실패로 취급하지 않는다", () => {
+    const dayOnly = buildIntradayDailyReport(input("DAY_ONLY", 5), dates, 380, rates);
+    const overnight = buildIntradayDailyReport(input("ALLOW_OVERNIGHT", 5), dates, 380, rates);
+    expect(dayOnly.summary.exitFailedDays).toBe(1);
+    expect(overnight.summary.exitFailedDays).toBe(0);
   });
 });

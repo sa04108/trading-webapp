@@ -145,7 +145,7 @@ describe('API reference & unified strategy catalog', () => {
     // 3개 매매방식 전체 전략의 파라미터 스키마 조회 지원
     for (const sample of [
       { id: 'range-breakout', tradingMode: 'STOCK_DAILY', backtestEndpoint: '/api/v1/backtests' },
-      { id: 'intraday-orb', tradingMode: 'STOCK_INTRADAY', backtestEndpoint: '/api/v1/intraday/runs' },
+      { id: 'intraday-vwap-pullback-reclaim', tradingMode: 'STOCK_INTRADAY', backtestEndpoint: '/api/v1/intraday/runs' },
       { id: 'crypto-donchian-breakout', tradingMode: 'CRYPTO', backtestEndpoint: '/api/v1/crypto/backtests' },
     ] as const) {
       const schemaRes = await ctx.app.inject({ method: 'GET', url: `/api/v1/strategies/${sample.id}/schema`, cookies });
