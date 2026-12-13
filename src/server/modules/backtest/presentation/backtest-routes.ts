@@ -141,7 +141,6 @@ export interface BacktestRouteDeps {
   readonly executionProgress?: (job: BacktestJobSummaryRow) => ExecutionProgress | null;
   readonly clock: Clock;
   readonly benchmarks: BenchmarkService;
-  readonly isIntradayDraining: (id: string) => boolean;
 }
 
 const MIN_FREE_DISK_BYTES = 500 * 1024 * 1024;
@@ -420,7 +419,6 @@ export function registerBacktestRoutes(
   } = deps;
 
   const deletions = new BacktestDeletionService(deps.database.db, {
-    isIntradayDraining: deps.isIntradayDraining,
     beforeDeleteDaily: ids => preserveCompletedWizards(deps.database, ids),
     collectPreparations: () => { new PreparationReferenceService(deps.database).collect(); },
   });

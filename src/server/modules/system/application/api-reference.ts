@@ -28,8 +28,7 @@ const groupOrder = new Map<string, number>(API_REFERENCE_GROUPS.map((name, index
 const modeOrder: Record<ApiTradingMode, number> = {
   COMMON: 0,
   STOCK_DAILY: 1,
-  STOCK_INTRADAY: 2,
-  CRYPTO: 3,
+  CRYPTO: 2,
 };
 
 export interface ApiReferenceStore {

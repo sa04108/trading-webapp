@@ -9,7 +9,6 @@ import {
   IntradayService,
   type IntradayTerminalEvent,
 } from "../application/intraday-service.js";
-import { executeIntraday } from "../application/forked-intraday-engine.js";
 import { ParquetIntradayStore } from "./parquet-intraday-store.js";
 import { TossIntradaySource } from "./toss-intraday-source.js";
 
@@ -40,7 +39,6 @@ export function createIntradayService(options: {
     store: new ParquetIntradayStore(path.join(options.dataRoot, "intraday")),
     source: options.client ? new TossIntradaySource(options.client) : null,
     calendar: createOfficialKrxTradingCalendar(),
-    execute: executeIntraday,
     onRecoveryFailure: options.onRecoveryFailure,
     onTerminal: options.onTerminal,
     validateSymbol: async (symbol, signal) => {
@@ -63,7 +61,7 @@ export function createIntradayService(options: {
       );
       if (!parsed.success)
         throw new IntradayError(
-          "초기 분봉 백테스트는 토스에서 종목 식별·상장일을 확인할 수 있는 KOSPI·KOSDAQ 보통주만 지원합니다.",
+          "분봉 수집은 토스에서 종목 식별·상장일을 확인할 수 있는 KOSPI·KOSDAQ 보통주만 지원합니다.",
         );
       const value = {
         listDate: parsed.data.listDate,

@@ -36,7 +36,7 @@ function canonical(value: unknown): string {
   if (value !== null && typeof value === "object") return `{${Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, v]) => `${JSON.stringify(key)}:${canonical(v)}`).join(",")}}`;
   return JSON.stringify(value);
 }
-const href = (mode: ConfigurationSearchMode, id: string) => mode === "daily" ? `/backtests/${encodeURIComponent(id)}` : `/backtests/intraday/${encodeURIComponent(id)}`;
+const href = (_mode: ConfigurationSearchMode, id: string) => `/backtests/${encodeURIComponent(id)}`;
 
 export class ConfigurationSearchService {
   private activePump: Promise<void> | null = null;

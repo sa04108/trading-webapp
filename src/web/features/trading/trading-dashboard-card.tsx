@@ -3,7 +3,7 @@ import { Link } from "react-router";
 import type { CryptoPaperAccountSummary } from "@shared/crypto";
 import { api } from "@/lib/api-client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { TrackBadge, type StrategyTrack } from "@/components/strategy-track-tabs";
+import { TrackBadge } from "@/components/strategy-track-tabs";
 import { useTradingPresets } from "./api";
 
 type Status = "ACTIVE" | "INACTIVE" | "ERROR";
@@ -43,26 +43,19 @@ export function TradingDashboardCard() {
           <p role="alert">모의투자 목록을 불러오지 못했습니다.</p>
         ) : hasAny ? (
           <ul className="divide-y">
-            {stockPresets.map((preset) => {
-              const track: StrategyTrack = preset.kind === "intraday" ? "intraday" : "daily";
-              const to =
-                track === "intraday"
-                  ? `/trading/intraday?presetId=${encodeURIComponent(preset.id)}`
-                  : `/trading?presetId=${encodeURIComponent(preset.id)}`;
-              return (
-                <li key={`stock:${preset.id}`}>
-                  <Link
-                    className="flex min-h-11 min-w-0 items-center gap-2.5 rounded hover:underline focus-visible:outline"
-                    to={to}
-                  >
-                    <StatusMarker status={preset.status} />
-                    <TrackBadge track={track} />
-                    <span className="truncate">{preset.title}</span>
-                    <span className="sr-only"> · {labels[preset.status]}</span>
-                  </Link>
-                </li>
-              );
-            })}
+            {stockPresets.map((preset) => (
+              <li key={`stock:${preset.id}`}>
+                <Link
+                  className="flex min-h-11 min-w-0 items-center gap-2.5 rounded hover:underline focus-visible:outline"
+                  to={`/trading?presetId=${encodeURIComponent(preset.id)}`}
+                >
+                  <StatusMarker status={preset.status} />
+                  <TrackBadge track="daily" />
+                  <span className="truncate">{preset.title}</span>
+                  <span className="sr-only"> · {labels[preset.status]}</span>
+                </Link>
+              </li>
+            ))}
             {cryptoAccounts.map((acc) => (
               <li key={`crypto:${acc.id}`}>
                 <Link
@@ -94,9 +87,6 @@ export function TradingDashboardCard() {
         <div className="flex flex-wrap gap-4">
           <Link className="underline underline-offset-4" to="/trading">
             주식 일봉 모의투자
-          </Link>
-          <Link className="underline underline-offset-4" to="/trading/intraday">
-            주식 분봉 모의투자
           </Link>
           <Link className="underline underline-offset-4" to="/trading/crypto">
             코인 모의투자

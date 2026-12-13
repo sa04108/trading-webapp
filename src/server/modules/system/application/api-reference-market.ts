@@ -14,11 +14,9 @@ import type {
   ApiReferenceGroup,
   ApiTradingMode,
 } from '../../../../shared/schemas/api-reference.js';
-import { intradayCollectSchema, intradayRequestSchema } from '../../../../shared/schemas/intraday.js';
+import { intradayCollectSchema } from '../../../../shared/schemas/intraday.js';
 import { periodValidationConfigSchema } from '../../../../shared/schemas/period-validation.js';
 import {
-  intradayTradingPresetSchema,
-  intradayTradingUpdateSchema,
   tradingPresetCreateSchema,
   tradingPresetTitleSchema,
   tradingRevisionSchema,
@@ -104,20 +102,20 @@ const add = (
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const dateQuery = (name: string) => query(name, 'string', 'YYYY-MM-DD 날짜.', true);
 
-// 전략 (주식 일봉·주식 분봉·코인 통합 카탈로그)
+// 전략 (주식 일봉·코인 통합 카탈로그)
 add(
   '전략',
   'COMMON',
   'GET',
   '/strategies',
   '전체 전략 목록',
-  '주식 일봉(STOCK_DAILY), 주식 분봉(STOCK_INTRADAY), 코인(CRYPTO) 3개 매매방식 정보(tradingModes)와 각 전략의 소속 분류·백테스트 엔드포인트를 포함한 strategies 배열을 반환합니다.',
+  '주식 일봉(STOCK_DAILY), 코인(CRYPTO) 2개 매매방식 정보(tradingModes)와 각 전략의 소속 분류·백테스트 엔드포인트를 포함한 strategies 배열을 반환합니다.',
   {
     params: [
       query(
         'tradingMode',
-        'STOCK_DAILY | STOCK_INTRADAY | CRYPTO',
-        '지정하면 해당 매매방식 전략만 필터링해 반환합니다. 생략하면 3개 매매방식 전체를 반환합니다.',
+        'STOCK_DAILY | CRYPTO',
+        '지정하면 해당 매매방식 전략만 필터링해 반환합니다. 생략하면 전체 매매방식을 반환합니다.',
       ),
     ],
     errors: [400],
@@ -130,7 +128,7 @@ add(
   'GET',
   '/strategies/:strategyId/schema',
   '전략 파라미터 스키마',
-  '주식 일봉·주식 분봉·코인 전체 전략 중 선택한 전략의 소속 매매방식(tradingMode), 백테스트 엔드포인트(backtestEndpoint)와 파라미터 JSON Schema를 반환합니다.',
+  '주식 일봉·코인 전체 전략 중 선택한 전략의 소속 매매방식(tradingMode), 백테스트 엔드포인트(backtestEndpoint)와 파라미터 JSON Schema를 반환합니다.',
   {
     errors: [404],
     responseSchema: strategyParameterSchemaResponseSchema,
@@ -166,12 +164,12 @@ add('시장·종목 데이터', 'COMMON', 'POST', '/benchmarks/backfill', '벤�
   status: 202,
   errors: [400],
 });
-add('시장·종목 데이터', 'STOCK_INTRADAY', 'GET', '/intraday/data', '[주식 분봉] 데이터 현황', 'configured, retentionDays, quoteScope, 저장된 symbols와 사용자별 collections를 반환합니다.');
-add('시장·종목 데이터', 'STOCK_INTRADAY', 'GET', '/intraday/symbols', '[주식 분봉] 종목 검색', '검색어에 일치하는 symbols를 반환합니다.', {
+add('시장·종목 데이터', 'STOCK_DAILY', 'GET', '/intraday/data', '[주식] 분봉 데이터 현황', 'configured, retentionDays, quoteScope, 저장된 symbols와 사용자별 collections를 반환합니다.');
+add('시장·종목 데이터', 'STOCK_DAILY', 'GET', '/intraday/symbols', '[주식] 최근 시세 종목 검색', '검색어에 일치하는 symbols를 반환합니다.', {
   params: [query('q', 'string', '종목 코드 또는 이름 검색어 1~50자.', true)],
   errors: [400],
 });
-add('시장·종목 데이터', 'STOCK_INTRADAY', 'GET', '/intraday/chart', '[주식 분봉] 차트 시세', 'symbol, timeframe, bars, revision, gaps, totalBars 및 truncated를 반환합니다.', {
+add('시장·종목 데이터', 'STOCK_DAILY', 'GET', '/intraday/chart', '[주식] 최근 시세 차트', 'symbol, timeframe, bars, revision, gaps, totalBars 및 truncated를 반환합니다.', {
   params: [
     query('symbol', 'string', '6자리 종목 코드.', true),
     dateQuery('from'),
@@ -179,58 +177,16 @@ add('시장·종목 데이터', 'STOCK_INTRADAY', 'GET', '/intraday/chart', '[�
     query('timeframe', 'string', '1m, 5m, 10m, 15m, 30m, 1h, 1d, 1w 또는 1mo.', true),
   ],
 });
-add('시장·종목 데이터', 'STOCK_INTRADAY', 'POST', '/intraday/collections', '[주식 분봉] 데이터 수집 시작', '요청 종목과 기간의 분봉 수집 작업을 시작하고 작업 상태를 반환합니다.', {
+add('시장·종목 데이터', 'STOCK_DAILY', 'POST', '/intraday/collections', '[주식] 분봉 데이터 수집 시작', '요청 종목과 기간의 분봉 수집 작업을 시작하고 작업 상태를 반환합니다.', {
   input: body('종목과 수집 기간.', intradayCollectSchema),
   status: 202,
   errors: [400, 429],
 });
-add('시장·종목 데이터', 'STOCK_INTRADAY', 'DELETE', '/intraday/collections/:id', '[주식 분봉] 데이터 수집 취소', '사용자 소유 분봉 수집 작업을 취소하고 상태를 반환합니다.');
+add('시장·종목 데이터', 'STOCK_DAILY', 'DELETE', '/intraday/collections/:id', '[주식] 분봉 데이터 수집 취소', '사용자 소유 분봉 수집 작업을 취소하고 상태를 반환합니다.');
 add('시장·종목 데이터', 'CRYPTO', 'GET', '/crypto/markets', '[코인] 업비트 원화 마켓', '현재 상장된 업비트 원화 마켓의 코드, 한글/영문 이름, 투자유의종목 여부를 반환합니다.', { errors: [502] });
 
-// 백테스트 — 주식 분봉
-const validation = body('HOLDOUT 또는 WALK_FORWARD 기간 설정과 선택적 최적화.', periodValidationConfigSchema);
-add('백테스트', 'STOCK_INTRADAY', 'GET', '/intraday/runs', '[주식 분봉] 백테스트 이력', '사용자 소유 분봉 runs와 total, deletableCount, selectionCount를 반환합니다. CAGR 정렬은 지원하지 않습니다.', {
-  params: [
-    query('limit', 'integer', '페이지 크기 1~200 (기본 100).'),
-    query('offset', 'integer', '첫 항목 오프셋 (기본 0).'),
-    query('strategyId', 'string', '주식 분봉 전략 ID 필터.'),
-    query('sort', 'string', 'createdAt, periodEnd, duration 또는 returnPct (기본 createdAt).'),
-    query('dir', 'string', 'asc 또는 desc (기본 desc).'),
-  ],
-  errors: [400],
-});
-add('백테스트', 'STOCK_INTRADAY', 'POST', '/intraday/runs', '[주식 분봉] 백테스트 제출', '주식 분봉 백테스트를 대기열에 등록하고 실행 상태를 반환합니다.', {
-  input: body('주식 분봉 전략, 종목, 기간과 실행 설정.', intradayRequestSchema),
-  status: 202,
-  errors: [400, 429],
-});
-add('백테스트', 'STOCK_INTRADAY', 'GET', '/intraday/runs/:id', '[주식 분봉] 백테스트 상세', '사용자 소유 분봉 실행의 요청, 상태 및 완료 결과를 반환합니다.');
-add('백테스트', 'STOCK_INTRADAY', 'DELETE', '/intraday/runs/:id', '[주식 분봉] 백테스트 취소', '분봉 백테스트 실행 취소를 요청하고 실행 상태를 반환합니다.');
-add('백테스트', 'STOCK_INTRADAY', 'DELETE', '/intraday/history/:id', '[주식 분봉] 백테스트 삭제', '종료된 사용자 소유 분봉 실행과 연결된 설정 탐색 실험·기간검증·하위 결과를 함께 삭제합니다. 실행 또는 정리 중인 작업이 있으면 전체 삭제를 거부합니다.', {
-  status: 204,
-  errors: [400, 404, 409],
-});
-add('백테스트', 'STOCK_INTRADAY', 'POST', '/intraday/runs/:id/clone', '[주식 분봉] 백테스트 복제', '종료된 분봉 실행의 요청으로 새 분봉 실행을 제출합니다.', { status: 202, errors: [400, 404, 429] });
-add('백테스트', 'STOCK_INTRADAY', 'GET', '/intraday/runs/:id/export', '[주식 분봉] 결과 다운로드', '완료된 분봉 실행 전체를 JSON 파일로 반환합니다.');
-add('백테스트', 'STOCK_INTRADAY', 'GET', '/intraday/runs/:id/benchmarks', '[주식 분봉] 벤치마크 비교', '완료된 분봉 결과의 benchmarkIds, comparisons, backfill을 반환합니다.', { errors: [404, 409] });
-add('백테스트', 'STOCK_INTRADAY', 'PATCH', '/intraday/runs/:id/benchmarks', '[주식 분봉] 벤치마크 선택 저장', '분봉 백테스트의 중복 없는 benchmarkIds를 저장하고 선택값을 반환합니다.', {
-  input: body('선택할 benchmarkIds. KOSPI, KOSDAQ, SP500, NASDAQCOM, NASDAQ100, DJIA, BTC, ETH 중 중복 없이 최대 8개.', benchmarkSelectionSchema),
-  errors: [400, 404, 409],
-});
-add('백테스트', 'STOCK_INTRADAY', 'GET', '/intraday/runs/:id/lineage', '[주식 분봉] 결과 계보', 'kind, roleLabel, complete 및 items로 상위 결과 경로를 반환합니다.');
-add('백테스트', 'STOCK_INTRADAY', 'POST', '/intraday/runs/:id/validations/preview', '[주식 분봉] 기간 검증 계획', '설정으로 분할 구간 및 실행량 plan을 반환합니다.', { input: validation });
-add('백테스트', 'STOCK_INTRADAY', 'GET', '/intraday/runs/:id/validations', '[주식 분봉] 기간 검증 목록', '원본 분봉 실행의 experiments 배열을 반환합니다.');
-add('백테스트', 'STOCK_INTRADAY', 'POST', '/intraday/runs/:id/validations', '[주식 분봉] 기간 검증 시작', '분봉 기간 검증 experiment를 저장하고 실행합니다.', {
-  input: validation,
-  status: 201,
-  errors: [400, 404, 409, 429],
-});
-add('백테스트', 'STOCK_INTRADAY', 'GET', '/intraday/validations/:id', '[주식 분봉] 기간 검증 상세', '사용자 소유 분봉 기간 검증 experiment, 구간과 시험 결과를 반환합니다.');
-add('백테스트', 'STOCK_INTRADAY', 'GET', '/intraday/validations/:id/trials/:trialId/daily', '[주식 분봉] 검증 일별 보고서', '분봉 검증 시험의 일별 결과 report를 반환합니다.');
-add('백테스트', 'STOCK_INTRADAY', 'POST', '/intraday/validations/:id/cancel', '[주식 분봉] 기간 검증 취소', '분봉 검증과 하위 실행의 취소를 요청하고 experiment를 반환합니다.');
-add('백테스트', 'STOCK_INTRADAY', 'DELETE', '/intraday/validations/:id', '[주식 분봉] 기간 검증 삭제', '종료된 분봉 검증 실험을 삭제합니다.', { status: 204, errors: [400, 404, 409] });
-
 // 백테스트 — 코인
+const validation = body('HOLDOUT 또는 WALK_FORWARD 기간 설정과 선택적 최적화.', periodValidationConfigSchema);
 add('백테스트', 'CRYPTO', 'GET', '/crypto/backtests', '[코인] 백테스트 이력', '사용자 소유의 코인 백테스트 실행 목록과 total, deletableCount, selectionCount를 반환합니다.', {
   params: [
     query('strategyId', 'string', '코인 전략 ID 필터.'),
@@ -273,16 +229,6 @@ const revision = body('현재 expectedRevision을 지정합니다.', tradingRevi
 const activation = body('expectedRevision과 acknowledged=true를 지정합니다.', tradingRevisionSchema.extend({ acknowledged: z.literal(true) }));
 const presetScope = [query('presetId', 'string', '모의투자 목록에서 받은 ID. 생략하면 기존 기본 계좌를 사용합니다.')];
 add('운용', 'STOCK_DAILY', 'GET', '/trading/presets', '[주식] 모의투자 목록', 'presets는 활성·꺼짐·문제 순서, 같은 상태에서는 생성 시각순입니다. 제거된 전략은 목록에 표시되지 않으며 계좌와 거래 이력은 보존됩니다.');
-add('운용', 'STOCK_INTRADAY', 'POST', '/trading/intraday-presets', '[주식 분봉] 모의투자 생성', '완료된 분봉 백테스트 ID 또는 직접 입력한 분봉 전략·종목·체결 설정으로 독립된 비활성 모의계좌를 만듭니다.', {
-  input: body('원본 분봉 백테스트 ID 또는 직접 분봉 설정과 재시도 UUID, 선택적 이름·초기 모의자금.', intradayTradingPresetSchema),
-  status: 201,
-  errors: [400, 404, 409, 422],
-});
-add('운용', 'STOCK_INTRADAY', 'PUT', '/trading/intraday-preset', '[주식 분봉] 모의투자 설정 변경', 'OFF 상태 분봉 모의투자의 파라미터·체결 조건을 수정합니다. 보유 포지션이 없으면 전략·종목·봉 주기 변경, 첫 체결 전이면 초기 모의자금 변경도 허용합니다.', {
-  params: presetScope,
-  input: body('수정할 분봉 설정, expectedRevision, 선택적 이름과 초기 모의자금.', intradayTradingUpdateSchema),
-  errors: [400, 404, 409, 422],
-});
 add('운용', 'STOCK_DAILY', 'POST', '/trading/presets', '[주식 일봉] 모의투자 생성', '독립된 모의계좌와 비활성 전략을 생성하고 id와 snapshot을 반환합니다. title을 생략하면 전략 이름을 표시합니다.', {
   input: body('전략 설정, 선택적 초기 모의자금, expectedRevision=0, 재시도 시 유지할 UUID requestId.', tradingPresetCreateSchema),
   status: 201,

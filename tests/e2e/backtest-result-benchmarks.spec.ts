@@ -87,3 +87,98 @@ test("완료 결과에서 여러 지수 선택을 저장하고 비교 실패를 
   await page.reload();
   await expect(page.getByText("선택한 비교 지수가 없습니다.")).toBeVisible();
 });
+
+// 단위 테스트는 Recharts 툴팁의 실제 호버 렌더링(filterNull=false, separator)을 검증하지 못한다.
+test("벤치마크 비교 차트 호버 시 같은 날짜의 모든 지수를 함께 표시하고 가격이 없는 지수는 '-'로 표시한다", async ({ page }, testInfo) => {
+  await login(page);
+  const d1 = Date.parse("2023-01-02T00:00:00Z");
+  const d2 = Date.parse("2023-01-03T00:00:00Z");
+  const d3 = Date.parse("2023-01-04T00:00:00Z");
+  const backfill = { benchmarkId: null, state: "IDLE", from: null, to: null, cursorDate: null, error: null };
+
+  await page.route(`**/api/v1/backtests/${id}`, (route) => route.fulfill({ json: {
+    job: { id, status: "COMPLETED", request, strategyId: request.strategyId, createdAtMs: d1, completedAtMs: d3, cloneSourceJobId: null, error: null },
+    run: null, metrics, benchmark: null, provenancePin: null, universeRebalancing: [],
+  } }));
+  await page.route(`**/api/v1/backtests/${id}/series`, (route) => route.fulfill({ json: {
+    equity: [
+      { tsMs: d1, value: 10_000_000 },
+      { tsMs: d2, value: 10_500_000 },
+      { tsMs: d3, value: 11_000_000 },
+    ],
+    benchmark: [],
+    drawdown: [],
+    monthly: [],
+    symbols: [],
+    totalEquityPoints: 3,
+  } }));
+  await page.route(`**/api/v1/backtests/${id}/trades?**`, (route) => route.fulfill({ json: { trades: [], total: 0 } }));
+  await page.route(`**/api/v1/backtests/${id}/benchmarks`, (route) => route.fulfill({ json: {
+    benchmarkIds: ["KOSPI", "SP500"],
+    backfill,
+    comparisons: [
+      {
+        benchmarkId: "KOSPI",
+        name: "코스피",
+        available: true,
+        unavailableReason: null,
+        totalReturnPct: 4,
+        maxDrawdownPct: 0,
+        excessReturnPct: 6,
+        points: [
+          { tsMs: d1, value: 0 },
+          { tsMs: d2, value: 2 },
+          { tsMs: d3, value: 4 },
+        ],
+      },
+      {
+        benchmarkId: "SP500",
+        name: "S&P 500",
+        available: true,
+        unavailableReason: null,
+        totalReturnPct: 6,
+        maxDrawdownPct: 0,
+        excessReturnPct: 4,
+        // d2(2023-01-03)에는 S&P 500 가격이 없는 휴장일로 가정
+        points: [
+          { tsMs: d1, value: 0 },
+          { tsMs: d3, value: 6 },
+        ],
+      },
+    ],
+  } }));
+
+  await page.goto(`/backtests/${id}`);
+  const chart = page.getByRole("img", { name: "전략과 선택한 벤치마크 수익률 비교 차트" });
+  await expect(chart).toBeVisible();
+  const surface = chart.getByRole("application");
+  await expect(surface).toBeVisible();
+  await surface.scrollIntoViewIfNeeded();
+  const box = await surface.boundingBox();
+  expect(box).not.toBeNull();
+  const inspectAt = async (xRatio: number) => {
+    const x = box!.x + box!.width * xRatio;
+    const y = box!.y + box!.height * 0.5;
+    if (testInfo.project.use.hasTouch) {
+      await page.touchscreen.tap(x, y);
+    } else {
+      await page.mouse.move(x, y);
+    }
+  };
+
+  // 가운데(2023-01-03) 호버/터치: 전략·코스피는 수익률, 가격 없는 S&P 500은 '-'로 함께 표시되어야 한다.
+  await inspectAt(0.52);
+  const tooltip = chart.locator(".recharts-default-tooltip");
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toContainText("2023-01-03");
+  await expect(tooltip).toContainText("전략: 5.00%");
+  await expect(tooltip).toContainText("코스피: 2.00%");
+  await expect(tooltip).toContainText("S&P 500: -");
+
+  // 오른쪽 끝(2023-01-04) 호버/터치: 세 시리즈 모두 실제 수익률로 함께 표시되어야 한다.
+  await inspectAt(0.95);
+  await expect(tooltip).toContainText("2023-01-04");
+  await expect(tooltip).toContainText("전략: 10.00%");
+  await expect(tooltip).toContainText("S&P 500: 6.00%");
+  await expect(tooltip).toContainText("코스피: 4.00%");
+});

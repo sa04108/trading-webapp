@@ -8,9 +8,7 @@ import { backtestMetrics } from "../../src/server/shared/db/backtest-result-sche
 import {
   backtestBenchmarkSelections,
   cryptoBenchmarkSelections,
-  intradayBenchmarkSelections,
 } from "../../src/server/shared/db/backtest-benchmark-schema.js";
-import { intradayRuns } from "../../src/server/shared/db/intraday-schema.js";
 import { cryptoRuns } from "../../src/server/shared/db/crypto-schema.js";
 
 const period = { from: "2026-01-05", to: "2026-01-07" };
@@ -75,7 +73,7 @@ describe("결과 화면의 벤치마크 비교", () => {
     expect(db.select().from(backtestBenchmarkSelections).all()).toEqual([]);
   });
 
-  it("분봉 및 코인 백테스트에서도 BTC·ETH 포함 벤치마크 비교·소유권 격리·삭제 연쇄 정리를 수행한다", async ({ ctx, cookie, admin }) => {
+  it("코인 백테스트에서도 BTC·ETH 포함 벤치마크 비교·소유권 격리·삭제 연쇄 정리를 수행한다", async ({ ctx, cookie, admin }) => {
     const db = ctx.container.database.db;
     const ownerId = ctx.container.userRepository.findByUsername(admin.username)!.id;
     for (const [benchmarkId, closes] of [
@@ -87,28 +85,6 @@ describe("결과 화면의 벤치마크 비교", () => {
         closes.map((close, i) => ({ benchmarkId, date: `2026-01-0${5 + i}`, close, syncedAtMs: 1 })),
       ).run();
     }
-
-    // 분봉 완료/미완료 실행 준비
-    db.insert(intradayRuns).values([
-      {
-        id: "intraday-done",
-        ownerId,
-        status: "COMPLETED",
-        requestJson: JSON.stringify({ mode: "intraday", strategyId: "intraday-ema", symbol: "005930", period }),
-        resultJson: JSON.stringify({ metrics: { returnPct: 18, maxDrawdownPct: -4, dailyMaxDrawdownPct: -2 } }),
-        createdAtMs: 1,
-        updatedAtMs: 1,
-      },
-      {
-        id: "intraday-running",
-        ownerId,
-        status: "RUNNING",
-        requestJson: JSON.stringify({ mode: "intraday", strategyId: "intraday-ema", symbol: "005930", period }),
-        resultJson: null,
-        createdAtMs: 2,
-        updatedAtMs: 2,
-      },
-    ]).run();
 
     // 코인 완료/미완료 실행 준비 (totalReturn은 비율 0.30 = +30%)
     db.insert(cryptoRuns).values([
@@ -140,20 +116,6 @@ describe("결과 화면의 벤치마크 비교", () => {
       },
     ]).run();
 
-    // 분봉 벤치마크 비교 검증
-    expect((await ctx.app.inject({ method: "GET", url: "/api/v1/intraday/runs/intraday-done/benchmarks" })).statusCode).toBe(401);
-    expect((await ctx.app.inject({ method: "GET", url: "/api/v1/intraday/runs/intraday-running/benchmarks", cookies: { session: cookie } })).statusCode).toBe(409);
-    expect((await ctx.app.inject({ method: "PATCH", url: "/api/v1/intraday/runs/intraday-done/benchmarks", cookies: { session: cookie }, payload: { benchmarkIds: ["KOSPI", "BTC"] } })).statusCode).toBe(200);
-    const intradayRes = (await ctx.app.inject({ method: "GET", url: "/api/v1/intraday/runs/intraday-done/benchmarks", cookies: { session: cookie } })).json();
-    expect(intradayRes.benchmarkIds).toEqual(["KOSPI", "BTC"]);
-    expect(intradayRes.comparisons[0]).toMatchObject({ benchmarkId: "KOSPI", available: true });
-    expect(intradayRes.comparisons[0].totalReturnPct).toBeCloseTo(10);
-    expect(intradayRes.comparisons[0].excessReturnPct).toBeCloseTo(8);
-    expect(intradayRes.comparisons[1]).toMatchObject({ benchmarkId: "BTC", available: true });
-    expect(intradayRes.comparisons[1].totalReturnPct).toBeCloseTo(20);
-    expect(intradayRes.comparisons[1].maxDrawdownPct).toBeCloseTo(-10);
-    expect(intradayRes.comparisons[1].excessReturnPct).toBeCloseTo(-2);
-
     // 코인 벤치마크 비교 검증 (totalReturn 0.3 -> 30% 환산)
     expect((await ctx.app.inject({ method: "GET", url: "/api/v1/crypto/backtests/crypto-done/benchmarks" })).statusCode).toBe(401);
     expect((await ctx.app.inject({ method: "GET", url: "/api/v1/crypto/backtests/crypto-running/benchmarks", cookies: { session: cookie } })).statusCode).toBe(409);
@@ -165,17 +127,73 @@ describe("결과 화면의 벤치마크 비교", () => {
     expect(cryptoRes.comparisons[1].totalReturnPct).toBeCloseTo(5);
     expect(cryptoRes.comparisons[1].excessReturnPct).toBeCloseTo(25);
 
-    // 다른 사용자는 타인의 분봉·코인 실행 벤치마크에 접근할 수 없다(404).
+    // 다른 사용자는 타인의 코인 실행 벤치마크에 접근할 수 없다(404).
     const other = await createTestAdmin(ctx.container, { username: "other-owner" });
     const login = await ctx.app.inject({ method: "POST", url: "/api/v1/auth/login", payload: { username: other.username, password: other.password } });
     const otherCookie = login.cookies.find((item) => item.name === "session")!.value;
-    expect((await ctx.app.inject({ method: "GET", url: "/api/v1/intraday/runs/intraday-done/benchmarks", cookies: { session: otherCookie } })).statusCode).toBe(404);
     expect((await ctx.app.inject({ method: "GET", url: "/api/v1/crypto/backtests/crypto-done/benchmarks", cookies: { session: otherCookie } })).statusCode).toBe(404);
 
     // 실행 삭제 시 선택 테이블도 외래키 연쇄 삭제된다.
-    db.delete(intradayRuns).where(eq(intradayRuns.id, "intraday-done")).run();
     db.delete(cryptoRuns).where(eq(cryptoRuns.id, "crypto-done")).run();
-    expect(db.select().from(intradayBenchmarkSelections).all()).toEqual([]);
     expect(db.select().from(cryptoBenchmarkSelections).all()).toEqual([]);
+  });
+
+  // 기존 비교 테스트는 3일 구간만 검사해 1,000일 초과 시 지수별 독립 LTTB로 날짜가 어긋나는 결함을 놓쳤다.
+  it("1,000일 초과 구간에서도 벤치마크별 독립 다운샘플링 없이 전체 일봉 날짜를 보존한다", async ({ ctx, cookie }) => {
+    const db = ctx.container.database.db;
+    const totalDays = 1_005;
+    const startMs = Date.parse("2023-01-01T00:00:00Z");
+    const dayMs = 86_400_000;
+    const dates = Array.from({ length: totalDays }, (_, i) =>
+      new Date(startMs + i * dayMs).toISOString().slice(0, 10),
+    );
+    const longPeriod = { from: dates[0]!, to: dates.at(-1)! };
+    db.insert(backtestJobs).values({
+      id: "long-period",
+      strategyId: "range-breakout",
+      status: "COMPLETED",
+      requestJson: JSON.stringify({ period: longPeriod }),
+      universeRuleJson: "{}",
+      universeScheduleJson: "[]",
+      createdAtMs: 1,
+    }).run();
+    db.insert(backtestMetrics).values({
+      jobId: "long-period",
+      totalReturnPct: 50,
+      maxDrawdownPct: -10,
+      tradeCount: 10,
+      metricsJson: JSON.stringify({ totalReturnPct: 50 }),
+    }).run();
+    db.insert(benchmarkDailyValues).values(
+      dates.flatMap((date, i) => [
+        { benchmarkId: "BTC", date, close: 100 + Math.sin(i / 5) * 10 + i * 0.1, syncedAtMs: 1 },
+        { benchmarkId: "ETH", date, close: 100 + Math.cos(i / 7) * 20 + i * 0.05, syncedAtMs: 1 },
+      ]),
+    ).run();
+
+    expect(
+      (
+        await ctx.app.inject({
+          method: "PATCH",
+          url: "/api/v1/backtests/long-period/benchmarks",
+          cookies: { session: cookie },
+          payload: { benchmarkIds: ["BTC", "ETH"] },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    const res = (
+      await ctx.app.inject({
+        method: "GET",
+        url: "/api/v1/backtests/long-period/benchmarks",
+        cookies: { session: cookie },
+      })
+    ).json();
+    const [btc, eth] = res.comparisons;
+    expect(btc.points).toHaveLength(totalDays);
+    expect(eth.points).toHaveLength(totalDays);
+    expect(btc.points.map((p: { tsMs: number }) => p.tsMs)).toEqual(
+      eth.points.map((p: { tsMs: number }) => p.tsMs),
+    );
   });
 });

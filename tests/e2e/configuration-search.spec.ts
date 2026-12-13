@@ -8,13 +8,10 @@ const daily: ConfigurationSearchCatalog = { mode: 'daily', sourceJobId: sourceId
   { key: 'parameters.threshold', label: '임계값', group: 'strategy', current: 2, kind: 'number', min: 0.1, max: 10, step: 0.1, integer: false, recommended: [1, 3], allowUnset: true },
   { key: 'parameters.enabled', label: '사용 여부', group: 'strategy', current: true, kind: 'choice', options: [{ value: true, label: '사용' }, { value: false, label: '사용 안 함' }], recommended: [true, false] },
 ] };
-const intraday: ConfigurationSearchCatalog = { ...daily, mode: 'intraday', strategyId: 'intraday-strategy', strategyName: '분봉 전략', fields: [
-  { key: 'parameters.fast', label: '빠른 기간', group: 'strategy', current: 10, kind: 'number', min: 1, max: 100, step: 1, integer: true, recommended: [5, 20] },
-] };
 
 async function setup(page: Page, catalog: ConfigurationSearchCatalog, delayed = false) {
   await login(page);
-  const prefix = catalog.mode === 'daily' ? `/backtests/${sourceId}` : `/intraday/runs/${sourceId}`;
+  const prefix = `/backtests/${sourceId}`;
   let posted: { requestId: string; config: ConfigurationSearchConfig } | null = null;
   let started: string | null = null;
   let release!: () => void;
@@ -33,7 +30,7 @@ async function setup(page: Page, catalog: ConfigurationSearchCatalog, delayed = 
   });
   await page.route('**/api/v1/configuration-searches/preview-exact/start', route => { started = 'preview-exact'; return route.fulfill({ json: { experiment: { ...experiment!, status: 'ACTIVE' } } }); });
   await page.route('**/api/v1/configuration-searches/preview-exact', route => route.fulfill({ json: { experiment: { ...experiment!, status: 'ACTIVE' } } }));
-  await page.goto(catalog.mode === 'daily' ? `/backtests/${sourceId}/search` : `/backtests/intraday/${sourceId}/search`);
+  await page.goto(`/backtests/${sourceId}/search`);
   return { get posted() { return posted; }, get started() { return started; }, release };
 }
 
@@ -116,14 +113,12 @@ test('범위 핸들을 드래그하고 키보드로 조정한 값을 새 미리�
   await expect.poll(() => state.posted).toMatchObject({ config: { settings: { 'parameters.threshold': { kind: 'RANGE', min: 0.2, max: 9.9 } } } });
 });
 
-test('분봉 미리보기 요청 중 설정을 변경하면 늦은 응답을 실행할 수 없다', async ({ page }) => {
-  const state = await setup(page, intraday, true);
-  await expect(page.getByText('빠른 기간', { exact: true })).toBeVisible();
-  await expect(page.getByText('임계값', { exact: true })).toHaveCount(0);
-  await page.locator('div.grid.border-b').filter({ hasText: '빠른 기간' }).getByRole('checkbox', { name: '빠른 기간 고정', exact: true }).uncheck();
+test('미리보기 요청 중 설정을 변경하면 늦은 응답을 실행할 수 없다', async ({ page }) => {
+  const state = await setup(page, daily, true);
+  await page.locator('div.grid.border-b').filter({ hasText: '임계값' }).getByRole('checkbox', { name: '임계값 고정', exact: true }).uncheck();
   await page.getByRole('button', { name: '조합 미리보기' }).click();
   await expect.poll(() => state.posted).not.toBeNull();
-  await page.getByLabel('빠른 기간 최대', { exact: true }).fill('30');
+  await page.getByLabel('임계값 최대', { exact: true }).fill('4');
   state.release();
   await expect(page.getByRole('button', { name: '조합 미리보기' })).toBeEnabled();
   await expect(page.getByText('생성될 조합 미리보기')).toHaveCount(0);

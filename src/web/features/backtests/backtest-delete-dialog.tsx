@@ -25,9 +25,6 @@ export function BacktestDeleteDialog({ mode, ids, selection, onClose, onDeleted 
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ["backtests"] });
       void client.invalidateQueries({ queryKey: ["backtest-experiments"] });
-      void client.invalidateQueries({ queryKey: ["intraday-runs"] });
-      void client.invalidateQueries({ queryKey: ["intraday-run"] });
-      void client.invalidateQueries({ queryKey: ["intraday-experiments"] });
       void client.invalidateQueries({ queryKey: ["configuration-searches"] });
       void client.invalidateQueries({ queryKey: ["jobs"] });
       onDeleted();

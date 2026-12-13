@@ -1,12 +1,9 @@
 import { describe, expect } from 'vitest';
 import { authenticatedTest as it } from '../helpers/test-fixtures.js';
 import { createTestAdmin } from '../helpers/test-app.js';
-import { intradayRuns } from '../../src/server/shared/db/intraday-schema.js';
 import type { BacktestRequest } from '../../src/shared/schemas/backtest-request.js';
-import type { IntradayRequest } from '../../src/shared/schemas/intraday.js';
 
 const daily: BacktestRequest = { strategyId: 'range-breakout', parameters: {}, universeRule: { markets: ['KOSPI'], stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 20 }], rebalanceInterval: { unit: 'NONE', value: 1 } }, period: { from: '2025-01-01', to: '2025-03-01' }, capital: { initialCash: 10000000, currency: 'KRW' }, execution: { fillTiming: 'NEXT_BAR_OPEN', commissionProfileId: 'kr-equity-default', slippageProfileId: 'fixed-5bps' }, risk: { maxPositions: 20 }, randomSeed: 42 };
-const intraday: IntradayRequest = { mode: 'intraday', strategyId: 'intraday-vwap-pullback-reclaim', symbol: '005930', period: { from: '2025-01-01', to: '2025-01-02' }, timeframe: '5m', initialCash: 100000, parameters: { entryStartMinutes: 15, entryDeadlineMinutes: 150, minExcursionPct: 1.5, pullbackToleranceBps: 30, maxDipFromHighPct: 3, takeProfitPct: 2.5, stopLossPct: 1, maxHoldingMinutes: 120, cooldownMinutes: 30, allocationPct: 50 }, execution: { holdingPolicy: 'DAY_ONLY', commissionBps: 1, taxBps: 1, slippageBps: 1, latencyMs: 1000, orderExpiryMinutes: 3, maxParticipationPct: 10 } };
 
 describe('configuration search HTTP', () => {
   it('폐기한 난수 복제 API와 갱신 우회 요청을 거부하며 새 작업을 만들지 않는다', async ({ ctx, cookie }) => {
@@ -29,7 +26,7 @@ describe('configuration search HTTP', () => {
     expect(reference.body).toContain('configuration-search');
   });
 
-  it('인증과 카탈로그, 영속 미리보기의 멱등성과 입력 검증을 보장한다', async ({ ctx, cookie, admin }) => {
+  it('인증과 카탈로그, 영속 미리보기의 멱등성과 입력 검증을 보장한다', async ({ ctx, cookie }) => {
     const source = ctx.container.jobQueue.enqueue(daily);
     ctx.container.jobQueue.setStatus(source.id, 'COMPLETED', {}, ['QUEUED']);
     const base = `/api/v1/backtests/${source.id}/configuration-search`;
@@ -80,13 +77,5 @@ describe('configuration search HTTP', () => {
     const jobs = await ctx.app.inject({ method: 'GET', url: '/api/v1/jobs', cookies: auth });
     expect(jobs.json().jobs.map((job: { id: string }) => job.id)).toContain(`configuration-search:${experiment.id}`);
     expect((await ctx.app.inject({ method: 'POST', url: `/api/v1/configuration-searches/${experiment.id}/cancel`, cookies: auth })).statusCode).toBe(200);
-    const ownerId = ctx.container.userRepository.findByUsername(admin.username)!.id;
-    ctx.container.database.db.insert(intradayRuns).values({ id: 'intraday-source', ownerId, status: 'COMPLETED', requestJson: JSON.stringify(intraday), createdAtMs: 1, updatedAtMs: 1 }).run();
-    const intradayUrl = '/api/v1/intraday/runs/intraday-source/configuration-search/catalog';
-    const intra = await ctx.app.inject({ method: 'GET', url: intradayUrl, cookies: auth });
-    expect(intra.statusCode, intra.body).toBe(200);
-    const keys = (intra.json().catalog.fields as Array<{ key: string }>).map(f => f.key);
-    expect(keys).toContain('parameters.entryStartMinutes'); expect(keys).not.toContain('randomSeed'); expect(keys.some(k => k.startsWith('universeRule.'))).toBe(false);
-    expect((await ctx.app.inject({ method: 'GET', url: intradayUrl, cookies: { session: otherCookie } })).statusCode).toBe(404);
   });
 });

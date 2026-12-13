@@ -112,10 +112,7 @@ export function generateRuntimeVersions(root = repository, overrides = {}) {
     inputs(collectionEntries, migrations("data")),
   );
   const executionVersion = digest(
-    inputs([
-      "src/runtime/workers/backtest-child.ts",
-      "src/runtime/modules/intraday/domain/engine.ts",
-    ]),
+    inputs(["src/runtime/workers/backtest-child.ts"]),
   );
   const previewVersion = digest({
     ...inputs([
@@ -127,7 +124,6 @@ export function generateRuntimeVersions(root = repository, overrides = {}) {
   const validationVersion = digest({
     ...inputs([
       "src/server/modules/backtest/application/period-validation-service.ts",
-      "src/server/modules/intraday/application/intraday-validation-service.ts",
     ]),
     previewVersion,
     executionVersion,

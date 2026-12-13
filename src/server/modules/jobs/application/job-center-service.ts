@@ -1,10 +1,8 @@
-import type { IntradayValidationService } from "../../intraday/application/intraday-validation-service.js";
 import type { CryptoValidationService } from "../../crypto/crypto-validation-service.js";
 import type { Container } from "../../../bootstrap/container.js";
 import type { PeriodValidationService } from "../../backtest/application/period-validation-service.js";
 import type { JobFilter, JobItem, JobKind, JobsResponse, JobStatus } from "../../../../shared/schemas/jobs.js";
 import { isFinishedJob } from "../../../../shared/schemas/jobs.js";
-import { INTRADAY_STRATEGIES } from "../../../../shared/schemas/intraday-strategies.js";
 import { CRYPTO_STRATEGIES } from "../../../../shared/crypto-strategies.js";
 import { executionJobProgress, jobPhase, jobProgress } from "./job-progress.js";
 import type { BacktestRefreshService } from "../../backtest/application/backtest-refresh-service.js";
@@ -38,10 +36,8 @@ const sources: Source[] = [
   { kind: "backtest", table: "backtest_jobs", updated: "coalesce(completed_at_ms, last_received_at_ms, last_progress_at_ms, started_at_ms, created_at_ms)", finished: "coalesce(completed_at_ms, created_at_ms)", where: "NOT EXISTS (SELECT 1 FROM configuration_search_items s WHERE s.job_id=backtest_jobs.id) AND NOT EXISTS (SELECT 1 FROM backtest_validation_trials t WHERE t.job_id=backtest_jobs.id) AND NOT EXISTS (SELECT 1 FROM backtest_wizard_children w JOIN backtest_wizard_jobs parent ON parent.id=w.wizard_id WHERE parent.owner_id=@owner AND w.kind='backtest' AND w.job_id=backtest_jobs.id)" },
   { kind: "preparation", table: "backtest_preparation_jobs", status: preparationStatus, updated: "updated_at_ms", finished: "coalesce(completed_at_ms, updated_at_ms)", where: "(NOT EXISTS (SELECT 1 FROM backtest_wizard_children w JOIN backtest_wizard_jobs parent ON parent.id=w.wizard_id WHERE parent.owner_id=@owner AND w.kind='preparation' AND w.job_id=backtest_preparation_jobs.id) OR EXISTS (SELECT 1 FROM preparation_wizard_references r WHERE r.preparation_job_id=backtest_preparation_jobs.id AND r.user_id=@owner AND r.context NOT IN (SELECT id FROM backtest_wizard_jobs)))" },
   { kind: "validation", table: "backtest_validations", updated: "coalesce(completed_at_ms, created_at_ms)", finished: "coalesce(completed_at_ms, created_at_ms)" },
-  { kind: "intraday-validation", table: "intraday_validations", updated: "coalesce(completed_at_ms, created_at_ms)", finished: "coalesce(completed_at_ms, created_at_ms)", where: "owner_id=@owner" },
   { kind: "crypto-validation", table: "crypto_validations", updated: "coalesce(completed_at_ms, created_at_ms)", finished: "coalesce(completed_at_ms, created_at_ms)", where: "owner_id=@owner" },
   { kind: "crypto-backtest", table: "crypto_runs", updated: "updated_at_ms", finished: "updated_at_ms", where: "owner_id=@owner AND NOT EXISTS (SELECT 1 FROM crypto_validation_trials t WHERE t.run_id=crypto_runs.id)" },
-  { kind: "intraday-backtest", table: "intraday_runs", status: intradayStatus, updated: "updated_at_ms", finished: "updated_at_ms", where: "owner_id=@owner AND NOT EXISTS (SELECT 1 FROM configuration_search_items s WHERE s.job_id=intraday_runs.id) AND NOT EXISTS (SELECT 1 FROM intraday_validation_trials t WHERE t.run_id=intraday_runs.id)" },
   { kind: "intraday-collection", table: "intraday_collections", status: intradayStatus, updated: "updated_at_ms", finished: "updated_at_ms", where: "owner_id=@owner AND parent_run_id IS NULL" },
 ];
 
@@ -132,7 +128,7 @@ export class JobCenterError extends Error {
 }
 
 export class JobCenterService {
-  constructor(private readonly container: Container, private readonly validations: PeriodValidationService, private readonly refreshJobs: BacktestRefreshService, private readonly intradayValidations?: IntradayValidationService, private readonly searches?: ConfigurationSearchService, private readonly cryptoValidations?: CryptoValidationService) {}
+  constructor(private readonly container: Container, private readonly validations: PeriodValidationService, private readonly refreshJobs: BacktestRefreshService, private readonly searches?: ConfigurationSearchService, private readonly cryptoValidations?: CryptoValidationService) {}
 
   private bindings(owner: string) {
     const days = this.container.config.notificationRetentionDays;
@@ -203,7 +199,7 @@ export class JobCenterService {
     let recoveryActive = false;
     let job: JobItem = { id: row.id, kind: row.kind, status: row.status, title: "작업", phase: jobPhase(row.status), description: null, progress: null, error: null,
       createdAtMs: row.createdAtMs, updatedAtMs: row.updatedAtMs, finishedAtMs: row.finishedAtMs, cancellable: !isFinishedJob(row.status) && row.status !== "CANCELLING", link: null };
-    const strategyName = (id: string) => this.container.strategyRegistry.describe(id)?.name ?? INTRADAY_STRATEGIES.find((strategy) => strategy.id === id)?.name ?? id;
+    const strategyName = (id: string) => this.container.strategyRegistry.describe(id)?.name ?? id;
     const period = (from: string | null, to: string | null) => from && to ? `${from} ~ ${to}` : null;
     switch (row.kind) {
       case "trading-toggle": {
@@ -342,18 +338,6 @@ export class JobCenterService {
           progress: jobProgress(counts.done, data.total, "실행 처리 (미평가 포함)"), link: `/backtests/validations/${encodeURIComponent(row.sourceId)}` };
         break;
       }
-      case "intraday-validation": {
-        const data = db.prepare(`SELECT error, status, json_extract(request_json, '$.strategyId') AS strategyId,
-          json_extract(request_json, '$.symbol') AS symbol, json_extract(request_json, '$.period.from') AS dateFrom,
-          json_extract(request_json, '$.period.to') AS dateTo, json_extract(plan_json, '$.totalRuns') AS total
-          FROM intraday_validations WHERE id=? AND owner_id=?`).get(row.sourceId, owner) as { error: string | null; status: string; strategyId: string; symbol: string; dateFrom: string; dateTo: string; total: number };
-        const counts = db.prepare(`SELECT count(*) AS done FROM intraday_validation_trials t
-          LEFT JOIN intraday_runs r ON r.id=t.run_id WHERE t.validation_id=? AND (t.skip_reason IS NOT NULL OR r.status='COMPLETED')`).get(row.sourceId) as { done: number };
-        job = { ...job, title: `${strategyName(data.strategyId)} · 분봉 기간 검증`, phase: data.status === "ACTIVE" ? "검증 실행 중" : jobPhase(data.status),
-          description: [data.symbol, period(data.dateFrom, data.dateTo)].filter(Boolean).join(" · "), error: data.error,
-          progress: jobProgress(counts.done, data.total, "실행 처리 (미평가 포함)"), link: `/backtests/intraday/validations/${encodeURIComponent(row.sourceId)}` };
-        break;
-      }
       case "crypto-validation": {
         const data = db.prepare(`SELECT error, status, json_extract(request_json, '$.strategyId') AS strategyId,
           json_extract(request_json, '$.market') AS market, json_extract(request_json, '$.startDate') AS dateFrom,
@@ -387,23 +371,6 @@ export class JobCenterService {
         };
         break;
       }
-      case "intraday-backtest": {
-        const data = db.prepare(`SELECT request_json AS requestJson, status, error FROM intraday_runs WHERE id=? AND owner_id=?`).get(row.sourceId, owner) as { requestJson: string; status: string; error: string | null };
-        const req = parseJsonObject(data.requestJson);
-        const reqPeriod = req.period !== null && typeof req.period === "object" && !Array.isArray(req.period)
-          ? (req.period as Record<string, unknown>)
-          : {};
-        const strategyId = typeof req.strategyId === "string" ? req.strategyId : "알 수 없는 전략";
-        const symbol = typeof req.symbol === "string" ? req.symbol : "알 수 없는 종목";
-        const dateFrom = typeof reqPeriod.from === "string" ? reqPeriod.from : null;
-        const dateTo = typeof reqPeriod.to === "string" ? reqPeriod.to : null;
-        job = { ...job, title: `${strategyName(strategyId)} · 분봉 백테스트`, description: `${symbol} · ${period(dateFrom, dateTo)}`, phase: jobPhase(data.status), error: data.error, link: `/backtests/intraday/${encodeURIComponent(row.sourceId)}` };
-        if (data.status === "PREPARING") {
-          const collection = db.prepare("SELECT fetched_bars AS bars, pages FROM intraday_collections WHERE parent_run_id=? AND owner_id=? ORDER BY created_at_ms DESC LIMIT 1").get(row.sourceId, owner) as { bars: number; pages: number } | undefined;
-          if (collection) job = { ...job, progress: jobProgress(collection.bars, null, `${collection.pages}페이지 · ${collection.bars.toLocaleString("ko-KR")}봉 수집`) };
-        }
-        break;
-      }
       case "intraday-collection": {
         const data = db.prepare(`SELECT symbol, period_json AS periodJson, fetched_bars AS bars, pages, error FROM intraday_collections WHERE id=? AND owner_id=?`).get(row.sourceId, owner) as { symbol: string; periodJson: string; bars: number; pages: number; error: string | null };
         const reqPeriod = parseJsonObject(data.periodJson);
@@ -430,16 +397,11 @@ export class JobCenterService {
       case "backtest": this.container.jobOrchestrator.cancel(row.sourceId); break;
       case "preparation": this.container.backtestPreparationOrchestrator.cancel(row.sourceId); break;
       case "validation": this.validations.cancel(row.sourceId); break;
-      case "intraday-validation": {
-        if (!this.intradayValidations) throw new JobCenterError("분봉 검증 취소 서비스를 사용할 수 없습니다.", 503);
-        this.intradayValidations.cancel(owner, row.sourceId); break;
-      }
       case "crypto-validation": {
         if (!this.cryptoValidations) throw new JobCenterError("코인 검증 취소 서비스를 사용할 수 없습니다.", 503);
         this.cryptoValidations.cancel(owner, row.sourceId); break;
       }
       case "crypto-backtest": this.container.cryptoBacktestService.cancel(owner, row.sourceId); break;
-      case "intraday-backtest": this.container.intradayService.cancelRun(owner, row.sourceId); break;
       case "intraday-collection": this.container.intradayService.cancelCollection(owner, row.sourceId); break;
       case "benchmark": this.container.benchmarkService.cancelJob(row.id); break;
       case "symbol-master": this.container.symbolMasterBackfill.cancelJob(row.id); break;

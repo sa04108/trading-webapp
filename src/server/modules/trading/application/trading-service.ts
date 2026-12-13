@@ -18,12 +18,6 @@ import { kstDateOf } from "../../../../runtime/modules/market-data/domain/kst-da
 import { BrokerHoldingsChangedError, BrokerRequestError, type BrokerHolding, type BrokerOrder, type TradingBroker } from "./broker-port.js";
 import { isFreshQuoteTimestamp, QUOTE_MAX_FUTURE_MS, resolveFreshQuotes, summarizeUnreadyQuotes } from "./quote-freshness.js";
 import { TradingDataRequired, type TradingDataNeed } from "./trading-data.js";
-import type { IntradayTradingSetup } from "../../../../shared/schemas/trading.js";
-import { advanceIntradaySession, cancelIntradayPending } from "../../../../runtime/modules/intraday/domain/session-engine.js";
-import { readRuntimeVersions } from "../../../../runtime/shared/runtime-versions.js";
-import { getIntradayStrategy, INTRADAY_STRATEGIES, intradayRunRequestSchema } from "../../../../shared/schemas/intraday-strategies.js";
-import { isLegacyIntradayStrategyId, MINUTE_MS, type IntradayRequest } from "../../../../shared/schemas/intraday.js";
-import { backfillMinuteCheckpoint, LEGACY_INTRADAY_PAPER_BLOCK_MESSAGE, minuteSetup, nextMinuteWindow, readMinuteCheckpoint, recordMinuteBalance, recordMinuteOrders, settleMinuteWindow, startMinuteCheckpoint, upgradeMinuteCheckpoint, type IntradayPaperData } from "./intraday-paper-session.js";
 
 export interface StrategyArtifactStore {
   list(): TradingArtifact[];
@@ -79,7 +73,6 @@ export class TradingService {
   private brokerOperation: Promise<unknown> = Promise.resolve();
   private stopping = false;
   private acquired = false;
-  private retryMinuteAt = 0;
   private leaseExtensionRevision: number | null = null;
   private versionRetry: { target: string; revision: number; after: number } | null = null;
   private quoteWait: {
@@ -103,7 +96,6 @@ export class TradingService {
     broker: TradingBroker;
     artifacts: StrategyArtifactStore;
     engine: TradingDecisionEngine;
-    intraday?: IntradayPaperData;
     prepareData?: (need: TradingDataNeed, onProgress: (message: string) => void, shouldStop: () => boolean) => Promise<string | void>;
     enabled?: boolean;
     now?: () => number;
@@ -121,7 +113,6 @@ export class TradingService {
   private hydratePaperSource() {
     this.deps.database.sqlite.transaction(() => {
       const row=this.current(); if(!row||row.mode!=="PAPER")return;
-      if (minuteSetup(row)) return;
       const setup=tradingSetupSchema.parse(JSON.parse(row.setupJson));
       if(!setup.sourceJobId||(setup.paperCommissionProfileId!==undefined&&setup.paperSlippageProfileId!==undefined))return;
       const job=this.db.select().from(backtestJobs).where(eq(backtestJobs.id,setup.sourceJobId)).get();
@@ -181,7 +172,6 @@ export class TradingService {
     return this.db.select().from(tradingOrders).where(and(inArray(tradingOrders.status,PENDING),id?eq(tradingOrders.deploymentId,id):undefined,this.isPaper?eq(tradingOrders.accountId,this.paperAccountId):undefined)).all();
   }
   private deployment(row: DeploymentRow): TradingDeployment {
-    if (minuteSetup(row)) throw new TradingError("분봉 모의투자의 종목·전략·체결 설정은 원본 백테스트에 고정됩니다.");
     const setup=tradingSetupSchema.parse(JSON.parse(row.setupJson));
     const latest=this.deps.artifacts.list().find(a=>a.strategyId===setup.strategyId&&a.latest);
     return {...setup,id:row.id,name:row.name,version:row.version,status:row.status,createdAtMs:row.createdAtMs,updatedAtMs:row.updatedAtMs,activatedAtMs:row.activatedAtMs,lastDecisionAtMs:row.lastDecisionAtMs,lastError:row.lastError,activity:row.activity,latestArtifactHash:latest?.artifactHash??null,latestVersion:latest?.version??null};
@@ -208,7 +198,6 @@ export class TradingService {
   }
   prepareData(expectedRevision: number, actor: string, initialNeed?: TradingDataNeed): TradingSnapshot {
     const before = this.requireInactive();
-    if (minuteSetup(before)) throw new TradingError("분봉 데이터는 확정 봉을 처리할 때 자동으로 준비합니다.");
     if (this.control().revision !== expectedRevision) throw new TradingError("매매 설정이 변경되었습니다.", "STALE_REVISION");
     if (!this.deps.prepareData) throw new TradingError("매매 데이터 수집기를 사용할 수 없습니다.");
     if (this.stopping) throw new TradingError("서버 종료 중에는 데이터 준비를 시작할 수 없습니다.");
@@ -297,7 +286,6 @@ export class TradingService {
   }
   snapshot(): TradingSnapshot {
     const control=this.control(); const row=this.current();
-    const minute = minuteSetup(row);
     const account=control.snapshotJson?JSON.parse(control.snapshotJson) as AccountSnapshot:null;
     const portfolio=row?this.portfolio(row):{};
     const positions=(account?.holdings??[]).map(h=>({...h,returnPercent:h.quantity*h.averagePrice>0?h.unrealizedPnl/(h.quantity*h.averagePrice)*100:null,deploymentId:portfolio[h.symbol]?.quantity===h.quantity?row!.id:null}));
@@ -322,10 +310,7 @@ export class TradingService {
       if(control.accountId&&!account)blockers.push("계좌 잔고를 먼저 동기화하세요.");
     }
     if(control.error)blockers.push(control.error);
-    if (minute && row) {
-      const blocker = this.minuteBlocker();
-      if (blocker) blockers.push(blocker);
-    } else if (row) {
+    if (row) {
       const setup = tradingSetupSchema.parse(JSON.parse(row.setupJson));
       if (!this.artifacts().some(a => a.strategyId === setup.strategyId && (a.latest || a.artifactHash === setup.artifactHash)))
         blockers.push("등록된 전략의 실행 파일을 찾을 수 없습니다.");
@@ -334,9 +319,7 @@ export class TradingService {
     return {
       toggleJob: row ? this.toggleHistory.latest(row.id) : null,
       revision:control.revision,dataPreparation:this.preparation?.deploymentId===row?.id&&this.preparation?.revision===control.revision?this.preparation.state:null,paperCapital:this.paperCapital(),
-      deployment:row && minute ? { ...minute, timeframe: minute.request.timeframe, strategyId: minute.request.strategyId,
-        id: row.id, name: row.name, version: row.version, status: row.status, activity: row.activity, createdAtMs: row.createdAtMs,
-        updatedAtMs: row.updatedAtMs, activatedAtMs: row.activatedAtMs, lastDecisionAtMs: row.lastDecisionAtMs, lastError: row.lastError } : row ? this.deployment(row) : null,
+      deployment: row ? this.deployment(row) : null,
       broker:{provider:this.isPaper?"PAPER":"TOSS",configured:this.deps.broker.configured,accounts:JSON.parse(control.accountsJson),selectedAccountId:control.accountId,lastSyncAtMs:control.syncedAtMs,error:control.error},
       account:account?{cashBuyingPower:account.cashBuyingPower,marketValue,unrealizedPnl,unrealizedReturnPercent:cost>0?unrealizedPnl/cost*100:null}:null,
       performance,positions,
@@ -438,13 +421,12 @@ export class TradingService {
   async register(input:TradingSetup,expectedRevision:number,actor:string,initialCashKrw?:number) {
     return this.registerValidated(await this.validateRegistration(input),expectedRevision,actor,initialCashKrw);
   }
-  registerValidated({setup,artifact}: {setup:TradingSetup | IntradayTradingSetup;artifact:Pick<TradingArtifact, "name" | "version">},expectedRevision:number,actor:string,initialCashKrw?:number,id: string = randomUUID()) {
+  registerValidated({setup,artifact}: {setup:TradingSetup;artifact:Pick<TradingArtifact, "name" | "version">},expectedRevision:number,actor:string,initialCashKrw?:number,id: string = randomUUID()) {
     this.change(expectedRevision,()=>{
       if(this.current())throw new TradingError("이 계좌에는 이미 전략이 등록되어 있습니다.");
       if(this.pending().length)throw new TradingError("확인이 끝나지 않은 주문이 있어 새 전략을 등록할 수 없습니다.");
       const now=this.now();
-      if ("kind" in setup && !this.isPaper) throw new TradingError("분봉 전략은 모의계좌에서만 실행할 수 있습니다.");
-      this.db.insert(tradingDeployments).values({id,slot:this.slot,accountSlot:this.slot,mode:this.isPaper?"PAPER":"LIVE",setupJson:JSON.stringify(setup),name:artifact.name,version:artifact.version,status:"INACTIVE",createdAtMs:now,updatedAtMs:now,activity:"비활성 · 활성화 전 주문하지 않습니다.",returnBase:"kind" in setup?setup.request.initialCash:setup.budgetKrw}).run();
+      this.db.insert(tradingDeployments).values({id,slot:this.slot,accountSlot:this.slot,mode:this.isPaper?"PAPER":"LIVE",setupJson:JSON.stringify(setup),name:artifact.name,version:artifact.version,status:"INACTIVE",createdAtMs:now,updatedAtMs:now,activity:"비활성 · 활성화 전 주문하지 않습니다.",returnBase:setup.budgetKrw}).run();
       this.setInitialCash(initialCashKrw,actor);
       this.event(`전략 등록: ${artifact.name} v${artifact.version}`,actor,"INFO",id);
     });return this.snapshot();
@@ -455,7 +437,7 @@ export class TradingService {
       if (!this.isPaper || !row || row.id !== deploymentId || this.control().revision !== expectedRevision) {
         throw new TradingError("모의투자 상태가 변경되었습니다.", "STALE_REVISION");
       }
-      const setup = minuteSetup(row) ?? tradingSetupSchema.parse(JSON.parse(row.setupJson));
+      const setup = tradingSetupSchema.parse(JSON.parse(row.setupJson));
       if ((setup.title ?? "") !== expectedTitle) throw new TradingError("다른 화면에서 이름을 변경했습니다.", "STALE_REVISION");
       setup.title = title || undefined;
       this.db.update(tradingDeployments).set({ setupJson: JSON.stringify(setup), updatedAtMs: this.now() }).where(eq(tradingDeployments.id, row.id)).run();
@@ -490,83 +472,8 @@ export class TradingService {
       this.event(isStrategyChange?`사용자가 모의투자 전략 변경: ${artifact.name} v${artifact.version}`:"사용자가 매매 파라미터·운용 설정 변경",actor);
     });return this.snapshot();
   }
-  /** OFF 상태 분봉 모의투자의 파라미터·체결조건(보유 없을 시 전략·종목·주기, 첫 체결 전 초기자금)을 수정한다. */
-  async updateIntraday(input:{expectedRevision:number;request:IntradayRequest;title?:string;initialCashKrw?:number},actor:string) {
-    const parsed=intradayRunRequestSchema.safeParse(input.request);
-    if(!parsed.success)throw new TradingError(parsed.error.issues[0]?.message??"현재 분봉 엔진에서 지원하지 않는 설정입니다.","UNSUPPORTED_EXECUTION",422);
-    const validatedRequest=parsed.data;
-    const artifact=getIntradayStrategy(validatedRequest.strategyId);
-    const executionVersion=readRuntimeVersions().executionVersion;
-    this.change(input.expectedRevision,()=>{
-      const row=this.requireInactive();
-      const previous=minuteSetup(row);
-      if(!previous)throw new TradingError("분봉 모의투자 계좌에서만 분봉 설정을 수정할 수 있습니다.");
-      const checkpoint=row.checkpoint?readMinuteCheckpoint(row):null;
-      if(checkpoint?.state.pending)throw new TradingError("진행 중인 주문이 있어 설정을 변경할 수 없습니다.","PENDING_ORDER",409);
-      const account=this.db.select().from(paperTradingAccount).where(eq(paperTradingAccount.singleton,this.slot)).get();
-      const holdingsCount=Object.keys(JSON.parse(account?.holdingsJson??"{}")).length;
-      const hasPosition=holdingsCount>0||(checkpoint?.state.quantity??0)>0;
-      const targetChanged=previous.request.strategyId!==validatedRequest.strategyId
-        ||previous.request.symbol!==validatedRequest.symbol
-        ||previous.request.timeframe!==validatedRequest.timeframe;
-      if(targetChanged&&hasPosition)throw new TradingError("보유 종목이 없을 때만 전략·종목·봉 주기를 변경할 수 있습니다.","POSITION_OPEN",409);
-      const requestedCash=input.initialCashKrw??Math.round(validatedRequest.initialCash);
-      this.setInitialCash(requestedCash,actor);
-      const effectiveCash=this.paperCapital()!.initialCashKrw;
-      const nextRequest: IntradayRequest={...validatedRequest,initialCash:effectiveCash};
-      const nextSetup: IntradayTradingSetup={
-        kind:"intraday",
-        sourceRunId:targetChanged?null:previous.sourceRunId,
-        executionVersion,
-        request:nextRequest,
-        title:input.title!==undefined?(input.title.trim()||undefined):previous.title,
-      };
-      // 기존 체결·주문 이력이 있으면 원장(cash, nextSignalId, 누적 손익·비용)을 보존해 decision_key 충돌을 막는다.
-      const hasOrders=!!this.deps.database.sqlite.prepare("SELECT 1 FROM trading_orders WHERE deployment_id = ? LIMIT 1").get(row.id)
-        ||!!this.deps.database.sqlite.prepare("SELECT 1 FROM paper_trading_orders WHERE account_slot = ? LIMIT 1").get(this.slot);
-      let nextCheckpoint: string | null=row.checkpoint;
-      if(checkpoint) {
-        if(!hasOrders&&(targetChanged||effectiveCash!==previous.request.initialCash)) {
-          nextCheckpoint=null;
-        } else {
-          nextCheckpoint=JSON.stringify({
-            ...checkpoint,
-            gapDate:undefined,
-            missingBars:undefined,
-            state:{
-              ...checkpoint.state,
-              dayBars:[],
-              signalCheckpoint:undefined,
-              day:"",
-              finalizedDay:"",
-              lastBarMs:null,
-              throughMs:null,
-              previousVolume:0,
-              dailyEntries:0,
-              lastExitAt:null,
-              stopped:false,
-              pending:null,
-            },
-          });
-        }
-      }
-      this.db.update(tradingDeployments).set({
-        setupJson:JSON.stringify(nextSetup),
-        name:artifact.name,
-        version:artifact.version,
-        checkpoint:nextCheckpoint,
-        lastDecisionAtMs:hasOrders?row.lastDecisionAtMs:null,
-        lastError:null,
-        updatedAtMs:this.now(),
-        returnBase:row.activatedAtMs===null?effectiveCash:row.returnBase,
-        activity:"설정 변경 · 비활성 유지",
-      }).where(eq(tradingDeployments.id,row.id)).run();
-      this.event("사용자가 분봉 모의투자 설정 변경",actor);
-    });return this.snapshot();
-  }
   async version(hash:string,parameters:Record<string,unknown>,expectedRevision:number,actor:string) {
     const before=this.current();if(!before)throw new TradingError("등록된 전략이 없습니다.");
-    if (minuteSetup(before)) throw new TradingError("분봉 전략은 활성화 시점과 매매 중에 최신 버전으로 자동 갱신됩니다.");
     const input={...tradingSetupSchema.parse(JSON.parse(before.setupJson)),artifactHash:hash,parameters};
     const {setup,artifact}=await this.validate(input);
     this.change(expectedRevision,()=>{
@@ -596,7 +503,6 @@ export class TradingService {
     });await this.refresh();return this.snapshot();
   }
   async refresh():Promise<TradingSnapshot> {
-    if (minuteSetup(this.current())) return this.snapshot();
     if(!this.deps.broker.configured)throw new TradingError("토스증권 API 자격 증명이 설정되지 않았습니다.","BROKER_NOT_CONFIGURED",503);
     if(!this.refreshing)this.refreshing=this.withPaperLedger(()=>this.sync()).finally(()=>{this.refreshing=null;});
     await this.refreshing;return this.snapshot();
@@ -908,26 +814,6 @@ export class TradingService {
         before = updated;
         expectedRevision++;
       }
-      const minute = minuteSetup(before);
-      if (minute) {
-        const blockers = this.snapshot().blockers;
-        if (blockers.length) throw new TradingError(blockers.join(" "));
-        this.change(expectedRevision, () => {
-          const row = this.requireInactive();
-          if (row.id !== before.id) throw new TradingError("등록 전략이 변경되었습니다.");
-          const now = this.now();
-          this.assertActivationOwner(jobId);
-          let checkpoint;
-          try { checkpoint = startMinuteCheckpoint(row, minute, now); }
-          catch (error) { throw new TradingError((error as Error).message); }
-          this.db.update(tradingDeployments).set({ status: "ACTIVE", checkpoint: JSON.stringify(checkpoint), updatedAtMs: now,
-            activatedAtMs: row.activatedAtMs ?? now, activity: "활성 · 다음 확정 분봉 대기", lastError: null }).where(eq(tradingDeployments.id, row.id)).run();
-          this.event("분봉 모의투자 ON · 활성화 이후의 신호부터 주문", actor);
-          this.retryMinuteAt = 0;
-          if (jobId) this.toggleHistory.update(jobId, "COMPLETED", "자동 매매를 켰습니다.");
-        });
-        return this.snapshot();
-      }
       await refreshAndVerifyReady();
       const deployment = this.deployment(before);
       const { prepared, collected } = await this.evaluateForActivation(before, deployment, jobId, ownsActivation, updateProgress, failActivation);
@@ -969,14 +855,6 @@ export class TradingService {
     this.change(expectedRevision,()=>{
       const row=this.current();if(!row)throw new TradingError("등록된 전략이 없습니다.");
       if(row.status==="INACTIVE")return;
-      const minute = minuteSetup(row);
-      if (minute) {
-        this.cancelMinuteOrder(row, minute);
-        this.db.update(tradingDeployments).set({ status: "INACTIVE",
-          updatedAtMs: this.now(), activity: "모의투자 · 자동매매 OFF · 포지션 유지", lastError: null }).where(eq(tradingDeployments.id, row.id)).run();
-        this.event("분봉 모의투자 OFF · 남은 미체결 수량 취소", actor);
-        return;
-      }
       this.quoteWait = null;
       this.db.update(tradingDeployments).set({status:"STOPPING",updatedAtMs:this.now(),activity:"중지 중 · 미체결 취소 및 최종 체결 확인",lastError:null}).where(eq(tradingDeployments.id,row.id)).run();
       for(const order of this.pending(row.id).filter(o=>o.status==="CREATED"))this.saveOrder(order,{status:"CANCELLED",error:null});
@@ -1012,8 +890,6 @@ export class TradingService {
       const stopping=row.status==="STOPPING";
       const duplicate=(row.status==="ERROR"||stopping)&&row.lastError===message;
       if(duplicate)return;
-      const minute = minuteSetup(row);
-      if (minute) this.cancelMinuteOrder(row, minute, "모의투자 오류로 남은 주문 수량을 취소했습니다.");
       const paperStopped=this.isPaper&&!this.pending(row.id).length;
       this.db.update(tradingDeployments).set({status:paperStopped?"INACTIVE":stopping?"STOPPING":"ERROR",lastError:message,activity:paperStopped?"모의투자 · 자동매매 OFF · 오류 확인 필요":stopping?"중지 중 · 미체결 취소·체결 확인 재시도":"주문 중지 · 오류 확인 필요",updatedAtMs:this.now()}).where(eq(tradingDeployments.id,row.id)).run();
       this.db.update(tradingControl).set({revision:sql`${tradingControl.revision}+1`}).where(eq(tradingControl.singleton,this.slot)).run();
@@ -1099,7 +975,7 @@ export class TradingService {
         }
         const row = this.current();
         this.toggleHistory.reconcile(row, this.token);
-        if (row?.status === "ACTIVE" && !minuteSetup(row)) {
+        if (row?.status === "ACTIVE") {
           if (this.isPaper) {
             // 저장된 판단은 다시 주문하지 않는다. 전송 전 의도를 닫고 첫 판단 전에 잔고와 체결을 대조한다.
             for (const order of this.pending(row.id).filter(order => order.status === "CREATED")) {
@@ -1118,24 +994,10 @@ export class TradingService {
     if(this.stopping||this.deps.enabled===false||control.executorToken!==this.token||!control.executorExpiresAtMs||control.executorExpiresAtMs<=this.now()||control.revision!==revision||row?.id!==id||row.status!=="ACTIVE"||!this.deps.engine.canTrade(this.now()))throw new TradingError("주문 허용 상태가 변경되어 전송을 차단했습니다.","ORDER_GATE_CLOSED");
     this.db.update(tradingControl).set({executorExpiresAtMs:this.now()+LEASE_MS}).where(and(eq(tradingControl.singleton,this.slot),eq(tradingControl.executorToken,this.token))).run();
   }
-  private cancelMinuteOrder(row: DeploymentRow, setup: IntradayTradingSetup, reason?: string) {
-    const checkpoint = readMinuteCheckpoint(row);
-    if (!checkpoint.state.pending) return;
-    const cancelled = cancelIntradayPending(checkpoint.state, this.now(), reason);
-    recordMinuteOrders(this.db, this.slot, row, setup, [], [], cancelled.orderEvents, []);
-    this.db.update(tradingDeployments).set({ checkpoint: JSON.stringify({ ...checkpoint, state: cancelled.state }) }).where(eq(tradingDeployments.id, row.id)).run();
-  }
-
-  private minuteBlocker() {
-    return !this.isPaper || !this.deps.intraday?.paperDataConfigured ? "확정 분봉을 수집할 토스 시세 연결이 필요합니다." : null;
-  }
-
   private async upgradeStrategy(row: DeploymentRow, revision: number, jobId?: string, daily?: TradingDeployment): Promise<DeploymentRow> {
-    const minute = minuteSetup(row);
-    const deployment = minute ? null : daily ?? this.deployment(row);
-    const minuteVersion = minute && INTRADAY_STRATEGIES.find(strategy => strategy.id === minute.request.strategyId)?.version;
-    const target = minute ? readRuntimeVersions().executionVersion : deployment?.latestArtifactHash;
-    if (!target || (minute ? minute.executionVersion === target && row.version === minuteVersion : deployment?.artifactHash === target)) return row;
+    const deployment = daily ?? this.deployment(row);
+    const target = deployment.latestArtifactHash;
+    if (!target || deployment.artifactHash === target) return row;
     const active = row.status === "ACTIVE";
     if (active && this.versionRetry?.target === target && this.versionRetry.revision === revision && this.versionRetry.after > this.now())
       throw new TradingError("전략 업데이트 재시도 대기 중", "STRATEGY_UPDATE_PENDING");
@@ -1147,40 +1009,24 @@ export class TradingService {
         && current.checkpoint === row.checkpoint && (!jobId || this.toggleHistory.active()?.id === jobId);
     };
     try {
-      let setup: TradingSetup | IntradayTradingSetup;
-      let version: string;
-      let checkpoint = row.checkpoint;
+      const validated = await this.validate({ ...tradingSetupSchema.parse(JSON.parse(row.setupJson)), artifactHash: target });
+      const setup: TradingSetup = validated.setup;
+      const version = validated.artifact.version;
+      let checkpoint: string | null = null;
       let lastDecisionAtMs = row.lastDecisionAtMs;
-      if (minute) {
-        if (isLegacyIntradayStrategyId(minute.request.strategyId)) {
-          if (active) {
-            this.fail(LEGACY_INTRADAY_PAPER_BLOCK_MESSAGE);
-          }
-          throw new TradingError(LEGACY_INTRADAY_PAPER_BLOCK_MESSAGE);
-        }
-        if (!minuteVersion) throw new TradingError("현재 버전에서 등록 전략을 찾을 수 없습니다.");
-        if (active || checkpoint !== null) checkpoint = upgradeMinuteCheckpoint(row);
-        setup = { ...minute, executionVersion: target, request: intradayRunRequestSchema.parse(minute.request) };
-        version = minuteVersion;
-      } else if (deployment) {
-        const validated = await this.validate({ ...tradingSetupSchema.parse(JSON.parse(row.setupJson)), artifactHash: target });
-        setup = validated.setup;
-        version = validated.artifact.version;
-        checkpoint = null;
-        if (active) {
-          if (!row.checkpoint || lastDecisionAtMs === null) throw new TradingError("활성 일봉 계좌의 체크포인트와 마지막 판단 봉이 필요합니다.");
-          // 마지막 판단 봉까지 새 코드로 재생하고 원장에 남은 청산 목표만 승계한다.
-          const input = { deployment: { ...deployment, ...setup, version }, portfolio: this.portfolio(row),
-            cashKrw: this.strategyCash(row), checkpoint: null, warmupOnly: true, throughBarMs: lastDecisionAtMs,
-            previousArtifact: { hash: deployment.artifactHash, checkpoint: row.checkpoint } };
-          this.leaseExtensionRevision = revision;
-          const prepared = await this.warmDailyUpgrade(input, ownsUpdate);
-          if (prepared.barTsMs !== lastDecisionAtMs)
-            throw new TradingError("마지막 판단 봉과 새 버전의 준비 시점이 다릅니다.");
-          checkpoint = prepared.checkpoint;
-          lastDecisionAtMs = prepared.barTsMs;
-        }
-      } else throw new TradingError("업데이트할 전략을 찾을 수 없습니다.");
+      if (active) {
+        if (!row.checkpoint || lastDecisionAtMs === null) throw new TradingError("활성 일봉 계좌의 체크포인트와 마지막 판단 봉이 필요합니다.");
+        // 마지막 판단 봉까지 새 코드로 재생하고 원장에 남은 청산 목표만 승계한다.
+        const input = { deployment: { ...deployment, ...setup, version }, portfolio: this.portfolio(row),
+          cashKrw: this.strategyCash(row), checkpoint: null, warmupOnly: true, throughBarMs: lastDecisionAtMs,
+          previousArtifact: { hash: deployment.artifactHash, checkpoint: row.checkpoint } };
+        this.leaseExtensionRevision = revision;
+        const prepared = await this.warmDailyUpgrade(input, ownsUpdate);
+        if (prepared.barTsMs !== lastDecisionAtMs)
+          throw new TradingError("마지막 판단 봉과 새 버전의 준비 시점이 다릅니다.");
+        checkpoint = prepared.checkpoint;
+        lastDecisionAtMs = prepared.barTsMs;
+      }
 
       return this.deps.database.sqlite.transaction(() => {
         if (!ownsUpdate()) throw new TradingError("업데이트 중 매매 상태가 변경되었습니다.", "ORDER_GATE_CLOSED");
@@ -1221,64 +1067,6 @@ export class TradingService {
     }
   }
 
-  private async tradeMinute(row: DeploymentRow, setup: IntradayTradingSetup) {
-    const revision = this.control().revision;
-    const gateOpen = () => {
-      const control = this.control(), current = this.current();
-      return !this.stopping && control.executorToken === this.token && (control.executorExpiresAtMs ?? 0) > this.now()
-        && control.revision === revision && current?.id === row.id && current.status === "ACTIVE" && current.checkpoint === row.checkpoint;
-    };
-    if (isLegacyIntradayStrategyId(setup.request.strategyId)) {
-      this.fail(LEGACY_INTRADAY_PAPER_BLOCK_MESSAGE);
-      return;
-    }
-    const blocker = this.minuteBlocker();
-    if (this.deps.enabled === false || blocker) throw new TradingError(blocker ?? "서버 설정에서 자동매매가 비활성화되었습니다.");
-    let checkpoint = readMinuteCheckpoint(row);
-    const source = this.deps.intraday!;
-    // 최초 활성화 시 저장된 직전 35일 + 당일 09:00~현재 직전 1분봉으로 일별 프로파일과 당일 장중 상태를 워밍업 복원한다.
-    let warmed = false;
-    if (checkpoint.state.lastBarMs === null && source.storedPaperBars) {
-      const warmupThrough = Math.floor(this.now() / MINUTE_MS) * MINUTE_MS - MINUTE_MS;
-      const warmupFrom = warmupThrough - 35 * 86_400_000;
-      const storedWarmup = await source.storedPaperBars(setup.request.symbol, warmupFrom, warmupThrough);
-      if (!gateOpen()) return;
-      if (storedWarmup.length > 0) {
-        checkpoint = backfillMinuteCheckpoint(checkpoint, setup, storedWarmup, this.now());
-        warmed = true;
-      }
-    }
-    const window = nextMinuteWindow(checkpoint, this.now());
-    if (!window || this.now() < this.retryMinuteAt) {
-      if (warmed) {
-        this.deps.database.sqlite.transaction(() => {
-          if (!gateOpen()) return;
-          recordMinuteBalance(this.db, this.slot, row, setup, checkpoint, this.now());
-        }).immediate();
-      }
-      return;
-    }
-    try {
-      const day = kstDateOf(window.from);
-      const open = source.paperTradingDate?.(day) ?? true;
-      const bars = open ? await source.paperBars(setup.request.symbol, window.from, window.through) : [];
-      if (!gateOpen()) return;
-      const settled = open ? settleMinuteWindow(window.from, window.through, bars, this.now()) : { through: Date.parse(day + "T15:20:00+09:00"), missing: 0 };
-      if (settled.through < window.through) this.retryMinuteAt = this.now() + 15_000;
-      if (settled.through < window.from) return;
-      const output = advanceIntradaySession(setup.request, checkpoint.state, bars, { throughMs: settled.through, signalAfterMs: checkpoint.signalAfterMs });
-      this.deps.database.sqlite.transaction(() => {
-        if (!gateOpen()) return;
-        recordMinuteOrders(this.db, this.slot, row, setup, output.orders, output.fills, output.orderEvents, bars);
-        const missingBars = (checkpoint.gapDate === day ? checkpoint.missingBars ?? 0 : 0) + settled.missing;
-        recordMinuteBalance(this.db, this.slot, row, setup, { ...checkpoint, state: output.state, gapDate: day, missingBars }, this.now());
-        if (missingBars && settled.through === Date.parse(day + "T15:20:00+09:00")) this.event(`${day} 확정 분봉 ${missingBars}개 누락 · 해당 봉의 신호와 체결 생략`, "system", "WARNING");
-        if (output.state.stopped) this.fail(output.warnings.join(" ") || "당일 청산 기한까지 체결되지 않은 수량이 있습니다.");
-      }).immediate();
-    } catch (error) {
-      if (gateOpen()) throw error;
-    }
-  }
   private async finishStop(row:DeploymentRow) {
     const account=this.control().accountId;if(!account)throw new TradingError("운용 계좌가 없습니다.");
     const failures:string[]=[];
@@ -1679,14 +1467,6 @@ export class TradingService {
     const row = this.current();
     const reconcilingStop = row?.status === "STOPPING" || (row?.status === "ERROR" && this.pending(row.id).length > 0);
     try{
-      const minute = minuteSetup(row);
-      if (minute && row) {
-        if (row.status === "ACTIVE") {
-          const current = await this.upgradeStrategy(row, this.control().revision);
-          await this.tradeMinute(current, current === row ? minute : minuteSetup(current)!);
-        }
-        return;
-      }
       if(reconcilingStop)await this.finishStop(row);
       else if(row?.status==="ACTIVE")await this.trade(row);
       else if(this.control().accountId&&this.now()-(this.control().syncedAtMs??0)>30_000)await this.refresh();

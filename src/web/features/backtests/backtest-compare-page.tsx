@@ -3,8 +3,6 @@ import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
 import type { CryptoRunDetail, UpbitKrwMarket } from "@shared/crypto";
 import { CRYPTO_STRATEGIES } from "@shared/crypto-strategies";
-import type { IntradayRun } from "@shared/schemas/intraday";
-import { INTRADAY_STRATEGIES } from "@shared/schemas/intraday-strategies";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -18,13 +16,11 @@ import {
 } from "@/components/ui/table";
 import { api } from "@/lib/api-client";
 import { formatDateTime } from "@/lib/format";
-import { useStockNames } from "@/lib/use-stock-names";
 import { cn } from "@/lib/utils";
 import { useStrategies, type BacktestDetail } from "./api";
 import {
   buildCryptoCompareModel,
   buildDailyCompareModel,
-  buildIntradayCompareModel,
   compareListPath,
   parseCompareIds,
   type CompareMode,
@@ -252,73 +248,6 @@ function DailyCompareContent({
   );
 }
 
-function IntradayCompareContent({
-  ids,
-  onRemove,
-}: {
-  ids: readonly string[];
-  onRemove: (id: string) => void;
-}) {
-  const runQueries = useQueries({
-    queries: ids.map((id) => ({
-      queryKey: ["intraday-run", id],
-      queryFn: ({ signal }: { signal: AbortSignal }) =>
-        api<IntradayRun>(`/intraday/runs/${encodeURIComponent(id)}`, { signal }),
-    })),
-  });
-
-  const isLoading = runQueries.some((q) => q.isLoading);
-  const failed = runQueries.find((q) => q.isError);
-  const runs = runQueries
-    .map((q) => q.data)
-    .filter((item): item is IntradayRun => item !== undefined);
-
-  const symbols = useMemo(
-    () => [...new Set(runs.map((run) => run.request.symbol))].sort(),
-    [runs],
-  );
-  const stockNames = useStockNames(symbols);
-
-  if (failed) {
-    return (
-      <Alert variant="destructive" role="alert">
-        <AlertDescription>
-          비교할 분봉 백테스트 결과를 불러오지 못했습니다.
-        </AlertDescription>
-      </Alert>
-    );
-  }
-  if (isLoading || runs.length < ids.length) {
-    return <Skeleton className="h-48 w-full" />;
-  }
-
-  const strategyIds = new Set(runs.map((run) => run.request.strategyId));
-  if (strategyIds.size > 1) {
-    return (
-      <Alert variant="destructive" role="alert">
-        <AlertDescription>
-          동일한 전략의 백테스트 결과만 비교할 수 있습니다.
-        </AlertDescription>
-      </Alert>
-    );
-  }
-
-  const strategyId = runs[0]!.request.strategyId;
-  const strategy = INTRADAY_STRATEGIES.find((s) => s.id === strategyId);
-  const model = buildIntradayCompareModel(runs, {
-    stockNameOf: (symbol) => stockNames.get(symbol)?.name ?? null,
-  });
-
-  return (
-    <div className="space-y-2">
-      <h2 className="text-base font-semibold sm:text-lg">
-        {strategy?.name ?? strategyId} 파라미터 비교
-      </h2>
-      <CompareTableView model={model} onRemove={onRemove} />
-    </div>
-  );
-}
-
 function CryptoCompareContent({
   ids,
   onRemove,
@@ -423,8 +352,6 @@ export function BacktestComparePage({ mode = "daily" }: { mode?: CompareMode }) 
             주세요.
           </AlertDescription>
         </Alert>
-      ) : mode === "intraday" ? (
-        <IntradayCompareContent ids={ids} onRemove={handleRemove} />
       ) : mode === "crypto" ? (
         <CryptoCompareContent ids={ids} onRemove={handleRemove} />
       ) : (

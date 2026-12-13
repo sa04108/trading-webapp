@@ -1,5 +1,5 @@
 import { intradayDate, MINUTE_MS, type IntradayBar, type IntradayChartTimeframe } from "../../../../shared/schemas/intraday.js";
-import { isIntradaySessionBar } from "../../../../runtime/modules/intraday/domain/engine.js";
+import { isIntradaySessionBar } from "../../../../runtime/modules/intraday/domain/session-bars.js";
 
 /** 조회 범위에 실제로 저장된 봉만 합친다. 누락·진행 중인 구간을 가상의 거래로 채우지 않는다. */
 export function aggregateChartBars(input: readonly IntradayBar[], timeframe: IntradayChartTimeframe): IntradayBar[] {

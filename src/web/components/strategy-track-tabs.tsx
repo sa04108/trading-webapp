@@ -3,8 +3,8 @@ import { Link } from "react-router";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
-/** 전략이 닿는 모든 화면(백테스트·모의투자·대시보드)의 공통 3트랙 구분. */
-export type StrategyTrack = "daily" | "intraday" | "crypto";
+/** 전략이 닿는 모든 화면(백테스트·모의투자·대시보드)의 공통 2트랙 구분. */
+export type StrategyTrack = "daily" | "crypto";
 
 export interface StrategyTrackMeta {
   id: StrategyTrack;
@@ -29,16 +29,6 @@ export const STRATEGY_TRACKS: readonly StrategyTrackMeta[] = [
     tradingPath: "/trading",
   },
   {
-    id: "intraday",
-    label: "주식 분봉",
-    targetKind: "symbol",
-    targetLabel: "단일 종목 · 분봉",
-    targetHint: "KOSPI·KOSDAQ 개별 종목과 분봉 주기를 선택해 장중 매매합니다.",
-    backtestsPath: "/backtests/intraday",
-    newBacktestPath: "/backtests/intraday/new",
-    tradingPath: "/trading/intraday",
-  },
-  {
     id: "crypto",
     label: "코인",
     targetKind: "symbol",
@@ -54,7 +44,7 @@ export function getStrategyTrackMeta(track: StrategyTrack): StrategyTrackMeta {
   return STRATEGY_TRACKS.find((item) => item.id === track) ?? STRATEGY_TRACKS[0]!;
 }
 
-/** 백테스트와 모의투자 상단에서 동일한 3트랙 전환 바를 제공한다. */
+/** 백테스트와 모의투자 상단에서 동일한 트랙 전환 바를 제공한다. */
 export function StrategyTrackTabs({
   scope,
   current,

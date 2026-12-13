@@ -1,9 +1,8 @@
 import { z } from "zod";
 
-/** 플랫폼이 지원하는 3가지 독립 매매방식(전략 분류). */
+/** 플랫폼이 지원하는 2가지 독립 매매방식(전략 분류). */
 export const STRATEGY_TRADING_MODES = [
   "STOCK_DAILY",
-  "STOCK_INTRADAY",
   "CRYPTO",
 ] as const;
 
@@ -22,7 +21,7 @@ export const strategyTradingModeInfoSchema = z.object({
 
 export type StrategyTradingModeInfo = z.infer<typeof strategyTradingModeInfoSchema>;
 
-/** 외부 API 호출자가 3개 매매방식의 차이와 백테스트 엔드포인트를 즉시 식별할 수 있는 메타데이터. */
+/** 외부 API 호출자가 2개 매매방식의 차이와 백테스트 엔드포인트를 즉시 식별할 수 있는 메타데이터. */
 export const STRATEGY_TRADING_MODE_INFOS: readonly StrategyTradingModeInfo[] = [
   {
     code: "STOCK_DAILY",
@@ -32,15 +31,6 @@ export const STRATEGY_TRADING_MODE_INFOS: readonly StrategyTradingModeInfo[] = [
     description:
       "국내 주식 일봉 기반 포트폴리오·종목 전략입니다. 주식 일봉 백테스트 엔드포인트에서만 사용할 수 있습니다.",
     backtestEndpoint: "/api/v1/backtests",
-  },
-  {
-    code: "STOCK_INTRADAY",
-    label: "주식 분봉",
-    assetClass: "STOCK",
-    barInterval: "INTRADAY",
-    description:
-      "국내 주식 당일 청산 분봉 단타 전략입니다. 주식 분봉 백테스트 엔드포인트에서만 사용할 수 있습니다.",
-    backtestEndpoint: "/api/v1/intraday/runs",
   },
   {
     code: "CRYPTO",

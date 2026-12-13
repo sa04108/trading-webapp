@@ -1,11 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { CryptoRunDetail } from '../../src/shared/crypto.js';
-import type { IntradayRun } from '../../src/shared/schemas/intraday.js';
 import type { BacktestDetail } from '../../src/web/features/backtests/api.js';
 import {
   buildCryptoCompareModel,
   buildDailyCompareModel,
-  buildIntradayCompareModel,
   comparePath,
   parseCompareIds,
 } from '../../src/web/features/backtests/backtest-compare-model.js';
@@ -102,100 +100,6 @@ function dailyDetail(
   };
 }
 
-function intradayRun(
-  id: string,
-  overrides: {
-    openingMinutes?: number;
-    stopLossPct?: number;
-    returnPct?: number;
-  } = {},
-): IntradayRun {
-  return {
-    id,
-    status: 'COMPLETED',
-    error: null,
-    createdAtMs: Date.parse('2026-12-01T01:00:00Z'),
-    updatedAtMs: Date.parse('2026-12-01T01:05:00Z'),
-    request: {
-      mode: 'intraday',
-      strategyId: 'intraday-orb',
-      symbol: '005930',
-      period: { from: '2025-06-01', to: '2025-12-01' },
-      timeframe: '5m',
-      initialCash: 10_000_000,
-      parameters: {
-        openingMinutes: overrides.openingMinutes ?? 15,
-        entryWindowMinutes: 60,
-        breakoutBps: 15,
-        volumeMultiplier: 1.5,
-        allocationPct: 50,
-        stopLossPct: overrides.stopLossPct ?? 1.2,
-        takeProfitPct: 2.5,
-      },
-      execution: {
-        holdingPolicy: 'DAY_ONLY',
-        commissionBps: 1.5,
-        taxBps: 20,
-        slippageBps: 5,
-        latencyMs: 1000,
-        orderExpiryMinutes: 3,
-        maxParticipationPct: 1,
-      },
-    },
-    result: {
-      request: {
-        mode: 'intraday',
-        strategyId: 'intraday-orb',
-        symbol: '005930',
-        period: { from: '2025-06-01', to: '2025-12-01' },
-        timeframe: '5m',
-        initialCash: 10_000_000,
-        parameters: {
-          openingMinutes: overrides.openingMinutes ?? 15,
-          entryWindowMinutes: 60,
-          breakoutBps: 15,
-          volumeMultiplier: 1.5,
-          allocationPct: 50,
-          stopLossPct: overrides.stopLossPct ?? 1.2,
-          takeProfitPct: 2.5,
-        },
-        execution: {
-          holdingPolicy: 'DAY_ONLY',
-          commissionBps: 1.5,
-          taxBps: 20,
-          slippageBps: 5,
-          latencyMs: 1000,
-          orderExpiryMinutes: 3,
-          maxParticipationPct: 1,
-        },
-      },
-      strategyVersion: '2.0.0',
-      dataRevision: 'rev1',
-      quoteScope: 'TOSS_UNSPECIFIED',
-      adjusted: false,
-      session: '09:00–15:20 Asia/Seoul',
-      fills: [],
-      signals: [],
-      orderEvents: [],
-      equity: [],
-      warnings: [],
-      processedBars: 1000,
-      position: { quantity: 0, averagePrice: 0, lastPrice: 0 },
-      metrics: {
-        pnl: 1_200_000,
-        returnPct: overrides.returnPct ?? 12.0,
-        totalCosts: 50_000,
-        maxDrawdownPct: -4.5,
-        dailyMaxDrawdownPct: -3.2,
-        sharpe: 1.3,
-        completedTrades: 42,
-        averageTradePnl: 28_000,
-        averageHoldingMinutes: 45,
-      },
-    },
-  };
-}
-
 function cryptoRun(
   id: string,
   overrides: { breakoutBars?: number; trailingStopPct?: number; totalReturn?: number } = {},
@@ -261,7 +165,6 @@ describe('backtest-compare-model', () => {
     expect(parseCompareIds('a, b, a, , c')).toEqual(['a', 'b', 'c']);
     expect(parseCompareIds(null)).toEqual([]);
     expect(comparePath('daily', ['a', 'b'])).toBe('/backtests/compare?ids=a%2Cb');
-    expect(comparePath('intraday', ['a', 'b'])).toBe('/backtests/intraday/compare?ids=a%2Cb');
     expect(comparePath('crypto', ['a', 'b'])).toBe('/backtests/crypto/compare?ids=a%2Cb');
   });
 
@@ -294,18 +197,7 @@ describe('backtest-compare-model', () => {
     expect(model.metricRows[0]?.cells.map((c) => c.text)).toEqual(['+42.50%', '+28.00%']);
   });
 
-  it('분봉·코인 비교 모델도 차이 항목만 상단 diffRows로 분리한다', () => {
-    const intraday = buildIntradayCompareModel(
-      [intradayRun('in-1', { openingMinutes: 15 }), intradayRun('in-2', { openingMinutes: 30 })],
-      { stockNameOf: () => '삼성전자' },
-    );
-    expect(intraday.diffRows.map((row) => row.key)).toEqual(['param:openingMinutes']);
-    expect(intraday.diffRows[0]?.values).toEqual(['15분', '30분']);
-    expect(intraday.sameRows.find((row) => row.key === 'symbol')?.values).toEqual([
-      '삼성전자 (005930)',
-      '삼성전자 (005930)',
-    ]);
-
+  it('코인 비교 모델도 차이 항목만 상단 diffRows로 분리한다', () => {
     const crypto = buildCryptoCompareModel(
       [cryptoRun('cr-1', { trailingStopPct: 0 }), cryptoRun('cr-2', { trailingStopPct: 4 })],
       { marketNameOf: () => '비트코인' },

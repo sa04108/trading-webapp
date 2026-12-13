@@ -1,12 +1,12 @@
 import { z } from "zod";
 
 const backtestDeletionByIdsSchema = z.object({
-  mode: z.enum(["daily", "intraday"]),
+  mode: z.literal("daily"),
   ids: z.array(z.string().min(1).max(200)).min(1).max(100),
 }).strict();
 
 const backtestDeletionAllSchema = z.object({
-  mode: z.enum(["daily", "intraday"]),
+  mode: z.literal("daily"),
   all: z.literal(true),
   strategyId: z.string().min(1).max(200),
   excludeIds: z.array(z.string().min(1).max(200)).max(10_000).default([]),
