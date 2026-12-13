@@ -64,4 +64,36 @@ describe('findRelevantCorporateActionGaps', () => {
     expect(findRelevantCorporateActionGaps(dated, [far], WINDOW)).toEqual([]);
     expect(findRelevantCorporateActionGaps(dated, [nearby], WINDOW)).toHaveLength(1);
   });
+
+  it('gap 수량이 있으면 정렬 창 안에서 변동 수량이 일치하는 KRX 변경일만 구간으로 잡는다', () => {
+    const code = '005990';
+    const coverage = {
+      getGapYears: () => new Map([[code, [2017]]]),
+      getGapDetails: () => new Map([[code, [{
+        year: 2017,
+        periodKey: '2017.05.01',
+        reason: '분류할 수 없는 발행형태: -',
+        severity: 'BLOCKING' as const,
+        quantity: 7_184_968,
+      }]]]),
+    };
+    const sharesChanges = [
+      { shortCode: code, effectiveDate: '2017-04-19', ratio: 13_638_144 / 13_608_376, beforeShares: 13_608_376, afterShares: 13_638_144 },
+      { shortCode: code, effectiveDate: '2017-06-05', ratio: 6_453_176 / 13_638_144, beforeShares: 13_638_144, afterShares: 6_453_176 },
+    ];
+    const matched = corporateActionGapPeriods(
+      coverage, [code], [], sharesChanges, true, { from: '2017-01-01', to: '2017-12-31' },
+    );
+    expect(matched.get(code)).toEqual([
+      { from: Date.parse('2017-06-05'), to: Date.parse('2017-06-05'), year: 2017 },
+    ]);
+
+    // 수량이 일치하는 단일 변경일이 없으면 보수적으로 창 안의 변경일을 모두 유지한다.
+    const fallback = corporateActionGapPeriods(
+      coverage, [code], [], [sharesChanges[0]!], true, { from: '2017-01-01', to: '2017-12-31' },
+    );
+    expect(fallback.get(code)).toEqual([
+      { from: Date.parse('2017-04-19'), to: Date.parse('2017-04-19'), year: 2017 },
+    ]);
+  });
 });

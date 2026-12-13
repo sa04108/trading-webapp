@@ -11,6 +11,8 @@ export interface CorporateActionGapDetail {
   readonly periodKey: string;
   readonly reason: string;
   readonly severity: "BLOCKING" | "INFORMATIONAL";
+  /** 자본변동 결손 행의 변동 수량(있는 경우 KRX 변경일 매칭 정밀화에 사용). */
+  readonly quantity?: number;
 }
 
 interface ActionCoverageProtocol {
@@ -82,12 +84,19 @@ function parseGapDetails(raw: string | null): CorporateActionGapDetail[] {
           (row.severity !== "BLOCKING" && row.severity !== "INFORMATIONAL")
         )
           return [];
+        const quantity =
+          typeof row.quantity === "number" &&
+          Number.isSafeInteger(row.quantity) &&
+          row.quantity > 0
+            ? row.quantity
+            : undefined;
         return [
           {
             year: row.year,
             periodKey: row.periodKey,
             reason: row.reason,
             severity: row.severity,
+            ...(quantity !== undefined ? { quantity } : {}),
           },
         ];
       })
@@ -105,7 +114,8 @@ function compareGapDetails(
     left.year - right.year ||
     left.periodKey.localeCompare(right.periodKey) ||
     left.reason.localeCompare(right.reason) ||
-    left.severity.localeCompare(right.severity)
+    left.severity.localeCompare(right.severity) ||
+    (left.quantity ?? 0) - (right.quantity ?? 0)
   );
 }
 
@@ -115,7 +125,7 @@ function uniqueGapDetails(
   const unique = new Map<string, CorporateActionGapDetail>();
   for (const detail of details) {
     unique.set(
-      `${detail.year}\u0000${detail.periodKey}\u0000${detail.reason}\u0000${detail.severity}`,
+      `${detail.year}\u0000${detail.periodKey}\u0000${detail.reason}\u0000${detail.severity}\u0000${detail.quantity ?? ""}`,
       detail,
     );
   }

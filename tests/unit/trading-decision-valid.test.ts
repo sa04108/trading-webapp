@@ -168,20 +168,20 @@ describe("daily decision", () => {
     history.splice(history.findIndex(bar => bar.symbol === ipo), 1);
     await expect(execute(date, warm.checkpoint)).rejects.toMatchObject({ need: { priceRange: { to: date }, financial: null, actions: null } });
   });
-  it("보유 종목의 자본변동 결손은 같은 봉의 재활성화도 복구 요청한다", async () => {
+  it("보유 종목의 자본변동 결손은 중단하지 않고 경고 이벤트만 반환하며 계속 진행한다", async () => {
     const warm = await run(null, true);
     const incomplete = { ...runtime, actionCoverage: { ...runtime.actionCoverage, getGapYears: () => new Map([["005930", [2025, 2026]]]) } };
     for (const checkpoint of [null, warm.checkpoint]) {
-      await expect(calculate(
+      const output = await calculate(
         { input: { deployment, cashKrw: deployment.budgetKrw, portfolio: { "005930": { quantity: 1, cost: 100, enteredAtMs: ts - 86_400_000 } }, checkpoint, warmupOnly: true }, date, bundlePath: "" } as never,
         {} as never, bundle as never, incomplete as never,
-      )).rejects.toMatchObject({
-        message: expect.stringContaining("005930 2026년 자본변동"),
-        need: { masterDates: [], priceRange: null, financial: null, actions: null, repairs: [{ kind: "CORPORATE_ACTION", symbol: "005930", year: 2026 }] },
-      });
+      );
+      expect(output.actionWarnings).toEqual([
+        expect.stringContaining("보유 중 자본변동 보정 정보를 확인할 수 없습니다: 005930"),
+      ]);
     }
   });
-  it("재무와 자본변동의 결손을 함께 복구 요청해 정상 연도는 다시 수집하지 않는다", async () => {
+  it("재무 결손은 복구 요청하되 보유 종목 자본변동 결손은 복구 중단 대상으로 섞지 않는다", async () => {
     const financialStrategy = { ...strategy, requiresFundamentals: true };
     const incomplete = { ...runtime,
       actionCoverage: { ...runtime.actionCoverage, getGapYears: () => new Map([["005930", [2026]]]) },
@@ -191,21 +191,21 @@ describe("daily decision", () => {
       { input: { deployment, cashKrw: deployment.budgetKrw, portfolio: { "005930": { quantity: 1, cost: 100, enteredAtMs: ts - 86_400_000 } }, checkpoint: null, warmupOnly: true }, date, bundlePath: "" } as never,
       {} as never, { ...bundle, getStrategy: () => financialStrategy } as never, incomplete as never,
     )).rejects.toMatchObject({ need: { repairs: [
-      { kind: "CORPORATE_ACTION", symbol: "005930", year: 2026 },
       { kind: "FINANCIAL", symbol: "005930", year: 2026 },
     ] } });
   });
-  it("유니버스 선정에서 보유 종목의 자본변동 결손을 복구 요청한다", async () => {
+  it("유니버스 선정에서 보유 종목의 자본변동 결손이 있어도 중단하지 않고 경고만 남긴다", async () => {
     const result = await runtime.resolver.resolveOrDescribeNeeds();
     const incomplete = { ...runtime, resolver: { resolveOrDescribeNeeds: async () => ({ ...result,
       corporateActionExclusions: [{ symbol: "005930", year: 2026, periodKey: "2026-03-01", reason: "발행주식수 누락", severity: "BLOCKING" }],
       dataExclusions: [{ symbol: "005930", category: "DART_CORPORATE_ACTION", periodKey: "2026년/2026-03-01", reason: "발행주식수 누락" }],
     }) } };
-    await expect(calculate({ input: { deployment, cashKrw: deployment.budgetKrw,
+    const output = await calculate({ input: { deployment, cashKrw: deployment.budgetKrw,
       portfolio: { "005930": { quantity: 1, cost: 100, enteredAtMs: Date.parse("2026-02-01") } }, checkpoint: null, warmupOnly: true }, date, bundlePath: "" } as never,
-      {} as never, bundle as never, incomplete as never)).rejects.toMatchObject({ need: {
-      repairs: expect.arrayContaining([{ kind: "CORPORATE_ACTION", symbol: "005930", year: 2026 }]),
-    } });
+      {} as never, bundle as never, incomplete as never);
+    expect(output.actionWarnings).toEqual([
+      expect.stringContaining("보유 중 자본변동 보정 정보를 확인할 수 없습니다: 005930"),
+    ]);
   });
   it("확인된 자본변동 결손은 미보유 종목의 진입만 보류하고 복구 후 다시 허용한다", async () => {
     const peer = "000660", affected = "005930";

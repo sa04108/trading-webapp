@@ -127,8 +127,23 @@ export function corporateActionGapPeriods(
     } else {
       const from = addCalendarDays(raw, -CORPORATE_ACTION_ALIGNMENT_WINDOW.beforeDays);
       const to = addCalendarDays(raw, CORPORATE_ACTION_ALIGNMENT_WINDOW.afterDays);
-      for (const row of changes.get(symbol) ?? []) {
-        if (row.effectiveDate >= from && row.effectiveDate <= to && add(symbol, row.effectiveDate, row.effectiveDate, year)) relevant = true;
+      const windowChanges = (changes.get(symbol) ?? []).filter(
+        (row) => row.effectiveDate >= from && row.effectiveDate <= to,
+      );
+      const quantityMatched =
+        gap.quantity !== undefined && gap.quantity > 0
+          ? windowChanges.filter((row) => {
+              if (
+                typeof row.beforeShares !== "number" ||
+                typeof row.afterShares !== "number"
+              )
+                return false;
+              const delta = Math.abs(row.afterShares - row.beforeShares);
+              return Math.abs(delta - gap.quantity!) <= Math.max(5, gap.quantity! * 0.01);
+            })
+          : [];
+      for (const row of quantityMatched.length > 0 ? quantityMatched : windowChanges) {
+        if (add(symbol, row.effectiveDate, row.effectiveDate, year)) relevant = true;
       }
       if (verified !== true) {
         let cursor = from;

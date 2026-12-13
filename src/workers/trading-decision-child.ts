@@ -275,12 +275,15 @@ export async function calculate(message: { input: Input; date: string; execution
   const years = Array.from({ length: lastYear - firstYear + 1 }, (_, i) => firstYear + i);
   const actionCoverage = runtime.actionCoverage.getCoveredYears(symbols);
   const repairs: NonNullable<TradingDataNeed["repairs"]> = [];
+  const actionWarnings = new Set<string>();
   for (const symbol of held) {
     const entered = portfolio[symbol]!.enteredAtMs;
     for (const source of [periods, nextOpenPeriods]) {
       for (const gap of source.get(symbol) ?? []) {
-        if (gap.from <= executionTs && gap.to >= entered && !repairs.some(repair => repair.symbol === symbol && repair.year === gap.year)) {
-          repairs.push({ kind: "CORPORATE_ACTION", symbol, year: gap.year });
+        if (gap.from <= executionTs && gap.to >= entered) {
+          actionWarnings.add(
+            `보유 중 자본변동 보정 정보를 확인할 수 없습니다: ${symbol} (${new Date(gap.from).toISOString().slice(0, 10)}~${new Date(gap.to).toISOString().slice(0, 10)}). 보정 없이 기존 전략 판단을 계속합니다.`,
+          );
         }
       }
     }
@@ -402,7 +405,9 @@ export async function calculate(message: { input: Input; date: string; execution
       if (!Number.isFinite(ratio) || ratio <= 0) throw new Error(`자본변동 비율이 올바르지 않습니다: ${symbol}`);
       if (ratio !== 1) {
         const holding = portfolio[symbol];
-        if (holding && holding.enteredAtMs < ts) throw new Error(`보유 종목 ${symbol}에 자본변동이 있습니다. 변경 수량과 단주 정산 대금을 대조해야 합니다.`);
+        if (holding && holding.enteredAtMs < ts) {
+          actionWarnings.add(`보유 종목 ${symbol}에 자본변동(${ratio}배)이 감지되었습니다. 수동 개입 없이 기존 전략 판단을 계속합니다.`);
+        }
         deferredBuys = adjustDailyOrderUnits(deferredBuys, symbol, ratio);
         strategy.onCorporateAction?.(symbol, ratio, state);
       }
@@ -491,10 +496,10 @@ export async function calculate(message: { input: Input; date: string; execution
     for (const symbol of new Set([...held, ...orders.map(order => order.symbol)])) {
       const due = factsView.corporateActions(symbol, executionTs).filter(action => action.effectiveTsMs > latest);
       if (!due.length) continue;
-      if (portfolio[symbol] && due.some(action => portfolio[symbol]!.enteredAtMs < action.effectiveTsMs)) {
-        throw new Error(`보유 종목 ${symbol}에 자본변동이 있습니다. 변경 수량과 단주 정산 대금을 대조해야 합니다.`);
-      }
       const ratio = due.reduce((value, action) => value * action.ratio, 1);
+      if (portfolio[symbol] && due.some(action => portfolio[symbol]!.enteredAtMs < action.effectiveTsMs)) {
+        actionWarnings.add(`보유 종목 ${symbol}에 자본변동(${ratio}배)이 감지되었습니다. 수동 개입 없이 기존 전략 판단을 계속합니다.`);
+      }
       orders = adjustDailyOrderUnits(orders, symbol, ratio);
       if (priorVolumes[symbol] !== undefined) priorVolumes[symbol] *= ratio;
     }
@@ -513,7 +518,7 @@ export async function calculate(message: { input: Input; date: string; execution
     const bars = counts.get(symbol) ?? 0;
     return bars < minimumBars && !retired.has(symbol) ? [{ symbol, bars, requiredBars: minimumBars }] : [];
   });
-  return { checkpoint: serialize(next).toString("base64"), barTsMs: latest, orders, priorVolumes, venues, entryHolds, actionGapHolds };
+  return { checkpoint: serialize(next).toString("base64"), barTsMs: latest, orders, priorVolumes, venues, entryHolds, actionGapHolds, ...(actionWarnings.size ? { actionWarnings: [...actionWarnings] } : {}) };
 }
 
 const isChildEntry = process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

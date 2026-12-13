@@ -46,7 +46,7 @@ export class ActionGapEntryGate {
   }
 }
 
-/** 보유 수량을 추측할 수 없는 경우만 청산·평가까지 중단한다. */
+/** 보유 기간과 겹치는 자본변동 결손 구간을 찾는다. */
 export function holdingActionGap(periods: ActionGapPeriods, symbol: string, entered: number, now: number): ActionGapPeriod | undefined {
   return periods.get(symbol)?.find(period => period.from <= now && period.to >= entered);
 }

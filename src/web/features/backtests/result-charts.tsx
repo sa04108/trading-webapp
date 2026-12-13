@@ -140,10 +140,41 @@ function toComparisonDayTsMs(tsMs: number, mode: BenchmarkComparisonMode): numbe
 }
 
 /**
+ * 정렬된 일별 포인트 목록에서 각 대상 날짜(tsMs)의 값을 채운다.
+ * - 해당 날짜에 실제 포인트가 있으면 그대로 사용한다.
+ * - 두 실제 포인트 사이의 빈 날짜(휴장·주말 등)는 차트 선이 지나가는 선형 보간 값으로 채워
+ *   그래프가 가리키는 위치와 툴팁 수치가 일치하도록 한다.
+ * - 첫 포인트 이전이나 마지막 포인트 이후(선이 그려지지 않는 구간)는 비워 둔다.
+ */
+function fillInterpolated(
+  rows: BenchmarkComparisonRow[],
+  key: string,
+  points: ReadonlyArray<{ dayTsMs: number; value: number }>,
+): void {
+  let cursor = -1;
+  for (const row of rows) {
+    while (cursor + 1 < points.length && points[cursor + 1]!.dayTsMs <= row.tsMs) {
+      cursor += 1;
+    }
+    if (cursor < 0) continue;
+    const prev = points[cursor]!;
+    if (prev.dayTsMs === row.tsMs) {
+      row[key] = prev.value;
+      continue;
+    }
+    const next = points[cursor + 1];
+    if (!next) continue;
+    const ratio = (row.tsMs - prev.dayTsMs) / (next.dayTsMs - prev.dayTsMs);
+    row[key] = prev.value + (next.value - prev.value) * ratio;
+  }
+}
+
+/**
  * 전략과 벤치마크를 공통 일자 축으로 병합한다.
  * 같은 날짜에 여러 전략 포인트가 있으면(분봉·코인) 마지막 시점의 평가액을 일별 종가로 사용한다.
- * 전략이 서버에서 이미 다운샘플링된 장기 일봉 백테스트에서는 전략에 포함된 날짜에만 벤치마크를 붙여
- * LTTB로 빠진 날짜에 전략이 없는 것처럼 보이는 왜곡을 막는다.
+ * 두 거래일 사이의 휴장·주말 구간은 선형 보간해 그래프 선과 툴팁 수치를 일치시킨다.
+ * 전략이 서버에서 이미 다운샘플링된 장기 일봉 백테스트에서는 전략에 포함된 날짜를 공통 축으로 삼아
+ * LTTB로 빠진 날짜에 불필요한 행이 늘어나지 않도록 한다.
  */
 export function buildBenchmarkComparisonSeries(
   strategy: readonly SeriesPoint[],
@@ -173,26 +204,35 @@ export function buildBenchmarkComparisonSeries(
     }
   }
 
-  const merged = new Map<number, BenchmarkComparisonRow>();
-  for (const [dayTsMs, entry] of strategyByDay) {
-    merged.set(dayTsMs, { tsMs: dayTsMs, strategy: entry.value });
-  }
+  const strategyEntries = [...strategyByDay.entries()]
+    .map(([dayTsMs, entry]) => ({ dayTsMs, value: entry.value }))
+    .sort((a, b) => a.dayTsMs - b.dayTsMs);
 
-  for (const comparison of comparisons) {
+  const timeline = new Set<number>(strategyEntries.map((entry) => entry.dayTsMs));
+  const comparisonSeries = comparisons.map((comparison) => {
+    const byDay = new Map<number, number>();
     for (const point of comparison.points) {
       if (!Number.isFinite(point.tsMs) || !Number.isFinite(point.value)) continue;
       const dayTsMs = toComparisonDayTsMs(point.tsMs, "daily");
       if (!Number.isFinite(dayTsMs)) continue;
-      const existing = merged.get(dayTsMs);
-      if (existing) {
-        existing[comparison.benchmarkId] = point.value;
-      } else if (!strategyDownsampled) {
-        merged.set(dayTsMs, { tsMs: dayTsMs, [comparison.benchmarkId]: point.value });
-      }
+      byDay.set(dayTsMs, point.value);
+      if (!strategyDownsampled) timeline.add(dayTsMs);
     }
+    const entries = [...byDay.entries()]
+      .map(([dayTsMs, value]) => ({ dayTsMs, value }))
+      .sort((a, b) => a.dayTsMs - b.dayTsMs);
+    return { benchmarkId: comparison.benchmarkId, entries };
+  });
+
+  const sorted: BenchmarkComparisonRow[] = [...timeline]
+    .sort((a, b) => a - b)
+    .map((tsMs) => ({ tsMs }));
+
+  fillInterpolated(sorted, "strategy", strategyEntries);
+  for (const series of comparisonSeries) {
+    fillInterpolated(sorted, series.benchmarkId, series.entries);
   }
 
-  const sorted = [...merged.values()].sort((a, b) => a.tsMs - b.tsMs);
   if (sorted.length <= maxPoints || maxPoints < 2) return sorted;
 
   // 행 단위로 균등 샘플링해 같은 날짜의 모든 시리즈가 항상 함께 유지되도록 한다.
@@ -208,13 +248,6 @@ export function buildBenchmarkComparisonSeries(
     }
   }
   return sampled;
-}
-
-/** 툴팁 표시용 수익률 포맷 — 해당 날짜 가격이 없으면 '-'를 반환한다. */
-export function formatBenchmarkTooltipValue(value: unknown): string {
-  return typeof value === "number" && Number.isFinite(value)
-    ? `${value.toFixed(2)}%`
-    : "-";
 }
 
 export function BenchmarkComparisonChart({
@@ -257,11 +290,10 @@ export function BenchmarkComparisonChart({
           <YAxis tickFormatter={(value: number) => `${value}%`} tick={AXIS_TICK} tickLine={false} axisLine={false} width={50} domain={["auto", "auto"]} />
           <Tooltip
             {...chartTooltipProps}
-            filterNull={false}
             separator=": "
             labelFormatter={(ts) => formatDate(Number(ts))}
             itemSorter={(item) => typeof item.value === "number" && Number.isFinite(item.value) ? -item.value : Infinity}
-            formatter={(value, name) => [formatBenchmarkTooltipValue(value), String(name)]}
+            formatter={(value, name) => [`${Number(value).toFixed(2)}%`, String(name)]}
           />
           <Legend />
           <Line type="monotone" dataKey="strategy" name="전략" stroke="var(--primary)" strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
