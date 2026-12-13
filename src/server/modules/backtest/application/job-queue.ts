@@ -809,9 +809,18 @@ export class JobQueue {
           !TERMINAL_STATUSES.includes(job.status as BacktestJobStatus)
         )
           return false;
+        const candidatePrepIds = [
+          ...(job.preparationJobId ? [job.preparationJobId] : []),
+          ...(this.handle.sqlite
+            .prepare(
+              "SELECT DISTINCT preparation_job_id AS id FROM backtest_refresh_jobs WHERE source_job_id = ? AND preparation_job_id IS NOT NULL",
+            )
+            .all(jobId) as Array<{ id: string }>)
+            .map((row) => row.id),
+        ];
         preserveCompletedWizards(this.handle, [jobId]);
         this.db.delete(backtestJobs).where(eq(backtestJobs.id, jobId)).run();
-        new PreparationReferenceService(this.handle).collect();
+        new PreparationReferenceService(this.handle).collect(candidatePrepIds);
         return true;
       })
       .immediate();

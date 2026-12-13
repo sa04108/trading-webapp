@@ -152,6 +152,7 @@ export const backtestJobs = sqliteTable(
   },
   (table) => [
     index("idx_backtest_jobs_status").on(table.status, table.createdAtMs),
+    index("idx_backtest_jobs_strategy_status").on(table.strategyId, table.status),
     index("idx_backtest_jobs_created").on(table.createdAtMs),
     index("idx_backtest_jobs_preparation").on(table.preparationJobId),
     index("idx_backtest_jobs_center").on(

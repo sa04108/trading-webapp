@@ -420,7 +420,7 @@ export function registerBacktestRoutes(
 
   const deletions = new BacktestDeletionService(deps.database.db, {
     beforeDeleteDaily: ids => preserveCompletedWizards(deps.database, ids),
-    collectPreparations: () => { new PreparationReferenceService(deps.database).collect(); },
+    collectPreparations: candidateIds => { new PreparationReferenceService(deps.database).collect(candidateIds); },
   });
   const deletionError = (reply: FastifyReply, error: unknown) => {
     if (error instanceof BacktestDeletionError) return reply.code(error.statusCode).send({ error: error.message });

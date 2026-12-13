@@ -29,10 +29,13 @@ export function requireEditableWizard(database: DatabaseHandle, ownerId: string,
 /** 결과 삭제와 같은 트랜잭션에서 완료 증거를 부모에 남긴다. 완료 이벤트 누락도 복구한다. */
 export function preserveCompletedWizards(database: DatabaseHandle, jobIds: readonly string[]): void {
   if (jobIds.length === 0) return;
+  // +j.status로 status 인덱스 전체 스캔을 막고 삭제 대상 job ID PK에서 wizard 인덱스로 바로 진입한다.
   database.sqlite.prepare(`UPDATE backtest_wizard_jobs AS w
     SET status='COMPLETED', finished_at_ms=coalesce(j.completed_at_ms,j.created_at_ms),
       updated_at_ms=max(w.updated_at_ms,coalesce(j.completed_at_ms,j.created_at_ms))
-    FROM backtest_jobs j WHERE w.backtest_job_id=j.id AND j.status='COMPLETED'
-      AND w.status NOT IN ('COMPLETED','CANCELLED') AND j.id IN (${jobIds.map(() => "?").join(",")})`)
-    .run(...jobIds);
+    FROM backtest_jobs j
+    WHERE j.id IN (SELECT value FROM json_each(?))
+      AND w.backtest_job_id=j.id AND +j.status='COMPLETED'
+      AND w.status NOT IN ('COMPLETED','CANCELLED')`)
+    .run(JSON.stringify(jobIds));
 }

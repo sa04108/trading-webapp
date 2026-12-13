@@ -167,7 +167,34 @@ export class PreparationReferenceService {
     }));
   }
 
-  collect(): number {
+  /**
+   * 참조가 사라진 종료 준비 작업을 정리한다.
+   * candidateIds가 주어지면 해당 준비 작업만 검사해 매 삭제마다 전체 테이블을 훑지 않는다.
+   */
+  collect(candidateIds?: readonly string[]): number {
+    if (candidateIds !== undefined) {
+      const unique = [...new Set(candidateIds.filter((id) => id.length > 0))];
+      if (unique.length === 0) return 0;
+      return this.database.sqlite
+        .prepare(
+          `
+        DELETE FROM backtest_preparation_jobs
+        WHERE id IN (SELECT value FROM json_each(?))
+          AND lifecycle_managed = 1 AND +status IN ('COMPLETED', 'FAILED', 'CANCELLED')
+          AND NOT EXISTS (SELECT 1 FROM backtest_jobs b
+            WHERE b.preparation_job_id = backtest_preparation_jobs.id)
+          AND NOT EXISTS (SELECT 1 FROM preparation_wizard_references w
+            WHERE w.preparation_job_id = backtest_preparation_jobs.id)
+          AND NOT EXISTS (SELECT 1 FROM backtest_validation_trials v
+            WHERE v.preparation_job_id = backtest_preparation_jobs.id)
+          AND NOT EXISTS (SELECT 1 FROM backtest_refresh_jobs r
+            WHERE r.preparation_job_id = backtest_preparation_jobs.id)
+          AND NOT EXISTS (SELECT 1 FROM configuration_search_items s
+            WHERE s.preparation_job_id = backtest_preparation_jobs.id)
+      `,
+        )
+        .run(JSON.stringify(unique)).changes;
+    }
     return this.database.sqlite
       .prepare(
         `

@@ -181,4 +181,19 @@ describe('PreparationReferenceService', () => {
       'SELECT id FROM backtest_preparation_jobs WHERE id = ?',
     ).get('prep_two_jobs')).toBeUndefined();
   });
+
+  it('candidateIds를 지정하면 후보 중 참조 없는 준비만 수집하고 다른 준비는 건드리지 않는다', () => {
+    preparation('prep_target');
+    preparation('prep_other');
+    preparation('prep_still_used');
+    backtest('job_keep', 'prep_still_used');
+
+    expect(service.collect([])).toBe(0);
+    expect(service.collect(['prep_target', 'prep_still_used'])).toBe(1);
+
+    const remaining = writer.sqlite
+      .prepare('SELECT id FROM backtest_preparation_jobs ORDER BY id')
+      .all() as Array<{ id: string }>;
+    expect(remaining.map((row) => row.id)).toEqual(['prep_other', 'prep_still_used']);
+  });
 });

@@ -92,6 +92,10 @@ export function openDatabase(
     }
 
     sqlite.pragma("journal_mode = WAL");
+    // WAL 모드에서는 NORMAL이 크래시 안전성을 유지하면서 커밋마다 fsync 대기를 줄인다.
+    sqlite.pragma("synchronous = NORMAL");
+    // 대량 cascade 삭제와 조회 시 기본 2MB 페이지 캐시 스래싱을 완화한다.
+    sqlite.pragma("cache_size = -16384");
     sqlite.pragma("foreign_keys = ON");
     migrateDatabaseRole(
       sqlite,
