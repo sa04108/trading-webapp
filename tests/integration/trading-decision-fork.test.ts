@@ -46,12 +46,12 @@ describe("daily decision worker integration", () => {
       const excluded = await engine.evaluate({ deployment, cashKrw: deployment.budgetKrw, portfolio: {}, checkpoint: warm.checkpoint, warmupOnly: false } as never);
       expect(excluded.orders).toEqual([]);
       expect(excluded.actionGapHolds).toEqual(["005930"]);
-      await expect(engine.evaluate({ deployment, cashKrw: deployment.budgetKrw,
+      const heldWithGap = await engine.evaluate({ deployment, cashKrw: deployment.budgetKrw,
         portfolio: { "005930": { quantity: 1, cost: 100, enteredAtMs: deployment.createdAtMs } },
-        checkpoint: warm.checkpoint, warmupOnly: true } as never)).rejects.toMatchObject({
-        constructor: TradingDataRequired,
-        need: { repairs: [{ kind: "CORPORATE_ACTION", symbol: "005930", year: 2026 }], priceRange: null },
-      });
+        checkpoint: warm.checkpoint, warmupOnly: true } as never);
+      expect(heldWithGap.actionWarnings).toEqual([
+        expect.stringContaining("보유 중 자본변동 보정 정보를 확인할 수 없습니다: 005930"),
+      ]);
       coverage.addCoverageResult("005930", [2026], [], Date.now());
       database.db.delete(krxDailyBars).where(eq(krxDailyBars.date, "2026-11-16")).run();
       await expect(engine.evaluate({ deployment: { ...deployment, activatedAtMs: deployment.createdAtMs }, cashKrw: deployment.budgetKrw, portfolio: {}, checkpoint: warm.checkpoint, warmupOnly: false } as never)).rejects.toMatchObject({

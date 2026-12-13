@@ -47,7 +47,7 @@ export interface TradingDecisionEngine {
     warmupOnly: boolean;
     throughBarMs?: number;
     previousArtifact?: { hash: string; checkpoint: string };
-  }): Promise<{ checkpoint: string; barTsMs: number; orders: readonly OrderIntent[]; entryHolds?: readonly EntryHold[]; actionGapHolds?: readonly string[]; priorVolumes?: Record<string, number>; venues?: Record<string, "KOSPI" | "KOSDAQ"> }>;
+  }): Promise<{ checkpoint: string; barTsMs: number; orders: readonly OrderIntent[]; entryHolds?: readonly EntryHold[]; actionGapHolds?: readonly string[]; actionWarnings?: readonly string[]; priorVolumes?: Record<string, number>; venues?: Record<string, "KOSPI" | "KOSDAQ"> }>;
   close(): Promise<void>;
 }
 
@@ -842,6 +842,7 @@ export class TradingService {
             : "사용자가 매매 활성화 · 기존 포지션 유지, 새 판단부터 주문 허용",
           actor,
         );
+        for (const warning of prepared.actionWarnings ?? []) this.event(warning, "system", "WARNING", row.id);
         if (jobId) this.toggleHistory.update(jobId, "COMPLETED", "자동 매매를 켰습니다.");
       });
       return this.snapshot();
@@ -1374,6 +1375,7 @@ export class TradingService {
       this.assertSend(row.id,control.revision);
       for(const [index,order] of planned.entries())this.db.insert(tradingOrders).values({id:order.id,deploymentId:row.id,accountId:control.accountId!,decisionKey:`${result.barTsMs}:${index}`,payloadJson:JSON.stringify(order),status:order.status,createdAtMs:order.createdAtMs,updatedAtMs:order.updatedAtMs}).run();
       this.db.update(tradingDeployments).set({checkpoint:result.checkpoint,lastDecisionAtMs:result.barTsMs,activity:(planned.length ? `${planned.length}건 주문 계획 저장` : "신호 확인 완료 · 주문 없음") + entryHoldSummary(result.entryHolds, result.actionGapHolds),updatedAtMs:this.now()}).where(eq(tradingDeployments.id,row.id)).run();
+      for (const warning of result.actionWarnings ?? []) this.event(warning, "system", "WARNING", row.id);
     }).immediate();
     for(const order of planned){
       const stored=this.db.select().from(tradingOrders).where(eq(tradingOrders.id,order.id)).get()!;

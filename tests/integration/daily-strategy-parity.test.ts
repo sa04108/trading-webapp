@@ -236,7 +236,12 @@ it('keeps an action-gap entry out of both backtest fills and paper decisions whi
   expect(backtest.fills.filter(fill => fill.tsMs === event && fill.symbol === affected.symbol)).toEqual([]);
   expect(backtest.fills.filter(fill => fill.side === 'SELL')).toEqual([]);
   expect(backtest.fills.find(fill => fill.symbol === affected.symbol && fill.side === 'BUY')).toMatchObject({ tsMs: dates[8], price: 120 });
-  expect(() => runBacktest(rangeBreakoutStrategy, { ...input, actionGapPeriods: new Map([[affected.symbol, [{ from: dates[5]!, to: dates[5]!, year: 2026 }]]]) })).toThrow(/005930/);
+  const heldGapBacktest = runBacktest(rangeBreakoutStrategy, {
+    ...input,
+    actionGapPeriods: new Map([[affected.symbol, [{ from: dates[5]!, to: dates[5]!, year: 2026 }]]]),
+  });
+  expect(heldGapBacktest.warnings.some(w => w.includes('보유 중 자본변동 보정 정보를 확인할 수 없습니다') && w.includes(affected.symbol))).toBe(true);
+  expect(heldGapBacktest.fills.some(fill => fill.symbol === affected.symbol && fill.side === 'BUY')).toBe(true);
 
   const split = { scope: 'SYMBOL' as const, key: peer.symbol, field: 'SPLIT_RATIO' as const, periodKey: day(event), asOfTsMs: event, value: 2, unit: 'ratio' };
   let peerSplits = false;
@@ -278,7 +283,10 @@ it('keeps an action-gap entry out of both backtest fills and paper decisions whi
   for (const ts of dates.slice(5, 7)) checkpoint = (await execute(checkpoint, false, ts, { [peer.symbol]: { quantity: peerFill!.quantity, cost: peerFill!.grossAmount, enteredAtMs: event } })).checkpoint;
   const recovered = await execute(checkpoint, false, dates[7]!, { [peer.symbol]: { quantity: peerFill!.quantity, cost: peerFill!.grossAmount, enteredAtMs: event } });
   expect(recovered.orders).toContainEqual(expect.objectContaining({ symbol: affected.symbol, side: 'BUY' }));
-  await expect(execute(signal.checkpoint, false, event, { [affected.symbol]: { quantity: 1, cost: 110, enteredAtMs: first } })).rejects.toMatchObject({
-    need: { repairs: expect.arrayContaining([{ kind: 'CORPORATE_ACTION', symbol: affected.symbol, year: 2026 }]) },
+  const heldGapDecision = await execute(signal.checkpoint, false, event, {
+    [affected.symbol]: { quantity: 1, cost: 110, enteredAtMs: first },
   });
+  expect(heldGapDecision.actionWarnings).toEqual([
+    expect.stringContaining(`보유 중 자본변동 보정 정보를 확인할 수 없습니다: ${affected.symbol}`),
+  ]);
 });

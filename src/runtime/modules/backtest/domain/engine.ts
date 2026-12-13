@@ -461,6 +461,7 @@ function* runBacktestSteps(
   const minimumBars = requiredDailyBars(strategy, input.parameters);
   const actionGapGate = new ActionGapEntryGate(input.actionGapPeriods ?? new Map(), minimumBars);
   const actionGapWarned = new Set<string>();
+  const holdingActionGapWarned = new Set<string>();
   const counts = new Map<string, number>();
   const lastCloseBySymbol = new Map<string, number>();
   let currentExecutionBars: ReadonlyMap<string, Candle> = new Map();
@@ -699,9 +700,18 @@ function* runBacktestSteps(
     currentOrderTsMs = tsMs;
     for (const position of positions.values()) {
       const gap = holdingActionGap(actionGapGate.periods, position.symbol, position.entryTsMs, tsMs);
-      if (gap) throw new Error(`보유 중 자본변동 보정 정보를 확인할 수 없습니다: ${position.symbol} (${new Date(gap.from).toISOString().slice(0, 10)}~${new Date(gap.to).toISOString().slice(0, 10)}).`);
+      if (gap) {
+        const key = `${position.symbol}:${gap.from}:${gap.to}`;
+        if (!holdingActionGapWarned.has(key)) {
+          holdingActionGapWarned.add(key);
+          warnings.push(
+            `보유 중 자본변동 보정 정보를 확인할 수 없습니다: ${position.symbol} (${new Date(gap.from).toISOString().slice(0, 10)}~${new Date(gap.to).toISOString().slice(0, 10)}). 보정 없이 기존 전략 판단을 계속합니다.`,
+          );
+        }
+      }
     }
     actionGapGate.advance(tsMs, bars, (symbol) => {
+      if (positions.has(symbol)) return;
       resetUnheldPriceState(state, symbol);
       counts.delete(symbol);
       historyBySymbol?.set(symbol, []);
@@ -1143,7 +1153,8 @@ function* runBacktestSteps(
 
     // 봉 이력·마지막 종가 갱신
     for (const [symbol, bar] of bars) {
-      if (contextRetiredSymbols.has(symbol) || tsMs <= actionGapGate.priceCutoff(symbol)) continue;
+      if (contextRetiredSymbols.has(symbol)) continue;
+      if (!positions.has(symbol) && tsMs <= actionGapGate.priceCutoff(symbol)) continue;
       if (recentHistoryBySymbol !== undefined)
         recentHistoryBySymbol.get(symbol)!.append(bar);
       else
