@@ -89,7 +89,7 @@ test("완료 결과에서 여러 지수 선택을 저장하고 비교 실패를 
 });
 
 // 단위 테스트는 Recharts 툴팁의 실제 호버/터치 렌더링을 검증하지 못한다.
-test("벤치마크 비교 차트 호버 시 같은 날짜의 모든 지수를 함께 표시하고 휴장 지수는 직전 수치를 유지한다", async ({ page }, testInfo) => {
+test("벤치마크 비교 차트 호버 시 같은 날짜의 모든 지수를 함께 표시하고 휴장 지수는 그래프 선상 수치를 표시한다", async ({ page }, testInfo) => {
   await login(page);
   const d1 = Date.parse("2023-01-02T00:00:00Z");
   const d2 = Date.parse("2023-01-03T00:00:00Z");
@@ -166,14 +166,14 @@ test("벤치마크 비교 차트 호버 시 같은 날짜의 모든 지수를 �
     }
   };
 
-  // 가운데(2023-01-03) 호버/터치: 전략·코스피는 당일 수익률, 휴장인 S&P 500은 직전 유효값(0.00%)으로 함께 표시되어야 한다.
+  // 가운데(2023-01-03) 호버/터치: 전략·코스피는 당일 수익률, 휴장인 S&P 500은 0%~6% 선상의 보간값(3.00%)으로 표시되어야 한다.
   await inspectAt(0.52);
   const tooltip = chart.locator(".recharts-default-tooltip");
   await expect(tooltip).toBeVisible();
   await expect(tooltip).toContainText("2023-01-03");
   await expect(tooltip).toContainText("전략: 5.00%");
   await expect(tooltip).toContainText("코스피: 2.00%");
-  await expect(tooltip).toContainText("S&P 500: 0.00%");
+  await expect(tooltip).toContainText("S&P 500: 3.00%");
 
   // 오른쪽 끝(2023-01-04) 호버/터치: 세 시리즈 모두 실제 수익률로 함께 표시되어야 한다.
   await inspectAt(0.95);

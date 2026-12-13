@@ -77,21 +77,24 @@ describe("벤치마크 비교 차트 일자 정렬 및 툴팁 포맷", () => {
     expect(rows[1]!.BTC).toBe(4);
   });
 
-  it("일봉 전략이 다운샘플링된 장기 구간에서도 전략 날짜 기준으로 휴장 지수의 직전 유효값을 유지한다", () => {
+  it("일봉 전략이 다운샘플링된 장기 구간에서도 전략 날짜 기준으로 두 거래일 사이의 휴장 지수를 선형 보간한다", () => {
     const strategy = [
       { tsMs: Date.parse("2026-01-05T00:00:00Z"), value: 10_000_000 },
       // 2026-01-06은 LTTB로 전략에서 생략된 거래일이라고 가정
       { tsMs: Date.parse("2026-01-07T00:00:00Z"), value: 11_000_000 },
+      { tsMs: Date.parse("2026-01-09T00:00:00Z"), value: 11_500_000 },
     ];
     const kospi = makeComparison("KOSPI", "코스피", [
       { date: "2026-01-05", value: 0 },
       { date: "2026-01-06", value: 1 },
       { date: "2026-01-07", value: 3 },
+      { date: "2026-01-09", value: 5 },
     ]);
-    // 2026-01-07은 미국 휴장일로 가정 — 2026-01-06의 직전 유효값(1.5)을 유지해야 한다.
+    // 2026-01-07은 미국 휴장일로 가정 — 2026-01-06(1.5)과 2026-01-08(4.5)의 중간값(3.0)이 보간되어야 한다.
     const sp500 = makeComparison("SP500", "S&P 500", [
       { date: "2026-01-05", value: 0 },
       { date: "2026-01-06", value: 1.5 },
+      { date: "2026-01-08", value: 4.5 },
     ]);
 
     const rows = buildBenchmarkComparisonSeries(
@@ -104,37 +107,44 @@ describe("벤치마크 비교 차트 일자 정렬 및 툴팁 포맷", () => {
     expect(rows.map((r) => r.tsMs)).toEqual([
       Date.parse("2026-01-05T00:00:00Z"),
       Date.parse("2026-01-07T00:00:00Z"),
+      Date.parse("2026-01-09T00:00:00Z"),
     ]);
     expect(rows[0]).toMatchObject({ strategy: 0, KOSPI: 0, SP500: 0 });
     expect(rows[1]!.strategy).toBeCloseTo(10);
     expect(rows[1]!.KOSPI).toBe(3);
-    expect(rows[1]!.SP500).toBe(1.5);
+    expect(rows[1]!.SP500).toBeCloseTo(3);
+    // 마지막 실제 포인트(2026-01-08) 이후 구간은 선이 없으므로 비워 둔다.
+    expect(rows[2]!.SP500).toBeUndefined();
   });
 
-  it("휴장·주말 구간에는 직전 유효값을 유지하고, 첫 거래일 이전 구간만 비워 둔다", () => {
+  it("두 거래일 사이의 휴장·주말 구간은 그래프 선상의 보간 값을 채우고, 첫 거래일 이전과 마지막 거래일 이후는 비워 둔다", () => {
     const strategy = [
       { tsMs: Date.parse("2026-01-05T00:00:00Z"), value: 10_000_000 },
       { tsMs: Date.parse("2026-01-07T00:00:00Z"), value: 10_600_000 },
     ];
-    // BTC는 2026-01-04(일요일)부터 시작, 2026-01-06은 전략·코스피 휴장일로 가정
+    // BTC는 2026-01-04(일요일)부터 2026-01-08까지, 전략은 2026-01-05(0%)~2026-01-07(6%)만 존재
     const btc = makeComparison("BTC", "비트코인 (BTC)", [
       { date: "2026-01-04", value: 0 },
       { date: "2026-01-05", value: 2 },
       { date: "2026-01-06", value: 3.5 },
       { date: "2026-01-07", value: 5 },
+      { date: "2026-01-08", value: 7 },
     ]);
 
     const rows = buildBenchmarkComparisonSeries(strategy, [btc], 10_000_000);
 
-    expect(rows).toHaveLength(4);
+    expect(rows).toHaveLength(5);
     expect(rows[0]!.strategy).toBeUndefined();
     expect(rows[0]!.BTC).toBe(0);
     expect(rows[1]!.strategy).toBeCloseTo(0);
     expect(rows[1]!.BTC).toBe(2);
-    expect(rows[2]!.strategy).toBeCloseTo(0);
+    // 2026-01-06은 2026-01-05(0%)와 2026-01-07(6%)의 정확히 중간이므로 3%
+    expect(rows[2]!.strategy).toBeCloseTo(3);
     expect(rows[2]!.BTC).toBe(3.5);
     expect(rows[3]!.strategy).toBeCloseTo(6);
     expect(rows[3]!.BTC).toBe(5);
+    expect(rows[4]!.strategy).toBeUndefined();
+    expect(rows[4]!.BTC).toBe(7);
   });
 
   it("병합된 행이 maxPoints를 초과하면 행 단위로 균등 샘플링해 모든 시리즈 정렬을 유지한다", () => {

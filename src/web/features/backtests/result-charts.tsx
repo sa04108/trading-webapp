@@ -140,11 +140,13 @@ function toComparisonDayTsMs(tsMs: number, mode: BenchmarkComparisonMode): numbe
 }
 
 /**
- * 정렬된 일별 포인트 목록에서 각 대상 날짜(tsMs) 이하의 가장 최근 값을 채운다.
- * 첫 데이터 이전 날짜는 비워 두고, 이후 휴장·주말 등 가격이 없는 날짜에는 직전 유효값을 유지해
- * 차트 선에 표현되는 값과 툴팁 수치가 항상 일치하도록 한다.
+ * 정렬된 일별 포인트 목록에서 각 대상 날짜(tsMs)의 값을 채운다.
+ * - 해당 날짜에 실제 포인트가 있으면 그대로 사용한다.
+ * - 두 실제 포인트 사이의 빈 날짜(휴장·주말 등)는 차트 선이 지나가는 선형 보간 값으로 채워
+ *   그래프가 가리키는 위치와 툴팁 수치가 일치하도록 한다.
+ * - 첫 포인트 이전이나 마지막 포인트 이후(선이 그려지지 않는 구간)는 비워 둔다.
  */
-function fillCarryForward(
+function fillInterpolated(
   rows: BenchmarkComparisonRow[],
   key: string,
   points: ReadonlyArray<{ dayTsMs: number; value: number }>,
@@ -154,16 +156,23 @@ function fillCarryForward(
     while (cursor + 1 < points.length && points[cursor + 1]!.dayTsMs <= row.tsMs) {
       cursor += 1;
     }
-    if (cursor >= 0) {
-      row[key] = points[cursor]!.value;
+    if (cursor < 0) continue;
+    const prev = points[cursor]!;
+    if (prev.dayTsMs === row.tsMs) {
+      row[key] = prev.value;
+      continue;
     }
+    const next = points[cursor + 1];
+    if (!next) continue;
+    const ratio = (row.tsMs - prev.dayTsMs) / (next.dayTsMs - prev.dayTsMs);
+    row[key] = prev.value + (next.value - prev.value) * ratio;
   }
 }
 
 /**
  * 전략과 벤치마크를 공통 일자 축으로 병합한다.
  * 같은 날짜에 여러 전략 포인트가 있으면(분봉·코인) 마지막 시점의 평가액을 일별 종가로 사용한다.
- * 휴장·주말 등으로 특정 날짜 가격이 없는 시리즈는 직전 유효값을 유지해 차트 선과 툴팁 수치를 일치시킨다.
+ * 두 거래일 사이의 휴장·주말 구간은 선형 보간해 그래프 선과 툴팁 수치를 일치시킨다.
  * 전략이 서버에서 이미 다운샘플링된 장기 일봉 백테스트에서는 전략에 포함된 날짜를 공통 축으로 삼아
  * LTTB로 빠진 날짜에 불필요한 행이 늘어나지 않도록 한다.
  */
@@ -219,9 +228,9 @@ export function buildBenchmarkComparisonSeries(
     .sort((a, b) => a - b)
     .map((tsMs) => ({ tsMs }));
 
-  fillCarryForward(sorted, "strategy", strategyEntries);
+  fillInterpolated(sorted, "strategy", strategyEntries);
   for (const series of comparisonSeries) {
-    fillCarryForward(sorted, series.benchmarkId, series.entries);
+    fillInterpolated(sorted, series.benchmarkId, series.entries);
   }
 
   if (sorted.length <= maxPoints || maxPoints < 2) return sorted;
