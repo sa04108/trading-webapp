@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BenchmarkComparison } from "../../src/shared/schemas/benchmark.js";
-import {
-  buildBenchmarkComparisonSeries,
-  formatBenchmarkTooltipValue,
-} from "../../src/web/features/backtests/result-charts.js";
+import { buildBenchmarkComparisonSeries } from "../../src/web/features/backtests/result-charts.js";
 
 function makeComparison(
   benchmarkId: BenchmarkComparison["benchmarkId"],
@@ -80,7 +77,7 @@ describe("벤치마크 비교 차트 일자 정렬 및 툴팁 포맷", () => {
     expect(rows[1]!.BTC).toBe(4);
   });
 
-  it("일봉 전략이 다운샘플링된 장기 구간에서는 전략 날짜에 벤치마크를 정렬하고 실제 휴장일만 비워 둔다", () => {
+  it("일봉 전략이 다운샘플링된 장기 구간에서도 전략 날짜 기준으로 휴장 지수의 직전 유효값을 유지한다", () => {
     const strategy = [
       { tsMs: Date.parse("2026-01-05T00:00:00Z"), value: 10_000_000 },
       // 2026-01-06은 LTTB로 전략에서 생략된 거래일이라고 가정
@@ -91,7 +88,7 @@ describe("벤치마크 비교 차트 일자 정렬 및 툴팁 포맷", () => {
       { date: "2026-01-06", value: 1 },
       { date: "2026-01-07", value: 3 },
     ]);
-    // 2026-01-07은 미국 휴장일로 가정
+    // 2026-01-07은 미국 휴장일로 가정 — 2026-01-06의 직전 유효값(1.5)을 유지해야 한다.
     const sp500 = makeComparison("SP500", "S&P 500", [
       { date: "2026-01-05", value: 0 },
       { date: "2026-01-06", value: 1.5 },
@@ -111,7 +108,33 @@ describe("벤치마크 비교 차트 일자 정렬 및 툴팁 포맷", () => {
     expect(rows[0]).toMatchObject({ strategy: 0, KOSPI: 0, SP500: 0 });
     expect(rows[1]!.strategy).toBeCloseTo(10);
     expect(rows[1]!.KOSPI).toBe(3);
-    expect(rows[1]!.SP500).toBeUndefined();
+    expect(rows[1]!.SP500).toBe(1.5);
+  });
+
+  it("휴장·주말 구간에는 직전 유효값을 유지하고, 첫 거래일 이전 구간만 비워 둔다", () => {
+    const strategy = [
+      { tsMs: Date.parse("2026-01-05T00:00:00Z"), value: 10_000_000 },
+      { tsMs: Date.parse("2026-01-07T00:00:00Z"), value: 10_600_000 },
+    ];
+    // BTC는 2026-01-04(일요일)부터 시작, 2026-01-06은 전략·코스피 휴장일로 가정
+    const btc = makeComparison("BTC", "비트코인 (BTC)", [
+      { date: "2026-01-04", value: 0 },
+      { date: "2026-01-05", value: 2 },
+      { date: "2026-01-06", value: 3.5 },
+      { date: "2026-01-07", value: 5 },
+    ]);
+
+    const rows = buildBenchmarkComparisonSeries(strategy, [btc], 10_000_000);
+
+    expect(rows).toHaveLength(4);
+    expect(rows[0]!.strategy).toBeUndefined();
+    expect(rows[0]!.BTC).toBe(0);
+    expect(rows[1]!.strategy).toBeCloseTo(0);
+    expect(rows[1]!.BTC).toBe(2);
+    expect(rows[2]!.strategy).toBeCloseTo(0);
+    expect(rows[2]!.BTC).toBe(3.5);
+    expect(rows[3]!.strategy).toBeCloseTo(6);
+    expect(rows[3]!.BTC).toBe(5);
   });
 
   it("병합된 행이 maxPoints를 초과하면 행 단위로 균등 샘플링해 모든 시리즈 정렬을 유지한다", () => {
@@ -141,14 +164,5 @@ describe("벤치마크 비교 차트 일자 정렬 및 툴팁 포맷", () => {
       expect(typeof row.strategy).toBe("number");
       expect(typeof row.KOSPI).toBe("number");
     }
-  });
-
-  it("툴팁 값은 유한 숫자만 소수 둘째 자리 %로 표시하고 누락 값은 '-'를 반환한다", () => {
-    expect(formatBenchmarkTooltipValue(12.345)).toBe("12.35%");
-    expect(formatBenchmarkTooltipValue(-0.5)).toBe("-0.50%");
-    expect(formatBenchmarkTooltipValue(0)).toBe("0.00%");
-    expect(formatBenchmarkTooltipValue(undefined)).toBe("-");
-    expect(formatBenchmarkTooltipValue(null)).toBe("-");
-    expect(formatBenchmarkTooltipValue(Number.NaN)).toBe("-");
   });
 });
