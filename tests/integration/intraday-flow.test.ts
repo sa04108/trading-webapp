@@ -27,23 +27,22 @@ const date = "2026-11-12",
   now = Date.parse("2026-11-14T12:00:00+09:00");
 const request: IntradayRequest = {
   mode: "intraday",
-  strategyId: "intraday-ema",
+  strategyId: "intraday-vwap-pullback-reclaim",
   symbol: "005930",
   period: { from: date, to: date },
-  timeframe: "15m",
+  timeframe: "5m",
   initialCash: 100_000,
   parameters: {
-    fast: 2,
-    slow: 3,
-    volumePeriod: 2,
-    volumeMultiplier: 1,
-    maxDailyEntries: 2,
-    cooldownMinutes: 30,
+    entryStartMinutes: 15,
+    entryDeadlineMinutes: 150,
+    minExcursionPct: 1.5,
+    pullbackToleranceBps: 30,
+    maxDipFromHighPct: 3,
+    takeProfitPct: 2.5,
+    stopLossPct: 1,
     maxHoldingMinutes: 120,
-    intradayDriftLookbackDays: 0,
-    allocationPct: 95,
-    stopLossPct: 3,
-    takeProfitPct: 6,
+    cooldownMinutes: 30,
+    allocationPct: 50,
   },
   execution: {
     holdingPolicy: "DAY_ONLY",
@@ -55,14 +54,14 @@ const request: IntradayRequest = {
     maxParticipationPct: 10,
   },
 };
-const bars: IntradayBar[] = Array.from({ length: 380 }, (_, i) => ({
-  endMs: Date.parse(`${date}T09:00:00+09:00`) + (i + 1) * 60_000,
-  open: i < 45 ? 1000 : 1010,
-  high: i < 45 ? 1000 : 1010,
-  low: i < 45 ? 1000 : 1010,
-  close: i < 45 ? 1000 : 1010,
-  volume: 1000,
-}));
+const bars: IntradayBar[] = Array.from({ length: 380 }, (_, i) => {
+  const endMs = Date.parse(`${date}T09:00:00+09:00`) + (i + 1) * 60_000;
+  // A1(VWAP 눌림 회복) 진입 조건: 09:01~09:15 1000원 → 09:16~09:20 1020원(+2% ARMED) → 09:21~09:25 VWAP 터치 → 09:26~ 1020원 회복
+  if (i < 15) return { endMs, open: 1000, high: 1000, low: 1000, close: 1000, volume: 1000 };
+  if (i < 20) return { endMs, open: 1015, high: 1020, low: 1015, close: 1018, volume: 1000 };
+  if (i < 25) return { endMs, open: 1018, high: 1018, low: 1005, close: 1006, volume: 1000 };
+  return { endMs, open: 1020, high: 1020, low: 1020, close: 1020, volume: 1000 };
+});
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
@@ -187,11 +186,13 @@ describe("분봉 준비부터 격리 계산과 저장까지", () => {
   });
 
   // 과거 결과 조회와 신규 실행의 주기 제한은 서로 다른 호환성 경계다.
-  it("과거 1분봉 결과를 보존하고 새 1분봉 EMA 실행은 수집 전에 거부한다", async () => {
+  it("폐기된 과거 EMA 결과를 보존하고 새 폐기 전략 실행·복구는 수집 전에 거부한다", async () => {
     const fetch = vi.fn<IntradaySource["fetch"]>(async () => bars);
     const { app, service, database } = await fixture(fetch);
     const legacyRequest = {
-      ...request, timeframe: "1m",
+      ...request,
+      strategyId: "intraday-ema",
+      timeframe: "15m",
       parameters: { fast: 2, slow: 3, allocationPct: 95, stopLossPct: 3, takeProfitPct: 6 },
     };
     const legacyId = randomUUID();
@@ -203,16 +204,15 @@ describe("분봉 준비부터 격리 계산과 저장까지", () => {
     expect(database.db.select().from(intradayRuns).all().find((run) => run.id === legacyId)?.resultJson).toBe(resultJson);
     const response = await app.inject({ method: "POST", url: "/intraday/runs", headers, payload: legacyRequest });
     expect(response.statusCode).toBe(400);
-    expect(response.json().error).toContain("15분봉");
+    expect(response.json().error).toContain("폐기된 분봉 전략");
     expect(fetch).not.toHaveBeenCalled();
     expect(database.db.select().from(intradayCollections).all()).toHaveLength(0);
-    const requestJson = JSON.stringify({ ...legacyRequest, timeframe: "15m" });
+    const requestJson = JSON.stringify(legacyRequest);
     database.db.insert(intradayRuns).values({ id: "legacy-queued", ownerId: "owner", status: "QUEUED", requestJson, createdAtMs: now, updatedAtMs: now }).run();
     await service.recover();
     const recovered = service.getRun("owner", "legacy-queued");
     expect(recovered.status).toBe("FAILED");
-    expect(recovered.error).toContain("3.0.0");
-    expect(recovered.error).toContain("재설정");
+    expect(recovered.error).toContain("4.0.0");
     expect(recovered.result).toBeUndefined();
     const stored = database.db.select().from(intradayRuns).all();
     expect(stored.find((run) => run.id === "legacy-queued")?.requestJson).toBe(requestJson);
@@ -300,20 +300,20 @@ describe("분봉 준비부터 격리 계산과 저장까지", () => {
       database.db.insert(intradayRuns).values({
         id: `history-${String(i).padStart(3, "0")}`, ownerId: i === 102 ? "other" : "owner",
         status: i === 100 ? "FAILED" : "COMPLETED", error: null,
-        requestJson: JSON.stringify({ ...request, strategyId: i === 101 ? "intraday-orb" : request.strategyId }),
+        requestJson: JSON.stringify({ ...request, strategyId: i === 101 ? "intraday-opening-range-breakout" : request.strategyId }),
         createdAtMs: now + i, updatedAtMs: now + i,
         resultJson: JSON.stringify({ metrics: { returnPct: i === 0 ? 500 : i, maxDrawdownPct: -5, ...(i === 0 ? { sharpe: 1.25 } : {}) }, equity: [{ endMs: now, equity: 123 }] }),
       }).run();
     }
     const get = (query: string) => app.inject({ method: "GET", url: `/intraday/runs${query}`, headers });
     expect((await get("/groups")).json()).toEqual({ groups: [
-      { strategyId: "intraday-ema", total: 101 },
-      { strategyId: "intraday-orb", total: 1 },
+      { strategyId: "intraday-opening-range-breakout", total: 1 },
+      { strategyId: "intraday-vwap-pullback-reclaim", total: 101 },
     ] });
     const legacy = (await get("")).json();
     expect(legacy.runs).toHaveLength(100);
     expect(legacy.total).toBe(102);
-    const query = "?strategyId=intraday-ema&sort=returnPct&dir=desc&limit=2";
+    const query = "?strategyId=intraday-vwap-pullback-reclaim&sort=returnPct&dir=desc&limit=2";
     const first = (await get(query)).json();
     expect(first.total).toBe(101);
     expect(first.runs.map((r: { id: string }) => r.id)).toEqual(["history-000", "history-099"]);
@@ -321,7 +321,7 @@ describe("분봉 준비부터 격리 계산과 저장까지", () => {
     expect(first.runs[1].metrics.sharpe).toBeNull();
     expect(first.runs[0]).not.toHaveProperty("result");
     for (const dir of ["asc", "desc"]) {
-      const tail = (await get(`?strategyId=intraday-ema&sort=returnPct&dir=${dir}&limit=2&offset=100`)).json();
+      const tail = (await get(`?strategyId=intraday-vwap-pullback-reclaim&sort=returnPct&dir=${dir}&limit=2&offset=100`)).json();
       expect(tail.runs).toEqual([expect.objectContaining({ id: "history-100", metrics: null })]);
     }
     expect((await get("?offset=200")).json()).toEqual({
@@ -334,7 +334,7 @@ describe("분봉 준비부터 격리 계산과 저장까지", () => {
     expect((await get("?limit=201")).statusCode).toBe(400);
     expect((await app.inject({ method: "GET", url: "/intraday/runs/groups" })).statusCode).toBe(401);
     expect((await app.inject({ method: "GET", url: "/intraday/runs/groups", headers: { authorization: "other" } })).json())
-      .toEqual({ groups: [{ strategyId: "intraday-ema", total: 1 }] });
+      .toEqual({ groups: [{ strategyId: "intraday-vwap-pullback-reclaim", total: 1 }] });
   });
 
   // 이력 삭제는 인증·소유권과 실행 상태를 함께 검증하는 별도 경계다.
@@ -728,12 +728,12 @@ describe("분봉 준비부터 격리 계산과 저장까지", () => {
     database.sqlite.prepare("INSERT INTO data.symbols (code, market, name, created_at_ms) VALUES (?, 'KOSPI', ?, 1)")
       .run("035420", "NAVER");
 
-    const first = await app.inject({ url: "/intraday/runs?strategyId=intraday-ema&limit=2", headers });
+    const first = await app.inject({ url: "/intraday/runs?strategyId=intraday-vwap-pullback-reclaim&limit=2", headers });
     expect(first.statusCode).toBe(200);
     expect(first.json().total).toBe(5);
     expect(first.json().runs.map((run: { id: string; symbolName: string | null }) => [run.id, run.symbolName]))
       .toEqual([["directory", "삼성전자"], ["master", "SK하이닉스"]]);
-    const second = await app.inject({ url: "/intraday/runs?strategyId=intraday-ema&limit=3&offset=2", headers });
+    const second = await app.inject({ url: "/intraday/runs?strategyId=intraday-vwap-pullback-reclaim&limit=3&offset=2", headers });
     expect(second.json().runs.map((run: { id: string; symbolName: string | null }) => [run.id, run.symbolName]))
       .toEqual([["registered", "NAVER"], ["unknown", null], ["past", "이전 상장 종목"]]);
   });

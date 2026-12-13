@@ -10,6 +10,9 @@ import { TradesTable } from "../backtests/trades-table";
 import { DEFAULT_TRADE_SORT, nextTradeSort, tradeSortSummary, type TradeSort, type TradeSortKey } from "../backtests/trade-sort";
 
 const REASONS: Record<string, string> = {
+  VWAP_PULLBACK: "VWAP 눌림 회복", ORB_V2: "오프닝 레인지 돌파", DIP_RECLAIM: "장중 급락 반등",
+  STRONG_CLOSE: "강세 마감 익일 지속", TREND_PULLBACK: "추세 눌림 스윙", VOL_EXPANSION: "변동성 확장 스윙",
+  GAP_STOP: "익일 갭 손절", TIME_EXIT: "익일 마감 청산",
   EMA: "이동평균", ORB: "시가 범위 돌파", VWAP: "거래량 가중 평균가",
   BOLLINGER_RSI: "볼린저 밴드·RSI", BREAKOUT_SWING: "전고점 돌파 스윙",
   MAX_HOLD: "최대 보유", STOP_LOSS: "손절", TRAILING_STOP: "추적 손절", TAKE_PROFIT: "익절", DAY_EXIT: "장 마감 청산",

@@ -22,8 +22,8 @@ import type { IntradayTradingSetup } from "../../../../shared/schemas/trading.js
 import { advanceIntradaySession, cancelIntradayPending } from "../../../../runtime/modules/intraday/domain/session-engine.js";
 import { readRuntimeVersions } from "../../../../runtime/shared/runtime-versions.js";
 import { getIntradayStrategy, INTRADAY_STRATEGIES, intradayRunRequestSchema } from "../../../../shared/schemas/intraday-strategies.js";
-import type { IntradayRequest } from "../../../../shared/schemas/intraday.js";
-import { minuteSetup, nextMinuteWindow, readMinuteCheckpoint, recordMinuteBalance, recordMinuteOrders, settleMinuteWindow, startMinuteCheckpoint, upgradeMinuteCheckpoint, type IntradayPaperData } from "./intraday-paper-session.js";
+import { isLegacyIntradayStrategyId, MINUTE_MS, type IntradayRequest } from "../../../../shared/schemas/intraday.js";
+import { backfillMinuteCheckpoint, LEGACY_INTRADAY_PAPER_BLOCK_MESSAGE, minuteSetup, nextMinuteWindow, readMinuteCheckpoint, recordMinuteBalance, recordMinuteOrders, settleMinuteWindow, startMinuteCheckpoint, upgradeMinuteCheckpoint, type IntradayPaperData } from "./intraday-paper-session.js";
 
 export interface StrategyArtifactStore {
   list(): TradingArtifact[];
@@ -1152,6 +1152,12 @@ export class TradingService {
       let checkpoint = row.checkpoint;
       let lastDecisionAtMs = row.lastDecisionAtMs;
       if (minute) {
+        if (isLegacyIntradayStrategyId(minute.request.strategyId)) {
+          if (active) {
+            this.fail(LEGACY_INTRADAY_PAPER_BLOCK_MESSAGE);
+          }
+          throw new TradingError(LEGACY_INTRADAY_PAPER_BLOCK_MESSAGE);
+        }
         if (!minuteVersion) throw new TradingError("현재 버전에서 등록 전략을 찾을 수 없습니다.");
         if (active || checkpoint !== null) checkpoint = upgradeMinuteCheckpoint(row);
         setup = { ...minute, executionVersion: target, request: intradayRunRequestSchema.parse(minute.request) };
@@ -1222,14 +1228,38 @@ export class TradingService {
       return !this.stopping && control.executorToken === this.token && (control.executorExpiresAtMs ?? 0) > this.now()
         && control.revision === revision && current?.id === row.id && current.status === "ACTIVE" && current.checkpoint === row.checkpoint;
     };
+    if (isLegacyIntradayStrategyId(setup.request.strategyId)) {
+      this.fail(LEGACY_INTRADAY_PAPER_BLOCK_MESSAGE);
+      return;
+    }
     const blocker = this.minuteBlocker();
     if (this.deps.enabled === false || blocker) throw new TradingError(blocker ?? "서버 설정에서 자동매매가 비활성화되었습니다.");
-    const checkpoint = readMinuteCheckpoint(row);
+    let checkpoint = readMinuteCheckpoint(row);
+    const source = this.deps.intraday!;
+    // 최초 활성화 시 저장된 직전 35일 + 당일 09:00~현재 직전 1분봉으로 일별 프로파일과 당일 장중 상태를 워밍업 복원한다.
+    let warmed = false;
+    if (checkpoint.state.lastBarMs === null && source.storedPaperBars) {
+      const warmupThrough = Math.floor(this.now() / MINUTE_MS) * MINUTE_MS - MINUTE_MS;
+      const warmupFrom = warmupThrough - 35 * 86_400_000;
+      const storedWarmup = await source.storedPaperBars(setup.request.symbol, warmupFrom, warmupThrough);
+      if (!gateOpen()) return;
+      if (storedWarmup.length > 0) {
+        checkpoint = backfillMinuteCheckpoint(checkpoint, setup, storedWarmup, this.now());
+        warmed = true;
+      }
+    }
     const window = nextMinuteWindow(checkpoint, this.now());
-    if (!window || this.now() < this.retryMinuteAt) return;
+    if (!window || this.now() < this.retryMinuteAt) {
+      if (warmed) {
+        this.deps.database.sqlite.transaction(() => {
+          if (!gateOpen()) return;
+          recordMinuteBalance(this.db, this.slot, row, setup, checkpoint, this.now());
+        }).immediate();
+      }
+      return;
+    }
     try {
       const day = kstDateOf(window.from);
-      const source = this.deps.intraday!;
       const open = source.paperTradingDate?.(day) ?? true;
       const bars = open ? await source.paperBars(setup.request.symbol, window.from, window.through) : [];
       if (!gateOpen()) return;

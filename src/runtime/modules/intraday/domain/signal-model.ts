@@ -1,18 +1,23 @@
 import {
   intradayDate,
+  isLegacyIntradayStrategyId,
   type IntradayBar,
   type IntradayRequest,
   type IntradaySignal,
 } from "../../../../shared/schemas/intraday.js";
 
-const MAX_DRIFT_LOOKBACK_DAYS = 60;
-const MAX_DAILY_BARS = 125;
+const MAX_DAILY_BARS = 25;
 
-export interface IntradayDailyOhlc {
+export interface IntradayDailyProfile {
   open: number;
   high: number;
   low: number;
   close: number;
+  volume: number;
+  /** 5분 단위 경과 시각(elapsed)별 당일 누적 거래량 스냅샷. */
+  volumeByMinute: Record<number, number>;
+  /** 5분 단위 경과 시각(elapsed)별 당일 누적 레인지%((고가-저가)/시가*100) 스냅샷. */
+  rangePctByMinute: Record<number, number>;
 }
 
 export type IntradaySignalDecision = {
@@ -20,6 +25,7 @@ export type IntradaySignalDecision = {
   exit: IntradaySignal["reason"] | null;
   volumeRejected: boolean;
 };
+
 const none = (): IntradaySignalDecision => ({
   entry: null,
   exit: null,
@@ -29,80 +35,112 @@ const none = (): IntradaySignalDecision => ({
 export interface IntradaySignalCheckpoint {
   orbFired: boolean;
   recoveryRemaining: number;
-  // v3.0.0+ 다일 지표·장중 수익률·일별 OHLC 상태 보존 필드다. 이전 체크포인트 호환을 위해 선택 항목으로 둔다.
   day?: string;
-  count?: number;
-  fast?: number;
-  slow?: number;
-  previousDifference?: number | null;
   rangeHigh?: number | null;
   rangeLow?: number | null;
   openingVolume?: number;
   openingCount?: number;
   previousClose?: number | null;
   previousVwap?: number | null;
+  prevSignalDayHigh?: number | null;
   weightedPrice?: number;
   totalVolume?: number;
-  trend?: number;
-  volumes?: number[];
-  closes?: number[];
-  previousLower?: number | null;
-  previousRsi?: number | null;
-  gains?: number;
-  losses?: number;
-  changes?: number;
   dayOpen?: number | null;
   dayHigh?: number | null;
   dayLow?: number | null;
   dayLastClose?: number | null;
-  dailyIntradayReturns?: number[];
-  dailyBars?: IntradayDailyOhlc[];
+  dayVolume?: number;
+  dayVolumeByMinute?: Record<number, number>;
+  dayRangePctByMinute?: Record<number, number>;
+  dailyBars?: IntradayDailyProfile[];
+  // A1 (VWAP 눌림 회복) 상태
+  a1Armed?: boolean;
+  a1Invalidated?: boolean;
+  a1Touched?: boolean;
+  a1PullbackHigh?: number | null;
+  a1PullbackLow?: number | null;
+  a1ActiveStopLow?: number | null;
+  // A3 (장중 급락 반등) 상태
+  a3Armed?: boolean;
+  a3DipTriggered?: boolean;
+  a3DipLow?: number | null;
+  a3ActiveStopLow?: number | null;
+  // B1 (강세 마감 익일 지속) 당일 단일 평가 여부
+  b1EvaluatedToday?: boolean;
 }
 
-/** 확정된 분봉과 신호 봉만 사용한다. 연속 지표는 거래일 간 유지하고 당일 기준 상태(VWAP·ORB 시초 범위)만 매일 초기화한다. */
-export function createIntradaySignalModel(request: IntradayRequest) {
-  let day = "";
-  let count = 0,
-    fast = 0,
-    slow = 0,
-    previousDifference: number | null = null;
-  let rangeHigh = -Infinity,
-    rangeLow = Infinity,
-    openingVolume = 0,
-    openingCount = 0,
-    fired = false;
-  let previousClose: number | null = null,
-    previousVwap: number | null = null;
-  let weightedPrice = 0,
-    totalVolume = 0,
-    trend = 0;
-  let volumes: number[] = [],
-    closes: number[] = [];
-  let previousLower: number | null = null,
-    previousRsi: number | null = null;
-  let gains = 0,
-    losses = 0,
-    changes = 0;
-  let recoveryRemaining = 0;
-  let dayOpen: number | null = null,
-    dayHigh: number | null = null,
-    dayLow: number | null = null,
-    dayLastClose: number | null = null;
-  let dailyIntradayReturns: number[] = [];
-  let dailyBars: IntradayDailyOhlc[] = [];
+/** 동일 경과 시각(elapsed) 또는 직전 스냅샷 값을 조회한다. */
+function lookupMinuteMetric(
+  map: Record<number, number>,
+  elapsed: number,
+): number | null {
+  if (map[elapsed] !== undefined) return map[elapsed]!;
+  let bestKey = -1;
+  for (const rawKey of Object.keys(map)) {
+    const key = Number(rawKey);
+    if (key <= elapsed && key > bestKey) bestKey = key;
+  }
+  return bestKey >= 0 ? map[bestKey]! : null;
+}
 
-  /** 직전 거래일의 장중 수익률(시가→종가)과 일별 OHLC를 누적 기록하고 당일 전용 상태를 초기화한다. */
+/**
+ * 확정된 1분봉과 5분 신호 봉만 사용한다.
+ * VWAP은 1분봉 대표가격((고가+저가+종가)/3) 거래량 가중 평균으로 계산하며,
+ * 당일 상태는 매일 초기화하고 일별 프로파일(dailyBars)은 거래일 간 유지한다.
+ */
+export function createIntradaySignalModel(request: IntradayRequest) {
+  if (isLegacyIntradayStrategyId(request.strategyId)) {
+    throw new Error(`폐기된 분봉 전략은 실행할 수 없습니다: ${request.strategyId}`);
+  }
+
+  let day = "";
+  let rangeHigh = -Infinity;
+  let rangeLow = Infinity;
+  let openingVolume = 0;
+  let openingCount = 0;
+  let fired = false;
+  let previousClose: number | null = null;
+  let previousVwap: number | null = null;
+  let prevSignalDayHigh: number | null = null;
+  let weightedPrice = 0;
+  let totalVolume = 0;
+  let dayOpen: number | null = null;
+  let dayHigh: number | null = null;
+  let dayLow: number | null = null;
+  let dayLastClose: number | null = null;
+  let dayVolume = 0;
+  let dayVolumeByMinute: Record<number, number> = {};
+  let dayRangePctByMinute: Record<number, number> = {};
+  let dailyBars: IntradayDailyProfile[] = [];
+
+  // A1 상태
+  let a1Armed = false;
+  let a1Invalidated = false;
+  let a1Touched = false;
+  let a1PullbackHigh: number | null = null;
+  let a1PullbackLow: number | null = null;
+  let a1ActiveStopLow: number | null = null;
+
+  // A3 상태
+  let a3Armed = false;
+  let a3DipTriggered = false;
+  let a3DipLow: number | null = null;
+  let a3ActiveStopLow: number | null = null;
+
+  // B1 당일 1회 평가 플래그
+  let b1EvaluatedToday = false;
+
+  /** 직전 거래일 일별 프로파일을 기록하고 당일 전용 상태를 초기화한다. */
   const rollDay = (nextDay: string) => {
     if (day && dayOpen !== null && dayLastClose !== null && dayOpen > 0) {
-      dailyIntradayReturns.push(dayLastClose / dayOpen - 1);
-      if (dailyIntradayReturns.length > MAX_DRIFT_LOOKBACK_DAYS) {
-        dailyIntradayReturns.shift();
-      }
       dailyBars.push({
         open: dayOpen,
         high: dayHigh ?? Math.max(dayOpen, dayLastClose),
         low: dayLow ?? Math.min(dayOpen, dayLastClose),
         close: dayLastClose,
+        volume: dayVolume,
+        volumeByMinute: { ...dayVolumeByMinute },
+        rangePctByMinute: { ...dayRangePctByMinute },
       });
       if (dailyBars.length > MAX_DAILY_BARS) {
         dailyBars.shift();
@@ -113,155 +151,200 @@ export function createIntradaySignalModel(request: IntradayRequest) {
     dayHigh = null;
     dayLow = null;
     dayLastClose = null;
+    dayVolume = 0;
+    dayVolumeByMinute = {};
+    dayRangePctByMinute = {};
     rangeHigh = -Infinity;
     rangeLow = Infinity;
     openingVolume = 0;
     openingCount = 0;
     fired = false;
+    previousClose = null;
     previousVwap = null;
+    prevSignalDayHigh = null;
     weightedPrice = 0;
     totalVolume = 0;
-    recoveryRemaining = 0;
-    // ORB는 당일 시초 범위 직후 종가부터 돌파를 판정하므로 전일 종가를 이월하지 않는다.
-    if (request.strategyId === "intraday-orb") {
-      previousClose = null;
-    }
+    a1Armed = false;
+    a1Invalidated = false;
+    a1Touched = false;
+    a1PullbackHigh = null;
+    a1PullbackLow = null;
+    a1ActiveStopLow = null;
+    a3Armed = false;
+    a3DipTriggered = false;
+    a3DipLow = null;
+    a3ActiveStopLow = null;
+    b1EvaluatedToday = false;
   };
 
   return {
     checkpoint(): IntradaySignalCheckpoint {
       return {
         orbFired: fired,
-        recoveryRemaining,
+        recoveryRemaining: 0,
         day,
-        count,
-        fast,
-        slow,
-        previousDifference,
         rangeHigh: Number.isFinite(rangeHigh) ? rangeHigh : null,
         rangeLow: Number.isFinite(rangeLow) ? rangeLow : null,
         openingVolume,
         openingCount,
         previousClose,
         previousVwap,
+        prevSignalDayHigh,
         weightedPrice,
         totalVolume,
-        trend,
-        volumes: [...volumes],
-        closes: [...closes],
-        previousLower,
-        previousRsi,
-        gains,
-        losses,
-        changes,
         dayOpen,
         dayHigh,
         dayLow,
         dayLastClose,
-        dailyIntradayReturns: [...dailyIntradayReturns],
-        dailyBars: dailyBars.map((d) => ({ ...d })),
+        dayVolume,
+        dayVolumeByMinute: { ...dayVolumeByMinute },
+        dayRangePctByMinute: { ...dayRangePctByMinute },
+        dailyBars: dailyBars.map((d) => ({
+          ...d,
+          volumeByMinute: { ...d.volumeByMinute },
+          rangePctByMinute: { ...d.rangePctByMinute },
+        })),
+        a1Armed,
+        a1Invalidated,
+        a1Touched,
+        a1PullbackHigh,
+        a1PullbackLow,
+        a1ActiveStopLow,
+        a3Armed,
+        a3DipTriggered,
+        a3DipLow,
+        a3ActiveStopLow,
+        b1EvaluatedToday,
       };
     },
+
     restore(checkpoint: IntradaySignalCheckpoint) {
       fired = checkpoint.orbFired;
-      recoveryRemaining = checkpoint.recoveryRemaining;
       if (checkpoint.day === undefined) return;
       day = checkpoint.day;
-      count = checkpoint.count ?? 0;
-      fast = checkpoint.fast ?? 0;
-      slow = checkpoint.slow ?? 0;
-      previousDifference = checkpoint.previousDifference ?? null;
       rangeHigh = checkpoint.rangeHigh ?? -Infinity;
       rangeLow = checkpoint.rangeLow ?? Infinity;
       openingVolume = checkpoint.openingVolume ?? 0;
       openingCount = checkpoint.openingCount ?? 0;
       previousClose = checkpoint.previousClose ?? null;
       previousVwap = checkpoint.previousVwap ?? null;
+      prevSignalDayHigh = checkpoint.prevSignalDayHigh ?? null;
       weightedPrice = checkpoint.weightedPrice ?? 0;
       totalVolume = checkpoint.totalVolume ?? 0;
-      trend = checkpoint.trend ?? 0;
-      volumes = [...(checkpoint.volumes ?? [])];
-      closes = [...(checkpoint.closes ?? [])];
-      previousLower = checkpoint.previousLower ?? null;
-      previousRsi = checkpoint.previousRsi ?? null;
-      gains = checkpoint.gains ?? 0;
-      losses = checkpoint.losses ?? 0;
-      changes = checkpoint.changes ?? 0;
       dayOpen = checkpoint.dayOpen ?? null;
       dayHigh = checkpoint.dayHigh ?? null;
       dayLow = checkpoint.dayLow ?? null;
       dayLastClose = checkpoint.dayLastClose ?? null;
-      dailyIntradayReturns = [...(checkpoint.dailyIntradayReturns ?? [])];
-      dailyBars = (checkpoint.dailyBars ?? []).map((d) => ({ ...d }));
+      dayVolume = checkpoint.dayVolume ?? 0;
+      dayVolumeByMinute = { ...(checkpoint.dayVolumeByMinute ?? {}) };
+      dayRangePctByMinute = { ...(checkpoint.dayRangePctByMinute ?? {}) };
+      dailyBars = (checkpoint.dailyBars ?? []).map((d) => ({
+        open: d.open,
+        high: d.high,
+        low: d.low,
+        close: d.close,
+        volume: d.volume ?? 0,
+        volumeByMinute: { ...(d.volumeByMinute ?? {}) },
+        rangePctByMinute: { ...(d.rangePctByMinute ?? {}) },
+      }));
+      a1Armed = checkpoint.a1Armed ?? false;
+      a1Invalidated = checkpoint.a1Invalidated ?? false;
+      a1Touched = checkpoint.a1Touched ?? false;
+      a1PullbackHigh = checkpoint.a1PullbackHigh ?? null;
+      a1PullbackLow = checkpoint.a1PullbackLow ?? null;
+      a1ActiveStopLow = checkpoint.a1ActiveStopLow ?? null;
+      a3Armed = checkpoint.a3Armed ?? false;
+      a3DipTriggered = checkpoint.a3DipTriggered ?? false;
+      a3DipLow = checkpoint.a3DipLow ?? null;
+      a3ActiveStopLow = checkpoint.a3ActiveStopLow ?? null;
+      b1EvaluatedToday = checkpoint.b1EvaluatedToday ?? false;
     },
-    /** 자본변동(분할·병합) 비율에 맞춰 가격·거래량 누적 상태를 동일한 단위로 환산한다. */
+
+    /** 포지션 완전 청산 시 A1·A3의 눌림/급락 트리거 상태만 초기화해 쿨다운 후 당일 재진입을 허용한다. */
+    onPositionClosed() {
+      a1Touched = false;
+      a1PullbackHigh = null;
+      a1PullbackLow = null;
+      a1ActiveStopLow = null;
+      a3DipTriggered = false;
+      a3DipLow = null;
+      a3ActiveStopLow = null;
+    },
+
+    /** 자본변동(분할·병합) 비율에 맞춰 가격(/ratio)과 거래량(*ratio) 프로파일을 동일 단위로 보정한다. */
     onCorporateAction(ratio: number) {
       if (!(ratio > 0) || ratio === 1) return;
-      fast /= ratio;
-      slow /= ratio;
-      if (previousDifference !== null) previousDifference /= ratio;
       if (Number.isFinite(rangeHigh)) rangeHigh /= ratio;
       if (Number.isFinite(rangeLow)) rangeLow /= ratio;
       openingVolume *= ratio;
       if (previousClose !== null) previousClose /= ratio;
       if (previousVwap !== null) previousVwap /= ratio;
+      if (prevSignalDayHigh !== null) prevSignalDayHigh /= ratio;
+      // weightedPrice = sum(price * volume)이므로 totalVolume만 * ratio 하면 VWAP이 자동으로 / ratio 보정된다.
       totalVolume *= ratio;
-      trend /= ratio;
-      volumes = volumes.map((v) => v * ratio);
-      closes = closes.map((c) => c / ratio);
-      if (previousLower !== null) previousLower /= ratio;
-      gains /= ratio;
-      losses /= ratio;
       if (dayOpen !== null) dayOpen /= ratio;
       if (dayHigh !== null) dayHigh /= ratio;
       if (dayLow !== null) dayLow /= ratio;
       if (dayLastClose !== null) dayLastClose /= ratio;
-      dailyBars = dailyBars.map((d) => ({
-        open: d.open / ratio,
-        high: d.high / ratio,
-        low: d.low / ratio,
-        close: d.close / ratio,
-      }));
-    },
-    /** 직전 N거래일 일별 OHLC로부터 단순 평균 True Range(ATR)를 계산한다. */
-    currentDailyAtr(atrDays: number): number | null {
-      if (atrDays < 1 || dailyBars.length < atrDays) return null;
-      const start = dailyBars.length - atrDays;
-      let sum = 0;
-      for (let i = start; i < dailyBars.length; i++) {
-        const cur = dailyBars[i]!;
-        const prevClose = i > 0 ? dailyBars[i - 1]!.close : cur.open;
-        const tr = Math.max(
-          cur.high - cur.low,
-          Math.abs(cur.high - prevClose),
-          Math.abs(cur.low - prevClose),
-        );
-        sum += tr;
+      dayVolume *= ratio;
+      for (const key of Object.keys(dayVolumeByMinute)) {
+        dayVolumeByMinute[Number(key)] = dayVolumeByMinute[Number(key)]! * ratio;
       }
-      return sum / atrDays;
+      if (a1PullbackHigh !== null) a1PullbackHigh /= ratio;
+      if (a1PullbackLow !== null) a1PullbackLow /= ratio;
+      if (a1ActiveStopLow !== null) a1ActiveStopLow /= ratio;
+      if (a3DipLow !== null) a3DipLow /= ratio;
+      if (a3ActiveStopLow !== null) a3ActiveStopLow /= ratio;
+      dailyBars = dailyBars.map((d) => {
+        const scaledVol: Record<number, number> = {};
+        for (const key of Object.keys(d.volumeByMinute)) {
+          scaledVol[Number(key)] = d.volumeByMinute[Number(key)]! * ratio;
+        }
+        return {
+          open: d.open / ratio,
+          high: d.high / ratio,
+          low: d.low / ratio,
+          close: d.close / ratio,
+          volume: d.volume * ratio,
+          volumeByMinute: scaledVol,
+          // rangePct = (high - low) / open * 100은 분할 비율에 불변이다.
+          rangePctByMinute: { ...d.rangePctByMinute },
+        };
+      });
     },
-    /** 최근 N거래일 장중 수익률 합이 0 이상인지 확인한다. 0이면 필터를 적용하지 않는다. */
-    isDriftFilterPassed(lookbackDays: number): boolean {
-      if (lookbackDays <= 0) return true;
-      if (dailyIntradayReturns.length < lookbackDays) return false;
-      let sum = 0;
-      for (
-        let i = dailyIntradayReturns.length - lookbackDays;
-        i < dailyIntradayReturns.length;
-        i++
+
+    /** 누적된 완료 거래일 프로파일 수를 반환한다(워밍업 충족 여부 점검용). */
+    completedDailyBarCount(): number {
+      return dailyBars.length;
+    },
+
+    /** A2(오프닝 레인지 돌파)의 동적 익절 목표(%)를 반환한다. */
+    a2TakeProfitPct(): number | null {
+      if (request.strategyId !== "intraday-opening-range-breakout") return null;
+      if (
+        dayOpen === null ||
+        dayOpen <= 0 ||
+        !Number.isFinite(rangeHigh) ||
+        !Number.isFinite(rangeLow)
       ) {
-        sum += dailyIntradayReturns[i]!;
+        return request.parameters.takeProfitPct;
       }
-      return sum >= 0;
+      const rangePct = ((rangeHigh - rangeLow) / dayOpen) * 100;
+      return Math.min(
+        request.parameters.takeProfitPct,
+        rangePct * request.parameters.takeProfitRangeMultiple,
+      );
     },
-    /** 당일 ORB 시초 범위 분봉이 누락되어 진입 판단이 불가능했는지 반환한다. */
+
+    /** 당일 A2 시초 범위 분봉이 누락되어 진입 판단이 불가능했는지 반환한다. */
     isOrbOpeningIncomplete(): boolean {
       return (
-        request.strategyId === "intraday-orb" &&
+        request.strategyId === "intraday-opening-range-breakout" &&
         day !== "" &&
         openingCount < request.parameters.openingMinutes
       );
     },
+
     onMinute(
       bar: IntradayBar,
       signalBar?: IntradayBar,
@@ -275,228 +358,374 @@ export function createIntradaySignalModel(request: IntradayRequest) {
       dayHigh = dayHigh === null ? bar.high : Math.max(dayHigh, bar.high);
       dayLow = dayLow === null ? bar.low : Math.min(dayLow, bar.low);
       dayLastClose = bar.close;
+      dayVolume += bar.volume;
+
+      // 전 전략 공통 VWAP 산식: 1분봉 대표가격((고가+저가+종가)/3) 거래량 가중 평균
+      weightedPrice += ((bar.high + bar.low + bar.close) / 3) * bar.volume;
+      totalVolume += bar.volume;
 
       const elapsed =
         ((((bar.endMs / 60_000 + 540) % 1440) + 1440) % 1440) - 540;
-      if (
-        request.strategyId === "intraday-orb" &&
-        elapsed <= request.parameters.openingMinutes
-      ) {
-        rangeHigh = Math.max(rangeHigh, bar.high);
-        rangeLow = Math.min(rangeLow, bar.low);
-        openingVolume += bar.volume;
-        openingCount++;
+
+      if (elapsed > 0 && elapsed % 5 === 0) {
+        dayVolumeByMinute[elapsed] = dayVolume;
+        dayRangePctByMinute[elapsed] =
+          dayOpen > 0 ? ((dayHigh - dayLow) / dayOpen) * 100 : 0;
+      }
+
+      // 전략별 1분봉 상태 갱신
+      if (request.strategyId === "intraday-vwap-pullback-reclaim") {
         if (
-          elapsed === request.parameters.openingMinutes &&
-          previousClose === null
-        )
-          previousClose = bar.close;
-      }
-      if (request.strategyId === "intraday-vwap-reclaim") {
-        // 분봉의 대표 가격으로 체결 가격을 근사한다.
-        weightedPrice += ((bar.high + bar.low + bar.close) / 3) * bar.volume;
-        totalVolume += bar.volume;
-      }
-      if (!signalBar) return none();
-      const close = signalBar.close;
-      count++;
-      if (request.strategyId === "intraday-breakout-swing") {
-        const { breakoutDays, atrDays, trendMaDays } = request.parameters;
-        const requiredDays = Math.max(breakoutDays, atrDays, trendMaDays);
-        if (dailyBars.length < requiredDays) {
-          previousClose = close;
-          return none();
+          !a1Invalidated &&
+          elapsed >= request.parameters.entryStartMinutes &&
+          dayOpen > 0 &&
+          dayHigh >= dayOpen * (1 + request.parameters.minExcursionPct / 100)
+        ) {
+          a1Armed = true;
         }
-        let priorHigh = -Infinity;
-        for (let i = dailyBars.length - breakoutDays; i < dailyBars.length; i++) {
-          priorHigh = Math.max(priorHigh, dailyBars[i]!.high);
+      } else if (request.strategyId === "intraday-opening-range-breakout") {
+        if (elapsed <= request.parameters.openingMinutes) {
+          rangeHigh = Math.max(rangeHigh, bar.high);
+          rangeLow = Math.min(rangeLow, bar.low);
+          openingVolume += bar.volume;
+          openingCount++;
         }
-        let trendOk = true;
-        if (trendMaDays > 0) {
-          let maSum = 0;
-          for (let i = dailyBars.length - trendMaDays; i < dailyBars.length; i++) {
-            maSum += dailyBars[i]!.close;
+      } else if (request.strategyId === "intraday-dip-reclaim") {
+        if (
+          dayOpen > 0 &&
+          dayHigh >= dayOpen * (1 + request.parameters.minExcursionPct / 100)
+        ) {
+          a3Armed = true;
+        }
+        if (a3Armed && dayHigh > 0) {
+          const dipPct = ((dayHigh - bar.low) / dayHigh) * 100;
+          if (dipPct >= request.parameters.dipFromHighPct) {
+            a3DipTriggered = true;
+            a3DipLow = a3DipLow === null ? bar.low : Math.min(a3DipLow, bar.low);
           }
-          trendOk = dailyBars.at(-1)!.close > maSum / trendMaDays;
         }
-        const priceReady = allowEntry && !fired && trendOk && close > priorHigh;
-        const volumeOk = signalBar.volume > 0;
-        const entry = priceReady && volumeOk ? "BREAKOUT_SWING" : null;
-        const volumeRejected = priceReady && !volumeOk;
-        if (entry) fired = true;
-        previousClose = close;
-        return { entry, exit: null, volumeRejected };
       }
-      if (request.strategyId === "intraday-ema") {
+
+      if (!signalBar) return none();
+
+      const close = signalBar.close;
+      const vwap = totalVolume > 0 ? weightedPrice / totalVolume : close;
+      const isNewDayHigh =
+        prevSignalDayHigh !== null && signalBar.high > prevSignalDayHigh;
+
+      let decision: IntradaySignalDecision = none();
+
+      // A1. VWAP 눌림 회복
+      if (request.strategyId === "intraday-vwap-pullback-reclaim") {
         const {
-          fast: fastPeriod,
-          slow: slowPeriod,
-          volumePeriod = 4,
-          volumeMultiplier = 1.3,
+          entryStartMinutes,
+          entryDeadlineMinutes,
+          pullbackToleranceBps,
+          maxDipFromHighPct,
         } = request.parameters;
-        const previousSlow = slow;
-        const meanVolume =
-          volumes.reduce((sum, value) => sum + value, 0) / volumePeriod;
-        fast =
-          count === 1 ? close : fast + (2 / (fastPeriod + 1)) * (close - fast);
-        slow =
-          count === 1 ? close : slow + (2 / (slowPeriod + 1)) * (close - slow);
-        const difference = fast - slow;
-        const priceReady =
-          count >= slowPeriod &&
-          previousDifference !== null &&
-          previousDifference <= 0 &&
-          difference > 0 &&
-          slow > previousSlow &&
-          volumes.length === volumePeriod;
-        const volumeOk =
-          signalBar.volume > 0 &&
-          signalBar.volume >= meanVolume * volumeMultiplier;
-        const entry = priceReady && volumeOk ? "EMA" : null;
-        const volumeRejected = allowEntry && priceReady && !volumeOk;
-        const exit = count >= slowPeriod && difference < 0 ? "EMA" : null;
-        previousDifference = difference;
-        volumes.push(signalBar.volume);
-        if (volumes.length > volumePeriod) volumes.shift();
-        return { entry, exit, volumeRejected };
+        const exit: IntradaySignal["reason"] | null =
+          a1ActiveStopLow !== null && close < a1ActiveStopLow
+            ? "STOP_LOSS"
+            : null;
+        let entry: IntradaySignal["reason"] | null = null;
+        let volumeRejected = false;
+
+        if (
+          !a1Invalidated &&
+          a1Armed &&
+          elapsed >= entryStartMinutes &&
+          elapsed <= entryDeadlineMinutes
+        ) {
+          if (close < dayOpen || (a1Touched && close < vwap * (1 - 0.005))) {
+            a1Invalidated = true;
+            a1Touched = false;
+            a1PullbackHigh = null;
+            a1PullbackLow = null;
+          } else if (!a1Touched) {
+            if (
+              signalBar.low <= vwap * (1 + pullbackToleranceBps / 10_000) &&
+              close >= dayOpen &&
+              close >= vwap * (1 - 0.005)
+            ) {
+              a1Touched = true;
+              a1PullbackHigh = signalBar.high;
+              a1PullbackLow = signalBar.low;
+            }
+          } else {
+            a1PullbackLow =
+              a1PullbackLow === null
+                ? signalBar.low
+                : Math.min(a1PullbackLow, signalBar.low);
+            if (
+              close > vwap &&
+              a1PullbackHigh !== null &&
+              close > a1PullbackHigh
+            ) {
+              const dipPct =
+                dayHigh > 0 && a1PullbackLow !== null
+                  ? ((dayHigh - a1PullbackLow) / dayHigh) * 100
+                  : 0;
+              // A1은 maxDipFromHighPct 미만(<)으로 A3(>=)과 경계를 완전 배타 분리한다.
+              if (allowEntry && dipPct < maxDipFromHighPct) {
+                if (signalBar.volume > 0) {
+                  a1ActiveStopLow = a1PullbackLow;
+                  entry = "VWAP_PULLBACK";
+                } else {
+                  volumeRejected = true;
+                }
+              }
+            }
+          }
+        }
+        decision = { entry, exit, volumeRejected };
       }
-      if (request.strategyId === "intraday-orb") {
+
+      // A2. 오프닝 레인지 돌파
+      else if (request.strategyId === "intraday-opening-range-breakout") {
         const {
           openingMinutes,
-          entryWindowMinutes,
-          breakoutBps,
-          volumeMultiplier,
+          breakoutBufferBps,
+          minRangePct,
+          maxRangePct,
+          breakoutVolumeMultiple,
+          entryDeadlineMinutes,
         } = request.parameters;
-        const threshold = rangeHigh * (1 + breakoutBps / 10_000);
         const eligible =
-          elapsed > openingMinutes && openingCount === openingMinutes;
-        const priceReady =
+          elapsed > openingMinutes &&
+          openingCount === openingMinutes &&
+          dayOpen > 0;
+        const rangePct = eligible ? ((rangeHigh - rangeLow) / dayOpen) * 100 : 0;
+        const rangeOk = rangePct >= minRangePct && rangePct <= maxRangePct;
+        const threshold = rangeHigh * (1 + breakoutBufferBps / 10_000);
+        const exit: IntradaySignal["reason"] | null =
+          eligible && close < (rangeHigh + rangeLow) / 2 ? "ORB_V2" : null;
+        let entry: IntradaySignal["reason"] | null = null;
+        let volumeRejected = false;
+
+        if (
           eligible &&
-          elapsed <= entryWindowMinutes &&
-          allowEntry &&
+          rangeOk &&
+          elapsed <= entryDeadlineMinutes &&
           !fired &&
-          previousClose !== null &&
-          previousClose <= threshold &&
-          close > threshold;
-        const volumeOk =
-          signalBar.volume > 0 &&
-          signalBar.volume >=
-            (openingVolume / openingCount) *
-              Number.parseInt(request.timeframe, 10) *
-              volumeMultiplier;
-        const entry = priceReady && volumeOk ? "ORB" : null;
-        const volumeRejected = priceReady && !volumeOk;
-        const exit =
-          eligible && close < (rangeHigh + rangeLow) / 2 ? "ORB" : null;
-        if (entry) fired = true;
-        previousClose = close;
-        return { entry, exit, volumeRejected };
+          close > threshold
+        ) {
+          // 첫 돌파 5분봉에서 거래량 성패와 무관하게 orbFired를 즉시 소모해 뒤늦은 추격 진입을 차단한다.
+          fired = true;
+          const openingAvgPerMin = openingVolume / openingCount;
+          const barVolumePerMin = signalBar.volume / 5;
+          const volumeOk =
+            signalBar.volume > 0 &&
+            openingAvgPerMin > 0 &&
+            barVolumePerMin >= openingAvgPerMin * breakoutVolumeMultiple;
+          if (allowEntry && volumeOk) {
+            entry = "ORB_V2";
+          } else if (allowEntry && !volumeOk) {
+            volumeRejected = true;
+          }
+        }
+        decision = { entry, exit, volumeRejected };
       }
-      if (request.strategyId === "intraday-vwap-reclaim") {
-        const { trendPeriod, volumePeriod, volumeMultiplier } =
-          request.parameters;
-        const previousTrend = trend;
-        trend =
-          count === 1
-            ? close
-            : trend + (2 / (trendPeriod + 1)) * (close - trend);
-        const vwap = totalVolume > 0 ? weightedPrice / totalVolume : null;
-        const meanVolume =
-          volumes.reduce((sum, value) => sum + value, 0) / volumePeriod;
-        const priceReady =
-          count >= trendPeriod &&
-          volumes.length === volumePeriod &&
+
+      // A3. 장중 급락 반등
+      else if (request.strategyId === "intraday-dip-reclaim") {
+        const { entryDeadlineMinutes } = request.parameters;
+        const exit: IntradaySignal["reason"] | null =
+          a3ActiveStopLow !== null && close < a3ActiveStopLow
+            ? "STOP_LOSS"
+            : null;
+        const crossedUpVwap =
           previousClose !== null &&
           previousVwap !== null &&
-          vwap !== null &&
           previousClose <= previousVwap &&
-          close > vwap &&
-          close > trend &&
-          trend > previousTrend;
-        const volumeOk =
-          signalBar.volume > 0 &&
-          signalBar.volume >= meanVolume * volumeMultiplier;
-        const entry = priceReady && volumeOk ? "VWAP" : null;
-        const volumeRejected = allowEntry && priceReady && !volumeOk;
-        const exit = vwap !== null && close < vwap ? "VWAP" : null;
-        volumes.push(signalBar.volume);
-        if (volumes.length > volumePeriod) volumes.shift();
-        previousClose = close;
-        previousVwap = vwap;
-        return { entry, exit, volumeRejected };
-      }
-      const {
-        bandPeriod,
-        bandStdDev,
-        rsiPeriod,
-        oversold,
-        recoveryBars = 3,
-      } = request.parameters;
-      if (previousClose !== null) {
-        const change = close - previousClose;
-        const gain = Math.max(change, 0),
-          loss = Math.max(-change, 0);
-        changes++;
-        if (changes <= rsiPeriod) {
-          gains += gain;
-          losses += loss;
-        } else {
-          gains = (gains * (rsiPeriod - 1) + gain) / rsiPeriod;
-          losses = (losses * (rsiPeriod - 1) + loss) / rsiPeriod;
+          close > vwap;
+        let entry: IntradaySignal["reason"] | null = null;
+        let volumeRejected = false;
+
+        if (
+          allowEntry &&
+          a3Armed &&
+          a3DipTriggered &&
+          elapsed <= entryDeadlineMinutes &&
+          crossedUpVwap &&
+          close >= dayOpen
+        ) {
+          if (signalBar.volume > 0) {
+            a3ActiveStopLow = a3DipLow;
+            entry = "DIP_RECLAIM";
+          } else {
+            volumeRejected = true;
+          }
         }
-        if (changes === rsiPeriod) {
-          gains /= rsiPeriod;
-          losses /= rsiPeriod;
-        }
+        decision = { entry, exit, volumeRejected };
       }
-      const rsi =
-        changes < rsiPeriod
-          ? null
-          : gains === 0 && losses === 0
-            ? 50
-            : losses === 0
-              ? 100
-              : 100 - 100 / (1 + gains / losses);
-      closes.push(close);
-      if (closes.length > bandPeriod) closes.shift();
-      const middle =
-        closes.length === bandPeriod
-          ? closes.reduce((sum, value) => sum + value, 0) / bandPeriod
-          : null;
-      const lower =
-        middle === null
-          ? null
-          : middle -
-            bandStdDev *
-              Math.sqrt(
-                closes.reduce((sum, value) => sum + (value - middle) ** 2, 0) /
-                  bandPeriod,
+
+      // B1. 강세 마감 익일 지속
+      else if (request.strategyId === "intraday-strong-close-continuation") {
+        const {
+          dayReturnMinPct,
+          closePositionMin,
+          volumeLookbackDays,
+          volumeSurgeMultiple,
+          entryStartMinutes,
+        } = request.parameters;
+        let entry: IntradaySignal["reason"] | null = null;
+        let volumeRejected = false;
+
+        // entryStartMinutes 직후 확정되는 단일 5분봉 1회만 평가한다.
+        if (elapsed >= entryStartMinutes + 5 && !b1EvaluatedToday) {
+          b1EvaluatedToday = true;
+          if (dailyBars.length >= volumeLookbackDays) {
+            const prevClose = dailyBars.at(-1)!.close;
+            const dayReturnPct =
+              prevClose > 0 ? ((close - prevClose) / prevClose) * 100 : -Infinity;
+            const isBullishDay = close > dayOpen;
+            const dayRange = dayHigh - dayLow;
+            const closePosition =
+              dayRange > 0 ? (close - dayLow) / dayRange : 0;
+
+            const priceReady =
+              allowEntry &&
+              dayReturnPct >= dayReturnMinPct &&
+              isBullishDay &&
+              closePosition >= closePositionMin;
+
+            let volSum = 0;
+            let volDays = 0;
+            for (
+              let i = dailyBars.length - volumeLookbackDays;
+              i < dailyBars.length;
+              i++
+            ) {
+              const v = lookupMinuteMetric(
+                dailyBars[i]!.volumeByMinute,
+                elapsed,
               );
-      const priceReady =
-        allowEntry &&
-        previousClose !== null &&
-        previousLower !== null &&
-        previousRsi !== null &&
-        lower !== null &&
-        middle !== null &&
-        close < middle &&
-        rsi !== null &&
-        recoveryRemaining > 0 &&
-        close > lower &&
-        rsi > previousRsi;
-      const volumeOk = signalBar.volume > 0;
-      const entry = priceReady && volumeOk ? "BOLLINGER_RSI" : null;
-      const volumeRejected = priceReady && !volumeOk;
-      const exit = middle !== null && close >= middle ? "BOLLINGER_RSI" : null;
-      // 과매도 확인 봉 이후 N개 신호 봉을 허용하며, 조건이 지속되면 매 봉 기한을 갱신한다.
-      if (entry || exit) recoveryRemaining = 0;
-      else if (lower !== null && rsi !== null && close <= lower && rsi <= oversold)
-        recoveryRemaining = recoveryBars;
-      else if (recoveryRemaining > 0) recoveryRemaining--;
+              if (v !== null && v > 0) {
+                volSum += v;
+                volDays++;
+              }
+            }
+            const avgCumVol =
+              volDays === volumeLookbackDays ? volSum / volDays : null;
+            const volumeOk =
+              avgCumVol !== null &&
+              avgCumVol > 0 &&
+              dayVolume >= avgCumVol * volumeSurgeMultiple;
+
+            if (priceReady && volumeOk) {
+              entry = "STRONG_CLOSE";
+            } else if (priceReady && !volumeOk) {
+              volumeRejected = true;
+            }
+          }
+        }
+        decision = { entry, exit: null, volumeRejected };
+      }
+
+      // B2. 추세 눌림 스윙
+      else if (request.strategyId === "intraday-trend-pullback-swing") {
+        const {
+          pullbackMinPct,
+          pullbackMaxPct,
+          entryStartMinutes,
+          entryDeadlineMinutes,
+        } = request.parameters;
+        let entry: IntradaySignal["reason"] | null = null;
+        let volumeRejected = false;
+
+        if (
+          allowEntry &&
+          dailyBars.length >= 5 &&
+          elapsed >= entryStartMinutes &&
+          elapsed <= entryDeadlineMinutes
+        ) {
+          let prev5dHigh = -Infinity;
+          for (let i = dailyBars.length - 5; i < dailyBars.length; i++) {
+            prev5dHigh = Math.max(prev5dHigh, dailyBars[i]!.high);
+          }
+          const dropPct =
+            prev5dHigh > 0 ? ((prev5dHigh - close) / prev5dHigh) * 100 : -Infinity;
+          const priceReady =
+            dropPct >= pullbackMinPct &&
+            dropPct <= pullbackMaxPct &&
+            close > vwap &&
+            isNewDayHigh;
+          if (priceReady && signalBar.volume > 0) {
+            entry = "TREND_PULLBACK";
+          } else if (priceReady) {
+            volumeRejected = true;
+          }
+        }
+        decision = { entry, exit: null, volumeRejected };
+      }
+
+      // B3. 변동성 확장 추종 스윙
+      else if (request.strategyId === "intraday-volatility-expansion-swing") {
+        const {
+          compressionRatio,
+          rangeExpansionMultiple,
+          entryStartMinutes,
+          entryDeadlineMinutes,
+        } = request.parameters;
+        let entry: IntradaySignal["reason"] | null = null;
+        let volumeRejected = false;
+
+        if (
+          allowEntry &&
+          dailyBars.length >= 20 &&
+          elapsed >= entryStartMinutes &&
+          elapsed <= entryDeadlineMinutes
+        ) {
+          const dayRangePct = (d: IntradayDailyProfile) =>
+            d.open > 0 ? ((d.high - d.low) / d.open) * 100 : 0;
+          let sum5 = 0;
+          for (let i = dailyBars.length - 5; i < dailyBars.length; i++) {
+            sum5 += dayRangePct(dailyBars[i]!);
+          }
+          let sum20 = 0;
+          for (let i = dailyBars.length - 20; i < dailyBars.length; i++) {
+            sum20 += dayRangePct(dailyBars[i]!);
+          }
+          const avgRange5 = sum5 / 5;
+          const avgRange20 = sum20 / 20;
+          const compressed =
+            avgRange20 > 0 && avgRange5 / avgRange20 <= compressionRatio;
+
+          const todayRangePct =
+            dayOpen > 0 ? ((dayHigh - dayLow) / dayOpen) * 100 : 0;
+          let sameMinSum = 0;
+          let sameMinDays = 0;
+          for (let i = dailyBars.length - 5; i < dailyBars.length; i++) {
+            const r = lookupMinuteMetric(
+              dailyBars[i]!.rangePctByMinute,
+              elapsed,
+            );
+            if (r !== null && r > 0) {
+              sameMinSum += r;
+              sameMinDays++;
+            }
+          }
+          const avgSameMin5 = sameMinDays === 5 ? sameMinSum / 5 : null;
+          const expanded =
+            avgSameMin5 !== null &&
+            avgSameMin5 > 0 &&
+            todayRangePct >= avgSameMin5 * rangeExpansionMultiple;
+
+          const bullish = close > dayOpen && close > vwap && isNewDayHigh;
+          const priceReady = compressed && expanded && bullish;
+          if (priceReady && signalBar.volume > 0) {
+            entry = "VOL_EXPANSION";
+          } else if (priceReady) {
+            volumeRejected = true;
+          }
+        }
+        decision = { entry, exit: null, volumeRejected };
+      }
+
       previousClose = close;
-      previousLower = lower;
-      previousRsi = rsi;
-      return { entry, exit, volumeRejected };
+      previousVwap = vwap;
+      prevSignalDayHigh = dayHigh;
+      return decision;
     },
   };
 }

@@ -26,6 +26,7 @@ import {
   intradayPeriodMs,
   intradayRequestSchema,
   intradaySymbolSchema,
+  isLegacyIntradayStrategyId,
   type IntradayBar,
   type IntradayChart,
   type IntradayCollection,
@@ -40,6 +41,7 @@ import {
 } from "../../../../shared/schemas/intraday.js";
 import {
   intradayGaps,
+  requiredIntradayWarmupDays,
   type IntradayEngineInput,
 } from "../../../../runtime/modules/intraday/domain/engine.js";
 import { intradayValidations, intradayValidationTrials } from "../../../shared/db/intraday-validation-schema.js";
@@ -227,14 +229,11 @@ export class IntradayService {
     for (const row of runs) {
       try {
         const request = intradayRequestSchema.parse(JSON.parse(row.requestJson));
-        // 이전 실행에 새 기본값을 조용히 적용하지 않는다. v3 제출 시에는 제어값을 모두 저장한다.
         if (
-          request.parameters.maxDailyEntries === undefined ||
-          request.parameters.cooldownMinutes === undefined ||
-          request.parameters.maxHoldingMinutes === undefined ||
-          request.parameters.intradayDriftLookbackDays === undefined
+          isLegacyIntradayStrategyId(request.strategyId) ||
+          !intradayRunRequestSchema.safeParse(request).success
         )
-          throw new IntradayError("분봉 전략 실행 규칙이 3.0.0으로 변경되어 이전 미완료 작업을 재개할 수 없습니다. 재설정 및 복제로 새 실행을 시작해 주세요.");
+          throw new IntradayError("분봉 전략이 4.0.0(신규 6전략)으로 개편되어 이전 미완료 작업을 재개할 수 없습니다. 신규 전략으로 새 실행을 시작해 주세요.");
         this.bounds(request.period, true);
         this.options.db.update(intradayRuns).set({ status: "QUEUED", error: null, updatedAtMs: this.now() })
           .where(eq(intradayRuns.id, row.id)).run();
@@ -374,6 +373,13 @@ export class IntradayService {
   }
   paperTradingDate(date: string): boolean {
     return this.tradingDates({ from: date, to: date }).length === 1;
+  }
+  /** 외부 API 호출 없이 이미 저장된 1분봉만 읽어 모의투자 초기 프로파일·장중 상태 워밍업에 사용한다. */
+  async storedPaperBars(symbol: string, fromMs: number, throughMs: number): Promise<IntradayBar[]> {
+    intradaySymbolSchema.parse(symbol);
+    if (!Number.isSafeInteger(fromMs) || !Number.isSafeInteger(throughMs) || fromMs > throughMs) return [];
+    const stored = await this.options.store.read(symbol, fromMs, throughMs);
+    return stored.bars.sort((a, b) => a.endMs - b.endMs);
   }
   async paperBars(symbol: string, fromMs: number, throughMs: number): Promise<IntradayBar[]> {
     this.checkCapacity(true);
@@ -958,8 +964,18 @@ export class IntradayService {
       update({ status: "RUNNING" });
       const riskFreeRates = readRiskFreeRateHistory(this.options.db);
       const corporateActions = this.readCorporateActions(request.symbol, toMs);
+      // B1·B2·B3 일별 프로파일 워밍업용으로 기간 시작 이전 35일 치 저장 분봉을 외부 수집 없이 읽는다.
+      let warmupBars: IntradayBar[] | undefined;
+      if (requiredIntradayWarmupDays(request) > 0) {
+        const warmupData = await this.options.store.read(
+          request.symbol,
+          fromMs - 35 * 86_400_000,
+          fromMs - 1,
+        );
+        if (warmupData.bars.length > 0) warmupBars = warmupData.bars;
+      }
       const result = await this.options.execute(
-        { request, bars: data.bars, dataRevision: this.calculationRevision(data.revision, riskFreeRates.version), tradingDates, riskFreeRates, corporateActions },
+        { request, bars: data.bars, warmupBars, dataRevision: this.calculationRevision(data.revision, riskFreeRates.version), tradingDates, riskFreeRates, corporateActions },
         signal,
       );
       signal.throwIfAborted();

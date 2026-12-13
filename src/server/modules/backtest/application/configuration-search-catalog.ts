@@ -74,8 +74,14 @@ export function dailySearchCatalog(sourceJobId: string, request: BacktestRequest
 
 export function intradaySearchCatalog(sourceJobId: string, request: IntradayRequest): ConfigurationSearchCatalog {
   const strategy = getIntradayStrategy(request.strategyId), fields: ConfigurationSearchField[] = [];
-  const parameters = [...strategy.fields, ...INTRADAY_TRADE_CONTROL_FIELDS, { key: "allocationPct", label: "투자 비율 (%)", min: 1, max: 100, step: 0.1 }, { key: "stopLossPct", label: "손절 (%)", min: 0.1, max: 50, step: 0.1 }, { key: "takeProfitPct", label: "익절 (%)", min: 0.1, max: 100, step: 0.1 }];
-  for (const field of parameters) fields.push(numeric(`parameters.${field.key}`, field.label, "strategy", (request.parameters as unknown as Record<string, number>)[field.key] ?? (strategy.defaults as Record<string, number>)[field.key]!, field.min, field.max, field.step ?? 1, recommendedParameters[field.key]));
+  const defaults = strategy.defaults as Record<string, number>;
+  const seen = new Set(strategy.fields.map((field) => field.key));
+  const extra: { key: string; label: string; min: number; max: number; step?: number }[] = [];
+  if (!seen.has("allocationPct")) extra.push({ key: "allocationPct", label: "투자 비율 (%)", min: 10, max: 100, step: 1 });
+  if (!seen.has("stopLossPct") && "stopLossPct" in defaults) extra.push({ key: "stopLossPct", label: "손절 (%)", min: 0.1, max: 50, step: 0.1 });
+  if (!seen.has("takeProfitPct") && "takeProfitPct" in defaults) extra.push({ key: "takeProfitPct", label: "익절 (%)", min: 0.1, max: 100, step: 0.1 });
+  const parameters = [...strategy.fields, ...INTRADAY_TRADE_CONTROL_FIELDS, ...extra];
+  for (const field of parameters) fields.push(numeric(`parameters.${field.key}`, field.label, "strategy", (request.parameters as unknown as Record<string, number>)[field.key] ?? defaults[field.key]!, field.min, field.max, field.step ?? 1, recommendedParameters[field.key]));
   const executionFields: [keyof IntradayRequest["execution"], string, number, number, number, [number, number]][] = [
     ["commissionBps", "수수료 (bps)", 0, 100, 0.01, [0, 5]], ["taxBps", "매도세 (bps)", 0, 100, 0.01, [15, 30]], ["slippageBps", "슬리피지 (bps)", 0, 100, 0.01, [0, 10]],
     ["latencyMs", "주문 지연 (ms)", 1, 60000, 1, [100, 2000]], ["orderExpiryMinutes", "주문 유효 기간 (분)", 1, 10, 1, [1, 5]], ["maxParticipationPct", "거래량 참여 상한 (%)", 0.1, 10, 0.1, [0.1, 2]],

@@ -1,7 +1,7 @@
 import { z } from "zod";
 
-export const INTRADAY_STRATEGY_ID = "intraday-ema";
-export const INTRADAY_STRATEGY_VERSION = "3.0.0";
+export const INTRADAY_STRATEGY_ID = "intraday-vwap-pullback-reclaim";
+export const INTRADAY_STRATEGY_VERSION = "4.0.0";
 export const INTRADAY_RETENTION_DAYS = 365;
 export const MINUTE_MS = 60_000;
 export const intradaySymbolSchema = z
@@ -141,17 +141,191 @@ const intradayBreakoutSwingParamsSchema = z
   })
   .strict();
 
-/** 전략별 파라미터 JSON Schema 생성과 검증에 공용으로 쓰는 분봉 파라미터 스키마 맵. */
+/** A1. VWAP 눌림 회복 (DAY_ONLY 고정, 5분봉 고정). */
+const intradayVwapPullbackReclaimParamsSchema = z
+  .object({
+    entryStartMinutes: z.number().int().min(0).max(60),
+    entryDeadlineMinutes: z.number().int().min(60).max(240),
+    minExcursionPct: z.number().min(1).max(5),
+    pullbackToleranceBps: z.number().min(0).max(100),
+    maxDipFromHighPct: z.number().min(1).max(3),
+    takeProfitPct: z.number().min(1).max(5),
+    stopLossPct: z.number().min(0.5).max(2),
+    maxHoldingMinutes: z.number().int().min(30).max(240),
+    cooldownMinutes: z.number().int().min(0).max(180),
+    allocationPct: z.number().min(10).max(100),
+  })
+  .strict()
+  .refine(
+    (p) => p.entryStartMinutes < p.entryDeadlineMinutes,
+    "진입 마감 시각은 진입 시작 시각보다 늦어야 합니다.",
+  );
+
+/** A2. 오프닝 레인지 돌파 (DAY_ONLY 고정, 5분봉 고정). */
+const intradayOpeningRangeBreakoutParamsSchema = z
+  .object({
+    openingMinutes: z
+      .number()
+      .int()
+      .min(5)
+      .max(30)
+      .refine((n) => n % 5 === 0, "시초 범위 시간은 5분 단위여야 합니다."),
+    breakoutBufferBps: z.number().min(0).max(50),
+    minRangePct: z.number().min(0.5).max(2),
+    maxRangePct: z.number().min(2).max(5),
+    breakoutVolumeMultiple: z.number().min(1).max(3),
+    entryDeadlineMinutes: z.number().int().min(30).max(180),
+    takeProfitRangeMultiple: z.number().min(0.5).max(3),
+    takeProfitPct: z.number().min(1).max(6),
+    stopLossPct: z.number().min(0.5).max(2.5),
+    maxHoldingMinutes: z.number().int().min(30).max(240),
+    allocationPct: z.number().min(10).max(100),
+  })
+  .strict()
+  .refine(
+    (p) => p.openingMinutes < p.entryDeadlineMinutes,
+    "진입 마감 시각은 시초 범위 형성 시간보다 늦어야 합니다.",
+  )
+  .refine(
+    (p) => p.minRangePct < p.maxRangePct,
+    "최소 레인지 폭은 최대 레인지 폭보다 작아야 합니다.",
+  );
+
+/** A3. 장중 급락 반등 (DAY_ONLY 고정, 5분봉 고정). */
+const intradayDipReclaimParamsSchema = z
+  .object({
+    minExcursionPct: z.number().min(2).max(8),
+    dipFromHighPct: z.number().min(3).max(6),
+    entryDeadlineMinutes: z.number().int().min(120).max(330),
+    takeProfitPct: z.number().min(1).max(5),
+    stopLossPct: z.number().min(0.5).max(2),
+    maxHoldingMinutes: z.number().int().min(30).max(240),
+    cooldownMinutes: z.number().int().min(0).max(180),
+    allocationPct: z.number().min(10).max(100),
+  })
+  .strict();
+
+/** B1. 강세 마감 익일 지속 (ALLOW_OVERNIGHT 고정, 5분봉 고정). */
+const intradayStrongCloseContinuationParamsSchema = z
+  .object({
+    dayReturnMinPct: z.number().min(1).max(8),
+    closePositionMin: z.number().min(0.5).max(1),
+    volumeLookbackDays: z.number().int().min(5).max(20),
+    volumeSurgeMultiple: z.number().min(1).max(4),
+    entryStartMinutes: z.number().int().min(300).max(365),
+    exitDeadlineMinutes: z.number().int().min(10).max(60),
+    takeProfitPct: z.number().min(0.5).max(4),
+    gapStopPct: z.number().min(0.5).max(3),
+    allocationPct: z.number().min(10).max(100),
+  })
+  .strict();
+
+/** B2. 추세 눌림 스윙 (ALLOW_OVERNIGHT 고정, 5분봉 고정). */
+const intradayTrendPullbackSwingParamsSchema = z
+  .object({
+    pullbackMinPct: z.number().min(2).max(10),
+    pullbackMaxPct: z.number().min(6).max(20),
+    entryStartMinutes: z.number().int().min(0).max(120),
+    entryDeadlineMinutes: z.number().int().min(120).max(360),
+    takeProfitPct: z.number().min(3).max(12),
+    stopLossPct: z.number().min(1.5).max(5),
+    trailingStopPct: z.number().min(2).max(8),
+    maxHoldingDays: z.number().int().min(2).max(7),
+    allocationPct: z.number().min(10).max(100),
+  })
+  .strict()
+  .refine(
+    (p) => p.pullbackMinPct < p.pullbackMaxPct,
+    "최소 눌림 폭은 최대 눌림 폭보다 작아야 합니다.",
+  )
+  .refine(
+    (p) => p.entryStartMinutes < p.entryDeadlineMinutes,
+    "진입 마감 시각은 진입 시작 시각보다 늦어야 합니다.",
+  );
+
+/** B3. 변동성 확장 추종 스윙 (ALLOW_OVERNIGHT 고정, 5분봉 고정). */
+const intradayVolatilityExpansionSwingParamsSchema = z
+  .object({
+    compressionRatio: z.number().min(0.4).max(1),
+    rangeExpansionMultiple: z.number().min(1.1).max(2.5),
+    entryStartMinutes: z.number().int().min(0).max(120),
+    entryDeadlineMinutes: z.number().int().min(180).max(360),
+    stopLossPct: z.number().min(1.5).max(5),
+    trailingStopPct: z.number().min(2).max(8),
+    maxHoldingDays: z.number().int().min(2).max(7),
+    allocationPct: z.number().min(10).max(100),
+  })
+  .strict()
+  .refine(
+    (p) => p.entryStartMinutes < p.entryDeadlineMinutes,
+    "진입 마감 시각은 진입 시작 시각보다 늦어야 합니다.",
+  );
+
+/** 폐기된 기존 분봉 5전략 ID 목록(저장 이력 역직렬화 전용). */
+export const LEGACY_INTRADAY_STRATEGY_IDS = [
+  "intraday-ema",
+  "intraday-orb",
+  "intraday-vwap-reclaim",
+  "intraday-bollinger-rsi",
+  "intraday-breakout-swing",
+] as const;
+export type LegacyIntradayStrategyId = (typeof LEGACY_INTRADAY_STRATEGY_IDS)[number];
+
+/** 신규 실행을 허용하는 분봉 6전략 ID 목록. */
+export const ACTIVE_INTRADAY_STRATEGY_IDS = [
+  "intraday-vwap-pullback-reclaim",
+  "intraday-opening-range-breakout",
+  "intraday-dip-reclaim",
+  "intraday-strong-close-continuation",
+  "intraday-trend-pullback-swing",
+  "intraday-volatility-expansion-swing",
+] as const;
+export type ActiveIntradayStrategyId = (typeof ACTIVE_INTRADAY_STRATEGY_IDS)[number];
+
+/** 폐기된 분봉 전략 ID인지 판별한다. */
+export function isLegacyIntradayStrategyId(
+  id: string,
+): id is LegacyIntradayStrategyId {
+  return (LEGACY_INTRADAY_STRATEGY_IDS as readonly string[]).includes(id);
+}
+
+/** 전략별 파라미터 JSON Schema 생성과 검증에 공용으로 쓰는 활성 분봉 파라미터 스키마 맵. */
 export const INTRADAY_PARAMETER_SCHEMAS = {
-  "intraday-ema": intradayEmaParamsSchema,
-  "intraday-orb": intradayOrbParamsSchema,
-  "intraday-vwap-reclaim": intradayVwapReclaimParamsSchema,
-  "intraday-bollinger-rsi": intradayBollingerRsiParamsSchema,
-  "intraday-breakout-swing": intradayBreakoutSwingParamsSchema,
+  "intraday-vwap-pullback-reclaim": intradayVwapPullbackReclaimParamsSchema,
+  "intraday-opening-range-breakout": intradayOpeningRangeBreakoutParamsSchema,
+  "intraday-dip-reclaim": intradayDipReclaimParamsSchema,
+  "intraday-strong-close-continuation": intradayStrongCloseContinuationParamsSchema,
+  "intraday-trend-pullback-swing": intradayTrendPullbackSwingParamsSchema,
+  "intraday-volatility-expansion-swing": intradayVolatilityExpansionSwingParamsSchema,
 } as const;
 
 export const intradayRequestSchema = z
   .discriminatedUnion("strategyId", [
+    requestBase.extend({
+      strategyId: z.literal("intraday-vwap-pullback-reclaim"),
+      parameters: intradayVwapPullbackReclaimParamsSchema,
+    }),
+    requestBase.extend({
+      strategyId: z.literal("intraday-opening-range-breakout"),
+      parameters: intradayOpeningRangeBreakoutParamsSchema,
+    }),
+    requestBase.extend({
+      strategyId: z.literal("intraday-dip-reclaim"),
+      parameters: intradayDipReclaimParamsSchema,
+    }),
+    requestBase.extend({
+      strategyId: z.literal("intraday-strong-close-continuation"),
+      parameters: intradayStrongCloseContinuationParamsSchema,
+    }),
+    requestBase.extend({
+      strategyId: z.literal("intraday-trend-pullback-swing"),
+      parameters: intradayTrendPullbackSwingParamsSchema,
+    }),
+    requestBase.extend({
+      strategyId: z.literal("intraday-volatility-expansion-swing"),
+      parameters: intradayVolatilityExpansionSwingParamsSchema,
+    }),
+    // 과거 저장 이력 역직렬화를 위해 폐기된 5전략 스키마를 유지한다.
     requestBase.extend({
       strategyId: z.literal("intraday-ema"),
       parameters: intradayEmaParamsSchema,
@@ -184,6 +358,16 @@ export const intradayRequestSchema = z
         code: "custom",
         message:
           "시초 범위 형성 이후 진입 제한 시간 안에 신호 봉이 하나 이상 있어야 합니다.",
+      });
+    if (
+      r.strategyId === "intraday-opening-range-breakout" &&
+      Math.floor(r.parameters.entryDeadlineMinutes / minutes) * minutes <=
+        r.parameters.openingMinutes
+    )
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "시초 범위 형성 이후 진입 마감 시간 안에 신호 봉이 하나 이상 있어야 합니다.",
       });
   });
 export type IntradayRequest = z.infer<typeof intradayRequestSchema>;
@@ -236,6 +420,14 @@ export interface IntradaySignal {
   atMs: number;
   side: "BUY" | "SELL";
   reason:
+    | "VWAP_PULLBACK"
+    | "ORB_V2"
+    | "DIP_RECLAIM"
+    | "STRONG_CLOSE"
+    | "TREND_PULLBACK"
+    | "VOL_EXPANSION"
+    | "GAP_STOP"
+    | "TIME_EXIT"
     | "EMA"
     | "ORB"
     | "VWAP"
@@ -285,6 +477,8 @@ export interface IntradayDiagnostics {
   entryControlBlockedSignals: number;
   /** 자본변동(분할·병합 등)으로 포지션·지표를 보정한 횟수다. */
   corporateActionAdjustments?: number;
+  /** 신호 봉 종가 대비 체결 시가 괴리(+0.5% 초과)로 취소된 진입 주문 횟수다. */
+  chaseGuardBlocked?: number;
 }
 export interface IntradayResult {
   /** 이전 결과는 일별 관측 범위를 저장하지 않았으므로 이 필드가 없다. */
