@@ -28,7 +28,7 @@
 | 변경 경로 | 먼저 확인할 값 |
 | --- | --- |
 | 목록 API | 페이지 크기와 전체 건수에 따른 SQL 횟수·외부 호출 수·응답 시간. 행마다 조회가 반복되는지 확인한다. |
-| 일봉 백테스트 | 기존 워커의 `durationsMs`에서 로드·계산·저장·전체 시간을 비교하고 `peakRssBytes`로 자식 프로세스의 최대 RSS를 확인한다. 기존 실행 표본은 CLI의 `backtest:telemetry-report`로 조회한다. [워커 계측](../../src/runtime/workers/backtest-child.ts#L974) · [보고서 명령](../../src/server/cli.ts#L451) |
+| 일봉 백테스트 | 기존 워커의 `durationsMs`에서 로드·계산·저장·전체 시간을 비교하고 `peakRssBytes`로 자식 프로세스의 최대 RSS를 확인한다. [워커 계측](../../src/runtime/workers/backtest-child.ts#L974) |
 | 워커 병렬도 | 같은 서버에서 동시 작업 수를 바꾸며 처리량, CPU·메모리 사용량과 API 응답 지연을 함께 본다. |
 
 **병렬화 후 거래 내역이 달라지면 성능 변경을 받아들이지 않는다.** 동일한 입력·데이터 스냅샷·계산 버전·시드로 실행해 체결 시각·순서·수량·가격과 잔고를 대조한다. 최종 수익률이 같아도 첫 차이가 생긴 거래일부터 상태 전달을 확인한다. [분할·전체 입력의 결과 동등성 검사](../../tests/unit/engine-chunked.test.ts)

@@ -1,4 +1,5 @@
 import {
+  blob,
   index,
   integer,
   real,
@@ -72,31 +73,17 @@ export const backtestMetrics = sqliteTable("backtest_metrics", {
   metricsJson: text("metrics_json").notNull(),
 });
 
-export const backtestEquityPoints = sqliteTable(
-  "backtest_equity_points",
-  {
-    id: integer("id").primaryKey({ autoIncrement: true }),
-    jobId: text("job_id")
-      .notNull()
-      .references(() => backtestJobs.id, { onDelete: "cascade" }),
-    tsMs: integer("ts_ms").notNull(),
-    equity: real("equity").notNull(),
-  },
-  (table) => [index("idx_backtest_equity_job").on(table.jobId, table.tsMs)],
-);
-
-export const backtestDrawdownPoints = sqliteTable(
-  "backtest_drawdown_points",
-  {
-    id: integer("id").primaryKey({ autoIncrement: true }),
-    jobId: text("job_id")
-      .notNull()
-      .references(() => backtestJobs.id, { onDelete: "cascade" }),
-    tsMs: integer("ts_ms").notNull(),
-    drawdown: real("drawdown").notNull(),
-  },
-  (table) => [index("idx_backtest_drawdown_job").on(table.jobId, table.tsMs)],
-);
+/**
+ * 백테스트 1건의 자산·낙폭 시계열을 job_id당 단일 행(gzip 압축 또는 JSON BLOB)으로 보관한다.
+ * 개별 시계열 행의 대량 ON DELETE CASCADE 비용과 차트/내보내기 조회 오버헤드를 줄인다.
+ */
+export const backtestSeries = sqliteTable("backtest_series", {
+  jobId: text("job_id")
+    .primaryKey()
+    .references(() => backtestJobs.id, { onDelete: "cascade" }),
+  equityBlob: blob("equity_blob", { mode: "buffer" }).notNull(),
+  drawdownBlob: blob("drawdown_blob", { mode: "buffer" }).notNull(),
+});
 
 export const backtestTrades = sqliteTable(
   "backtest_trades",

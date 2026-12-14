@@ -302,6 +302,20 @@
       "when": 1797156000000,
       "tag": "0042_remove_stock_intraday_trading",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "6",
+      "when": 1797174800000,
+      "tag": "0043_backtest_deletion_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "6",
+      "when": 1797177400000,
+      "tag": "0044_backtest_series_blob",
+      "breakpoints": true
     }
   ]
 }

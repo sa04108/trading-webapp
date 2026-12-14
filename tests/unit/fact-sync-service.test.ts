@@ -1860,47 +1860,4 @@ describe('FactSyncService — 자본변동 전용 수집', () => {
     expect(actionCoverage.getCoveredYears().get('005930')).toEqual([2025]);
     expect(actionCoverage.getCoveredYears().get('000660')).toBeUndefined();
   });
-
-  it('reprocessCachedCorporateActionGaps는 캐시가 있는 미검증 gap 연도만 외부 호출 없이 재처리한다', async () => {
-    const repository = fakeRepository();
-    const actionCoverage = fakeActionCoverage();
-    // 005930 2024년(해소 대상), 000660 2024년(캐시 미스 생략 대상)에 구버전 gap이 남아 있다고 가정한다.
-    actionCoverage.addGapYears('005930', [2024], 1_000);
-    actionCoverage.addGapYears('000660', [2024], 1_000);
-
-    const fetched: Array<{ symbol: string; year: number }> = [];
-    const source: FactSource = {
-      fetchFinancials: () => Promise.resolve({ facts: [], gaps: [] }),
-      countRawSnapshotMisses: (req) => (req.symbols[0] === '000660' ? 1 : 0),
-      fetchCorporateActions: (req) => {
-        fetched.push({ symbol: req.symbols[0]!, year: req.years[0]! });
-        return Promise.resolve({ facts: [], gaps: [] });
-      },
-      listRecentPeriodicFilings: async () => [],
-    };
-    const service = new FactSyncService(
-      source,
-      repository,
-      LOGGER,
-      fakeVersions(),
-      CLOCK,
-      fakeCoverage(),
-      actionCoverage,
-    );
-
-    const report = await service.reprocessCachedCorporateActionGaps();
-
-    expect(report).toEqual({
-      checkedSymbolYears: 2,
-      reprocessedSymbolYears: 1,
-      resolvedSymbolYears: 1,
-      remainingGapSymbolYears: 0,
-      skippedCacheMiss: 1,
-      savedFacts: 0,
-    });
-    expect(fetched).toEqual([{ symbol: '005930', year: 2024 }]);
-    expect(actionCoverage.getGapYears().get('005930')).toBeUndefined();
-    expect(actionCoverage.getCoveredYears().get('005930')).toEqual([2024]);
-    expect(actionCoverage.getGapYears().get('000660')).toEqual([2024]);
-  });
 });

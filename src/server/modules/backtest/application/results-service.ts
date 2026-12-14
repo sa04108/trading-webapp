@@ -7,14 +7,14 @@ import {
 } from "../../../../shared/schemas/trade-sort.js";
 import type { AppDatabase } from "../../../../runtime/shared/db/database.js";
 import {
-  backtestDrawdownPoints,
-  backtestEquityPoints,
   backtestMetrics,
   backtestMonthlyReturns,
   backtestRuns,
+  backtestSeries,
   backtestTrades,
   backtestWarningDetails,
 } from "../../../shared/db/backtest-result-schema.js";
+import { decodeBacktestSeriesBlob } from "../../../shared/db/backtest-series-codec.js";
 import { downsampleLttb } from "./downsample.js";
 
 const CHART_MAX_POINTS = 1_000;
@@ -110,20 +110,20 @@ export class ResultsService {
 
   /** 차트용 시리즈 — 서버 측 LTTB 다운샘플 (표시 전용) */
   getChartSeries(jobId: string) {
-    const equity = this.db
-      .select()
-      .from(backtestEquityPoints)
-      .where(eq(backtestEquityPoints.jobId, jobId))
-      .orderBy(asc(backtestEquityPoints.tsMs))
-      .all()
-      .map((row) => ({ tsMs: row.tsMs, value: row.equity }));
-    const drawdown = this.db
-      .select()
-      .from(backtestDrawdownPoints)
-      .where(eq(backtestDrawdownPoints.jobId, jobId))
-      .orderBy(asc(backtestDrawdownPoints.tsMs))
-      .all()
-      .map((row) => ({ tsMs: row.tsMs, value: row.drawdown }));
+    const series = this.db
+      .select({
+        equityBlob: backtestSeries.equityBlob,
+        drawdownBlob: backtestSeries.drawdownBlob,
+      })
+      .from(backtestSeries)
+      .where(eq(backtestSeries.jobId, jobId))
+      .get();
+    const equity = decodeBacktestSeriesBlob(series?.equityBlob).map(
+      ([tsMs, value]) => ({ tsMs, value }),
+    );
+    const drawdown = decodeBacktestSeriesBlob(series?.drawdownBlob).map(
+      ([tsMs, value]) => ({ tsMs, value }),
+    );
     const monthly = this.db
       .select()
       .from(backtestMonthlyReturns)
@@ -195,18 +195,17 @@ export class ResultsService {
 
   /** 전체 결과 export (다운샘플 없음) */
   getFullExport(jobId: string) {
+    const series = this.db
+      .select({ equityBlob: backtestSeries.equityBlob })
+      .from(backtestSeries)
+      .where(eq(backtestSeries.jobId, jobId))
+      .get();
     return {
       run: this.getRun(jobId),
       metrics: this.getMetrics(jobId),
-      equityPoints: this.db
-        .select({
-          tsMs: backtestEquityPoints.tsMs,
-          equity: backtestEquityPoints.equity,
-        })
-        .from(backtestEquityPoints)
-        .where(eq(backtestEquityPoints.jobId, jobId))
-        .orderBy(asc(backtestEquityPoints.tsMs))
-        .all(),
+      equityPoints: decodeBacktestSeriesBlob(series?.equityBlob).map(
+        ([tsMs, equity]) => ({ tsMs, equity }),
+      ),
       trades: this.db
         .select()
         .from(backtestTrades)

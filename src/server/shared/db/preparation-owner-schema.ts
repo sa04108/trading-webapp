@@ -44,6 +44,7 @@ export const backtestWizardJobs = sqliteTable("backtest_wizard_jobs", {
   finishedAtMs: integer("finished_at_ms"),
 }, (table) => [
   index("idx_backtest_wizard_owner_status").on(table.ownerId, table.status),
+  index("idx_backtest_wizard_backtest_job").on(table.backtestJobId),
   index("idx_backtest_wizard_center").on(table.ownerId, table.status, table.finishedAtMs, table.updatedAtMs, table.createdAtMs, table.id),
 ]);
 

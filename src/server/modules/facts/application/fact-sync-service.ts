@@ -54,16 +54,6 @@ import type {
 const REPORT_GAP_LIMIT = 100;
 const REPORT_GAP_REASON_MAX_CHARS = 240;
 
-/** 저장된 DART 원문 스냅샷만으로 자본변동 잔여 gap을 오프라인 재처리한 결과. */
-export interface ReprocessCorporateActionGapsReport {
-  readonly checkedSymbolYears: number;
-  readonly reprocessedSymbolYears: number;
-  readonly resolvedSymbolYears: number;
-  readonly remainingGapSymbolYears: number;
-  readonly skippedCacheMiss: number;
-  readonly savedFacts: number;
-}
-
 /** 실제 DART 요청 직전 quota 예약이 거절됐음을 내부 흐름에 전달한다. */
 class DartDailyQuotaReachedError extends Error {
   constructor() {
@@ -682,105 +672,6 @@ export class FactSyncService {
                 `사유: ${failureReason ?? "알 수 없음"}. ` +
                 `여기까지 수집된 팩트 ${savedFacts}건은 이미 저장됐습니다 — 다시 실행하면 ` +
                 `남은 구간만 이어받습니다.`,
-    };
-  }
-
-  /**
-   * 저장된 DART 원문 스냅샷만으로 자본변동 잔여 gap 연도를 오프라인 재처리한다.
-   *
-   * 외부 HTTP 호출은 일절 허용하지 않으며, 원문 캐시가 비어 있는 연도는 건너뛴다.
-   * 기본값(`allGapped = false`)은 현재 collectionVersion으로 아직 재검증되지 않은
-   * 구버전 gap 연도만 정리하고, `allGapped = true`는 모든 gap 연도를 다시 파싱한다.
-   */
-  async reprocessCachedCorporateActionGaps(
-    options: { readonly allGapped?: boolean } = {},
-  ): Promise<ReprocessCorporateActionGapsReport> {
-    const gapYearsBySymbol = this.actionCoverage.getGapYears();
-    const coveredYearsBySymbol = this.actionCoverage.getCoveredYears();
-    let checkedSymbolYears = 0;
-    let reprocessedSymbolYears = 0;
-    let resolvedSymbolYears = 0;
-    let remainingGapSymbolYears = 0;
-    let skippedCacheMiss = 0;
-    let savedFacts = 0;
-
-    const symbols = [...gapYearsBySymbol.keys()].sort();
-    for (const symbol of symbols) {
-      await yieldToEventLoop();
-      const gapYears = gapYearsBySymbol.get(symbol) ?? [];
-      if (gapYears.length === 0) continue;
-      const covered = new Set(coveredYearsBySymbol.get(symbol) ?? []);
-      const targetYears = options.allGapped
-        ? gapYears
-        : gapYears.filter((year) => !covered.has(year));
-      if (targetYears.length === 0) continue;
-
-      const rawSnapshotScope = {};
-      for (const year of targetYears) {
-        checkedSymbolYears += 1;
-        const scoped = {
-          symbols: [symbol],
-          years: [year],
-          shareYears: [year - 1, year],
-          consolidated: true,
-          rawSnapshotScope,
-          rawSnapshotPolicy: "PREFER_CACHE" as const,
-        };
-        const misses = this.source.countRawSnapshotMisses?.(scoped, false);
-        if (misses === undefined || misses > 0) {
-          skippedCacheMiss += 1;
-          continue;
-        }
-        const fingerprintBefore = await this.storedFactsFingerprint(symbol);
-        const result = await this.source.fetchCorporateActions(scoped, {
-          beforeRequest: () => {
-            throw new Error(
-              "캐시 전용 자본변동 재처리는 외부 DART 호출을 허용하지 않습니다.",
-            );
-          },
-        });
-        assertFetchedFactScopes(symbol, scoped.shareYears, [], result.facts);
-        const actionSnapshot = result.facts.filter(
-          (fact) =>
-            fact.field === CORPORATE_ACTION_FIELD &&
-            factPeriodYear(fact) === year,
-        );
-        const currentActionGaps = actionGapsForYear(result.gaps, year);
-        const currentActionGapDetails: CorporateActionGapDetail[] =
-          currentActionGaps.map((gap) => ({
-            year,
-            periodKey: gap.periodKey,
-            reason: gap.reason,
-            severity: gap.severity,
-            ...(gap.quantity !== undefined ? { quantity: gap.quantity } : {}),
-          }));
-        await this.repository.replaceSymbolCorporateActionFactsForYear(
-          symbol,
-          year,
-          actionSnapshot,
-        );
-        this.actionCoverage.addCoverageResult(
-          symbol,
-          [year],
-          currentActionGaps.length > 0 ? [year] : [],
-          this.clock.now(),
-          currentActionGapDetails,
-        );
-        await this.bumpVersionIfChanged(symbol, fingerprintBefore);
-        reprocessedSymbolYears += 1;
-        savedFacts += actionSnapshot.length;
-        if (currentActionGaps.length === 0) resolvedSymbolYears += 1;
-        else remainingGapSymbolYears += 1;
-      }
-    }
-
-    return {
-      checkedSymbolYears,
-      reprocessedSymbolYears,
-      resolvedSymbolYears,
-      remainingGapSymbolYears,
-      skippedCacheMiss,
-      savedFacts,
     };
   }
 
