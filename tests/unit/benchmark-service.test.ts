@@ -272,6 +272,87 @@ describe('벤치마크 저장과 결과 비교', () => {
     }
   });
 
+  it('KST 어제·오늘 날짜의 KRX 미게시 빈 응답은 커버리지를 남기지 않고 건너뛰어 완료하며 그 이전 날짜는 실패한다', async () => {
+    const database = openDatabase(':memory:');
+    // 2026-12-16 00:30 KST (= 2026-12-15T15:30:00Z): 어제 2026-12-15, 오늘 2026-12-16
+    const nowMs = Date.parse('2026-12-15T15:30:00Z');
+    const pendingError = new ProviderRequestBlockedError(
+      'PENDING_PUBLICATION',
+      'fingerprint-recent',
+      'KRX_EMPTY_PENDING:{"calendar":{"state":"OPEN"},"fetchedAtMs":123}',
+    );
+    let pendingDates = new Set(['2026-12-15', '2026-12-16']);
+    const fetchBenchmarkClose = vi.fn(async (_id: 'KOSPI' | 'KOSDAQ', date: string) => {
+      if (pendingDates.has(date)) throw pendingError;
+      if (date === '2026-12-14') return 3_100;
+      if (date === '2026-12-15') return 3_110;
+      return 3_120;
+    });
+    const service = new BenchmarkService({
+      db: database.db,
+      krxSource: {
+        fetchIssueBaseInfo: async () => [],
+        fetchDailyTrades: async () => [],
+        fetchBenchmarkClose,
+        todayMaxEndpointCallCount: () => 0,
+      },
+      fredSource: { fetchBenchmarkRange: async () => [] },
+      clock: { now: () => nowMs },
+      logger,
+    });
+
+    try {
+      service.startBackfill('KOSPI', '2026-12-14', '2026-12-16');
+      await vi.waitFor(() => expect(service.currentJob()?.status).toBe('COMPLETED'));
+
+      expect(service.backfillStatus()).toMatchObject({
+        benchmarkId: 'KOSPI',
+        state: 'IDLE',
+        cursorDate: null,
+        error: null,
+      });
+      expect(service.status('KOSPI', '2026-12-14', '2026-12-14')).toMatchObject({
+        covered: true,
+        points: [{ date: '2026-12-14', close: 3_100 }],
+      });
+      // 건너뛴 어제·오늘 날짜는 커버리지를 기록하지 않아 이후 재동기화 대상이 된다.
+      expect(service.status('KOSPI', '2026-12-14', '2026-12-16')).toMatchObject({
+        covered: false,
+        points: [{ date: '2026-12-14', close: 3_100 }],
+      });
+
+      // 게시 후 다시 동기화하면 이미 저장된 2026-12-14는 건너뛰고 어제·오늘만 수집한다.
+      fetchBenchmarkClose.mockClear();
+      pendingDates = new Set();
+      service.startBackfill('KOSPI', '2026-12-14', '2026-12-16');
+      await vi.waitFor(() => expect(service.currentJob()?.status).toBe('COMPLETED'));
+      expect(fetchBenchmarkClose.mock.calls).toEqual([
+        ['KOSPI', '2026-12-15'],
+        ['KOSPI', '2026-12-16'],
+      ]);
+      expect(service.status('KOSPI', '2026-12-14', '2026-12-16')).toMatchObject({
+        covered: true,
+        points: [
+          { date: '2026-12-14', close: 3_100 },
+          { date: '2026-12-15', close: 3_110 },
+          { date: '2026-12-16', close: 3_120 },
+        ],
+      });
+
+      // 이틀 전(2026-12-14)과 내일(2026-12-17) 미게시 빈 응답은 건너뛰지 않고 실패한다.
+      pendingDates = new Set(['2026-12-14', '2026-12-17']);
+      service.startBackfill('KOSDAQ', '2026-12-14', '2026-12-14');
+      await vi.waitFor(() => expect(service.backfillStatus().state).toBe('FAILED'));
+      expect(service.backfillStatus().cursorDate).toBe('2026-12-14');
+
+      service.startBackfill('KOSDAQ', '2026-12-17', '2026-12-17');
+      await vi.waitFor(() => expect(service.backfillStatus().state).toBe('FAILED'));
+      expect(service.backfillStatus().cursorDate).toBe('2026-12-17');
+    } finally {
+      database.close();
+    }
+  });
+
   it('하루짜리 기간은 한 점만 있어도 커버하며 수익률 가용성은 결과 계층에 맡긴다', async () => {
     const database = openDatabase(':memory:');
     const service = new BenchmarkService({

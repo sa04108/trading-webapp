@@ -110,7 +110,7 @@ it("KRX 게시 대기 원문의 네트워크 재시도 시각은 다시 조회�
   } finally { database.close(); }
 });
 
-it("2014~2015년 공식 휴장일의 빈 원문은 재수집 없이 재사용한다", async () => {
+it("2010~2015년 공식 휴장일의 빈 원문은 재수집 없이 재사용한다", async () => {
   const database = openDatabase(":memory:");
   const store = new SqliteKrxRawSnapshotStore(database.db);
   const fetchImpl = vi.fn(async () => krxJsonResponse(krxEnvelope([])));
@@ -120,7 +120,10 @@ it("2014~2015년 공식 휴장일의 빈 원문은 재수집 없이 재사용한
     requestPolicy: new SqliteProviderRequestPolicy(database.sqlite),
   });
   try {
-    for (const date of ["2014-06-21", "2014-11-29", "2014-06-04", "2015-08-14"]) {
+    for (const date of [
+      "2010-06-02", "2011-12-30", "2012-04-11", "2013-06-22", "2013-10-09",
+      "2014-06-21", "2014-11-29", "2014-06-04", "2015-08-14",
+    ]) {
       store.put({ namespace: config.baseUrl, endpoint: "/svc/apis/sto/stk_bydd_trd", basDd: date.replaceAll("-", "") }, krxEnvelope([]), 1);
       await expect(source.fetchDailyTrades("KOSPI", date)).resolves.toEqual([]);
     }
@@ -132,7 +135,7 @@ it("2014~2015년 공식 휴장일의 빈 원문은 재수집 없이 재사용한
 it.each([true, false])("달력 미확보의 빈 응답은 게시 대기나 반복 수집으로 바꾸지 않는다 (저장 원문: %s)", async (cached) => {
   const database = openDatabase(":memory:");
   const store = new SqliteKrxRawSnapshotStore(database.db);
-  const key = { namespace: config.baseUrl, endpoint: "/svc/apis/sto/stk_bydd_trd", basDd: "20130603" };
+  const key = { namespace: config.baseUrl, endpoint: "/svc/apis/sto/stk_bydd_trd", basDd: "20090603" };
   if (cached) store.put(key, krxEnvelope([]), 1);
   const fetchImpl = vi.fn(async () => krxJsonResponse(krxEnvelope([])));
   const source = createKrxHistoricalUniverseSource(config, clock, logger, {
@@ -142,7 +145,7 @@ it.each([true, false])("달력 미확보의 빈 응답은 게시 대기나 반�
   });
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
-      await expect(source.fetchDailyTrades("KOSPI", "2013-06-03")).rejects.toMatchObject({
+      await expect(source.fetchDailyTrades("KOSPI", "2009-06-03")).rejects.toMatchObject({
         reason: "BLOCKED_SOURCE_REQUIREMENT",
         evidence: expect.stringContaining("KRX_CALENDAR_UNAVAILABLE:"),
       });
