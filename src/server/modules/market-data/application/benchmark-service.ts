@@ -22,6 +22,7 @@ import type { Logger } from "../../../shared/logger.js";
 import {
   addCalendarDays,
   isWeekendDate,
+  kstDateOf,
 } from "../../../../runtime/modules/market-data/domain/kst-date.js";
 import {
   KrxNotConfiguredError,
@@ -52,6 +53,14 @@ function isCryptoBenchmarkId(
   benchmarkId: BenchmarkId,
 ): benchmarkId is CryptoBenchmarkId {
   return BENCHMARK_SOURCES[benchmarkId] === "UPBIT_PUBLIC_API";
+}
+
+function isKrxEmptyPendingError(error: unknown): boolean {
+  return (
+    error instanceof ProviderRequestBlockedError &&
+    error.reason === "PENDING_PUBLICATION" &&
+    error.evidence.startsWith("KRX_EMPTY_PENDING:")
+  );
 }
 
 interface DateRange {
@@ -413,6 +422,8 @@ export class BenchmarkService {
         return;
       }
 
+      const todayKst = kstDateOf(this.deps.clock.now());
+      const yesterdayKst = addCalendarDays(todayKst, -1);
       const existingDates = new Set(
         this.list(benchmarkId, from, to).map(({ date }) => date),
       );
@@ -421,7 +432,32 @@ export class BenchmarkService {
       for (let date = from; date <= to; date = addCalendarDays(date, 1)) {
         if (this.stopRequested) { this.finishCancelled(); return; }
         this.backfill.cursorDate = date;
-        if (!isWeekendDate(date) && !existingDates.has(date)) await this.syncDate(benchmarkId, date);
+        if (!isWeekendDate(date) && !existingDates.has(date)) {
+          try {
+            await this.syncDate(benchmarkId, date);
+          } catch (error) {
+            // KST 기준 어제·오늘의 KRX 미게시 빈 응답은 커버리지를 남기지 않고 건너뛰어
+            // 이후 게시 시 다시 수집할 수 있게 유지하면서 백필을 완료한다.
+            if (
+              !isKrxEmptyPendingError(error) ||
+              date < yesterdayKst ||
+              date > todayKst
+            ) {
+              throw error;
+            }
+            this.deps.logger.info(
+              {
+                module: "market-data",
+                event: "benchmark.backfill-skipped-pending",
+                benchmarkId,
+                from,
+                to,
+                date,
+              },
+              "어제·오늘 날짜의 KRX 미게시 빈 응답을 건너뛰고 백필을 계속한다",
+            );
+          }
+        }
         completed++;
         this.updateJob(this.stopRequested ? "CANCELLING" : "RUNNING", completed, total, date);
       }
@@ -439,8 +475,7 @@ export class BenchmarkService {
       if (this.stopRequested) { this.finishCancelled(); return; }
       const originalMessage = error instanceof Error ? error.message : String(error);
       const cursorDate = this.backfill.cursorDate;
-      const pendingEmpty = error instanceof ProviderRequestBlockedError &&
-        error.reason === "PENDING_PUBLICATION" && error.evidence.startsWith("KRX_EMPTY_PENDING:");
+      const pendingEmpty = isKrxEmptyPendingError(error);
       const explanation = pendingEmpty
         ? "KRX 응답이 비어 있어 수집을 중단했습니다. 미게시로 추정한 상태이며 실제 미게시 여부는 확인되지 않았습니다. 자동으로 수집 중인 상태가 아니므로 이후 다시 동기화해 주세요.\n"
         : "";
