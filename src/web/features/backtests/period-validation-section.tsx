@@ -1,4 +1,11 @@
-import { summarizeValidationOos } from "./period-validation-summary";
+import {
+  LOW_SAMPLE_TRADE_THRESHOLD,
+  normalizeReturnPct,
+  periodInclusiveDays,
+  summarizeValidationComparison,
+  WFE_MIN_IS_ANNUAL_RETURN_PCT,
+  type WfeUnavailableReason,
+} from "./period-validation-summary";
 import { isRefreshRequired, useBacktestRefresh } from "./backtest-refresh-dialog";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -162,6 +169,28 @@ function TrialLink({
   );
 }
 
+/** 부호가 필요한 일반 수치(예: ΔSharpe)를 포맷한다. */
+function formatSignedNumber(value: number | null | undefined, digits = 2): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  const sign = value > 0 ? "+" : "";
+  return `${sign}${value.toFixed(digits)}`;
+}
+
+function formatWfe(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  return `${value.toFixed(1)}%`;
+}
+
+function wfeUnavailableMessage(reason: WfeUnavailableReason | null): string | null {
+  if (reason === "IS_RETURN_TOO_LOW") {
+    return `IS 수익률이 연환산 ${WFE_MIN_IS_ANNUAL_RETURN_PCT}% 미만(손실·보합 포함)이라 유지율을 계산하지 않습니다.`;
+  }
+  if (reason === "OOS_TOTAL_LOSS") {
+    return "OOS 전액 손실로 로그 유지율을 계산할 수 없습니다.";
+  }
+  return null;
+}
+
 export function ValidationResult({
   experiment,
   specs,
@@ -194,9 +223,11 @@ export function ValidationResult({
   const completed = experiment.trials.filter(
     (trial) => trial.status === "COMPLETED",
   ).length;
-  const summary = summarizeValidationOos(experiment.trials);
+  const summary = summarizeValidationComparison(experiment);
   const optimization = getValidationOptimization(experiment.config);
   const notEvaluated = experiment.trials.filter((trial) => trial.status === "NOT_EVALUATED").length;
+  const statLabel = summary.isWalkForward ? " 중앙값" : "";
+  const scaleTitle = `${summary.scale.label}(${summary.scale.code})`;
   return (
     <Card>
       <CardHeader>
@@ -252,8 +283,61 @@ export function ValidationResult({
           </Alert>
         ) : null}
         <div className="space-y-1 text-sm">
-          <p>{optimization ? "선택 전략" : "원본 설정"} OOS 평가 {summary.evaluated}/{experiment.plan.folds.length}회{optimization ? ` · 후보가 없어 미평가 ${summary.notEvaluated}회` : ""}</p>
-          <p>평균 수익률 {summary.mean === null ? "—" : formatSignedPct(summary.mean)} · 수익률 표준편차 {summary.standardDeviation === null ? "—" : `${formatNumber(summary.standardDeviation)}%p`} <InfoHint label="수익률 표준편차 설명">평가된 회차의 수익률로 모집단 표준편차를 계산합니다. 평가된 회차가 두 개 미만이면 —로 표시합니다.</InfoHint> · 수익 회차 {summary.profitable}/{summary.evaluated}회 · 최악 회차 {summary.worst === null ? "—" : formatSignedPct(summary.worst)}</p>
+          <p>
+            {optimization ? "선택 전략" : "원본 설정"} OOS 평가 {summary.evaluated}/{summary.foldCount}회
+            {optimization ? ` · 후보가 없어 미평가 ${summary.notEvaluated}회` : ""} · 비교 기준: {scaleTitle}{" "}
+            <InfoHint label="환산 수익률 기준 설명">
+              실험 내 최단 구간({summary.scale.minDays}일)을 기준으로 모든 IS·OOS 구간을 같은 단위로 환산해 비교합니다. 365일 이상은 연환산(CAGR), 28~364일은 월환산(CMGR), 28일 미만은 일환산(CDGR)을 사용합니다.
+            </InfoHint>
+          </p>
+          <p>
+            IS → OOS {summary.scale.label}{statLabel}{" "}
+            <span className={pnlClass(summary.isNormalizedReturnMedian)}>
+              {summary.isNormalizedReturnMedian === null ? "—" : formatSignedPct(summary.isNormalizedReturnMedian)}
+            </span>{" "}
+            →{" "}
+            <span className={pnlClass(summary.oosNormalizedReturnMedian)}>
+              {summary.oosNormalizedReturnMedian === null ? "—" : formatSignedPct(summary.oosNormalizedReturnMedian)}
+            </span>
+            {" · "}유지율(WFE){statLabel} {formatWfe(summary.wfeMedian)}{" "}
+            <InfoHint label="유지율(WFE) 설명">
+              일평균 로그수익률 기준 OOS ÷ IS 비율입니다. 연·월·일 환산 단위와 무관하게 동일하며, IS 수익률이 연환산 {WFE_MIN_IS_ANNUAL_RETURN_PCT}% 미만이거나 OOS 전액 손실인 회차는 제외합니다.
+            </InfoHint>
+            {" · "}IS → OOS Sharpe{statLabel}{" "}
+            {summary.isSharpeMedian === null ? "—" : formatNumber(summary.isSharpeMedian)} →{" "}
+            <span className={sharpeClass(summary.oosSharpeMedian)}>
+              {summary.oosSharpeMedian === null ? "—" : formatNumber(summary.oosSharpeMedian)}
+            </span>
+            {summary.sharpeDeltaMedian !== null ? (
+              <span className={`ml-1 ${pnlClass(summary.sharpeDeltaMedian)}`}>
+                ({formatSignedNumber(summary.sharpeDeltaMedian)})
+              </span>
+            ) : null}
+          </p>
+          <p>
+            OOS {summary.scale.label} 표준편차{" "}
+            {summary.oosNormalizedReturnStd === null ? "—" : `${formatNumber(summary.oosNormalizedReturnStd)}%p`}{" "}
+            <InfoHint label="환산 수익률 표준편차 설명">
+              평가된 회차의 {summary.scale.label} 수익률로 모집단 표준편차를 계산합니다. 평가된 회차가 두 개 미만이면 —로 표시합니다.
+            </InfoHint>
+            {" · "}수익 회차 {summary.profitable}/{summary.evaluated}회 · 최악 회차{" "}
+            {summary.worstOosNormalizedReturn === null ? "—" : formatSignedPct(summary.worstOosNormalizedReturn)}
+          </p>
+          {optimization ? (
+            <p>
+              고정 전략 대비: 우위 {summary.baselineComparison.outperformed}/{summary.baselineComparison.compared}회 ·{" "}
+              {summary.scale.label} 차이{statLabel}{" "}
+              <span className={pnlClass(summary.baselineComparison.returnDiffMedian)}>
+                {summary.baselineComparison.returnDiffMedian === null
+                  ? "—"
+                  : formatSignedPct(summary.baselineComparison.returnDiffMedian)}
+              </span>
+              {" · "}Sharpe 차이{statLabel}{" "}
+              <span className={pnlClass(summary.baselineComparison.sharpeDiffMedian)}>
+                {formatSignedNumber(summary.baselineComparison.sharpeDiffMedian)}
+              </span>
+            </p>
+          ) : null}
           {experiment.status === "COMPLETED" && summary.evaluated === 0 ? <p>평가된 OOS가 없습니다.</p> : null}
           <p className="text-muted-foreground">평가된 회차 기준이며, 전체 기간의 연속 운용 성과가 아닙니다.</p>
         </div>
@@ -262,35 +346,24 @@ export function ValidationResult({
             <TableRow>
               <TableHead>회차 / 기간</TableHead>
               <TableHead>{optimization ? "선택 매개변수" : "매개변수"}</TableHead>
-              <TableHead>IS 수익률</TableHead>
-              <TableHead>OOS 수익률</TableHead>
-              <TableHead>OOS CAGR</TableHead>
+              <TableHead>IS {summary.scale.label}</TableHead>
+              <TableHead>OOS {summary.scale.label}</TableHead>
+              <TableHead>유지율(WFE)</TableHead>
+              <TableHead>IS → OOS Sharpe</TableHead>
               <TableHead>OOS MDD</TableHead>
-              <TableHead>OOS Sharpe</TableHead>
               <TableHead>OOS 매도 체결</TableHead>
               {optimization ? (
-                <TableHead>고정 전략 OOS</TableHead>
+                <TableHead>고정 OOS {summary.scale.label}</TableHead>
               ) : null}
             </TableRow>
           </TableHeader>
           <TableBody>
-            {experiment.plan.folds.map((fold) => {
-              const trials = experiment.trials.filter(
-                (trial) => trial.fold === fold.ordinal,
-              );
-              const test = trials.find((trial) => trial.role === "OOS");
-              const train = trials.find(
-                (trial) =>
-                  trial.role === "TRAIN" &&
-                  trial.candidate ===
-                    (!optimization
-                      ? 0
-                      : test?.candidate),
-              );
+            {summary.folds.map((row) => {
+              const { fold, train, oos: test, baseline } = row;
+              const trainMetrics = train?.status === "COMPLETED" ? train.metrics : null;
               const testMetrics = test?.status === "COMPLETED" ? test.metrics : null;
-              const baseline = trials.find(
-                (trial) => trial.role === "BASELINE",
-              );
+              const baselineMetrics = baseline?.status === "COMPLETED" ? baseline.metrics : null;
+              const wfeHint = wfeUnavailableMessage(row.wfe.reason);
               return (
                 <TableRow key={fold.ordinal}>
                   <TableCell className="whitespace-nowrap">
@@ -307,37 +380,88 @@ export function ValidationResult({
                       specs,
                     )}
                   </TableCell>
-                  <TableCell className={pnlClass(train?.metrics?.totalReturnPct)}>
+                  <TableCell className={pnlClass(row.isNormalizedReturnPct)}>
                     <TrialLink trial={train} mode={mode}>
-                      {formatSignedPct(train?.metrics?.totalReturnPct ?? null)}
+                      {row.isNormalizedReturnPct === null ? "—" : formatSignedPct(row.isNormalizedReturnPct)}
                     </TrialLink>
+                    {trainMetrics ? (
+                      <div className="text-xs text-muted-foreground">
+                        총 {formatSignedPct(trainMetrics.totalReturnPct)}
+                        {row.isDays !== null ? ` · ${row.isDays}일` : ""}
+                      </div>
+                    ) : null}
                   </TableCell>
-                  <TableCell className={pnlClass(testMetrics?.totalReturnPct)}>
+                  <TableCell className={pnlClass(row.oosNormalizedReturnPct)}>
                     <TrialLink trial={test} mode={mode}>
                       {testMetrics
-                        ? formatSignedPct(testMetrics.totalReturnPct)
+                        ? row.oosNormalizedReturnPct === null
+                          ? "—"
+                          : formatSignedPct(row.oosNormalizedReturnPct)
                         : test?.skipReason === "NO_ELIGIBLE_CANDIDATE"
                           ? "미평가 (선택 후보 없음)"
                           : STATUS_LABELS[test?.status ?? "PENDING"] || "—"}
                     </TrialLink>
+                    {testMetrics ? (
+                      <div className="text-xs text-muted-foreground">
+                        총 {formatSignedPct(testMetrics.totalReturnPct)}
+                        {row.oosDays !== null ? ` · ${row.oosDays}일` : ""}
+                      </div>
+                    ) : null}
                   </TableCell>
-                  <TableCell className={pnlClass(testMetrics?.cagrPct)}>
-                    {formatSignedPct(testMetrics?.cagrPct ?? null)}
+                  <TableCell className={row.wfe.valuePct !== null && row.wfe.valuePct < 0 ? "text-loss" : ""}>
+                    {formatWfe(row.wfe.valuePct)}
+                    {wfeHint ? (
+                      <InfoHint label={`${fold.ordinal + 1}회차 유지율 제외 사유`} className="ml-1">
+                        {wfeHint}
+                      </InfoHint>
+                    ) : null}
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap">
+                    {row.isSharpe === null && row.oosSharpe === null ? (
+                      "—"
+                    ) : (
+                      <>
+                        <span>
+                          {row.isSharpe === null ? "—" : formatNumber(row.isSharpe)} →{" "}
+                          <span className={sharpeClass(row.oosSharpe)}>
+                            {row.oosSharpe === null ? "—" : formatNumber(row.oosSharpe)}
+                          </span>
+                        </span>
+                        {row.sharpeDelta !== null ? (
+                          <div className={`text-xs ${pnlClass(row.sharpeDelta)}`}>
+                            {formatSignedNumber(row.sharpeDelta)}
+                          </div>
+                        ) : null}
+                      </>
+                    )}
                   </TableCell>
                   <TableCell className={pnlClass(testMetrics?.maxDrawdownPct)}>
                     {formatSignedPct(testMetrics?.maxDrawdownPct ?? null)}
                   </TableCell>
-                  <TableCell className={sharpeClass(testMetrics?.sharpe)}>
-                    {formatNumber(testMetrics?.sharpe ?? null)}
+                  <TableCell>
+                    {testMetrics?.tradeCount ?? "-"}
+                    {row.lowOosSample ? (
+                      <div className="text-xs text-muted-foreground">
+                        체결 적음{" "}
+                        <InfoHint label={`${fold.ordinal + 1}회차 OOS 체결 수 부족 안내`}>
+                          매도 체결이 {LOW_SAMPLE_TRADE_THRESHOLD}건 미만이라 환산수익률과 Sharpe의 표본 신뢰도가 낮을 수 있습니다.
+                        </InfoHint>
+                      </div>
+                    ) : null}
                   </TableCell>
-                  <TableCell>{testMetrics?.tradeCount ?? "-"}</TableCell>
                   {optimization ? (
-                    <TableCell>
+                    <TableCell className={pnlClass(row.baselineNormalizedReturnPct)}>
                       <TrialLink trial={baseline} mode={mode}>
-                        {formatSignedPct(
-                          baseline?.metrics?.totalReturnPct ?? null,
-                        )}
+                        {row.baselineNormalizedReturnPct === null
+                          ? "—"
+                          : formatSignedPct(row.baselineNormalizedReturnPct)}
                       </TrialLink>
+                      {baselineMetrics ? (
+                        <div className="text-xs text-muted-foreground">
+                          총 {formatSignedPct(baselineMetrics.totalReturnPct)}
+                          {row.oosDays !== null ? ` · ${row.oosDays}일` : ""}
+                        </div>
+                      ) : null}
                     </TableCell>
                   ) : null}
                 </TableRow>
@@ -356,15 +480,25 @@ export function ValidationResult({
                 <TableHead>매개변수</TableHead>
                 <TableHead>상태 / 결과</TableHead>
                 {optimization ? <TableHead>후보 선택 조건</TableHead> : null}
-                <TableHead>수익률</TableHead>
-                <TableHead>CAGR</TableHead>
+                <TableHead>총수익률</TableHead>
+                <TableHead>{summary.scale.label}</TableHead>
                 <TableHead>MDD</TableHead>
                 <TableHead>Sharpe</TableHead>
                 <TableHead>매도 체결</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {experiment.trials.map((trial) => (
+              {experiment.trials.map((trial) => {
+                const trialDays = periodInclusiveDays(trial.period);
+                const trialNormalized =
+                  trial.status === "NOT_EVALUATED"
+                    ? null
+                    : normalizeReturnPct(
+                        trial.metrics?.totalReturnPct,
+                        trialDays,
+                        summary.scale.unitDays,
+                      );
+                return (
                 <TableRow key={trial.id}>
                   <TableCell>
                     {trial.fold + 1} /{" "}
@@ -397,7 +531,7 @@ export function ValidationResult({
                     {formatSignedPct(trial.status === "NOT_EVALUATED" ? null : trial.metrics?.totalReturnPct ?? null)}
                   </TableCell>
                   <TableCell>
-                    {formatSignedPct((trial.status === "NOT_EVALUATED" ? null : trial.metrics?.cagrPct) ?? null)}
+                    {trialNormalized === null ? "—" : formatSignedPct(trialNormalized)}
                   </TableCell>
                   <TableCell>
                     {formatSignedPct((trial.status === "NOT_EVALUATED" ? null : trial.metrics?.maxDrawdownPct) ?? null)}
@@ -407,7 +541,8 @@ export function ValidationResult({
                   </TableCell>
                   <TableCell>{trial.status === "NOT_EVALUATED" ? "—" : trial.metrics?.tradeCount ?? "—"}</TableCell>
                 </TableRow>
-              ))}
+                );
+              })}
             </TableBody>
           </Table>
         </details>
