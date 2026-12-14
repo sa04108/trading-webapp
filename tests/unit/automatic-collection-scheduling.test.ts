@@ -179,7 +179,7 @@ it('공식 달력이 보강된 KRX 미확보 요청만 원 요청 범위로 다�
     { job: 'new', input: { kind: 'SELECTION' as const, dates: ['2014-11-29'] }, error: error('2014-11-29', 'BLOCKED_SOURCE_REQUIREMENT', 'KRX_CALENDAR_UNAVAILABLE'), resume: true, status: 'BLOCKED' },
     { job: 'index', input: { kind: 'MARKET_INDEX' as const, from: '2014-11-28', to: '2014-11-30', tradeFrom: '2014-11-28', minimumBars: 1 }, error: error('2014-11-29'), resume: true, status: 'QUEUED' },
     { job: 'outside', input: { kind: 'MARKET' as const, dates: ['2014-11-28'] }, error: error('2014-11-29'), resume: false, status: 'QUEUED' },
-    { job: 'unknown', input: { kind: 'MARKET' as const, dates: ['2013-11-29'] }, error: error('2013-11-29'), resume: false, status: 'QUEUED' },
+    { job: 'unknown', input: { kind: 'MARKET' as const, dates: ['2009-11-29'] }, error: error('2009-11-29'), resume: false, status: 'QUEUED' },
     { job: 'open', input: { kind: 'MARKET' as const, dates: ['2014-11-29', '2014-12-01'] }, error: error('2014-11-29', 'PENDING_PUBLICATION', 'KRX_EMPTY_PENDING', 'OPEN'), resume: false, status: 'QUEUED' },
     { job: 'backoff', input: { kind: 'SELECTION' as const, dates: ['2014-11-29', '2014-12-01'] }, error: error('2014-11-29', 'RETRY_BACKOFF'), resume: false, status: 'QUEUED' },
     { job: 'malformed', input: { kind: 'MARKET' as const, dates: ['2014-11-29', '2014-12-02'] }, error: `PENDING_PUBLICATION: ${key('2014-11-29')} (KRX_EMPTY_PENDING:{)`, resume: false, status: 'QUEUED' },
