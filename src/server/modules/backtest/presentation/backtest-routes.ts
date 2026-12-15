@@ -98,8 +98,11 @@ import {
 } from "../../../../runtime/modules/backtest/application/backtest-preparation-orchestrator.js";
 import { backtestPreparationRequestHash } from "../../../../runtime/modules/backtest/application/backtest-preparation-plan.js";
 import {
+  buildFinancialExecutionWindows,
   delistedEventsToTsMsBySymbol,
-  financialFactCutoffsFromCoverage,
+  executableSymbolsInWindows,
+  nonTradingDaysToSymbolsByTsMs,
+  tradingDatesToTsMs,
 } from "../../../../runtime/modules/backtest/application/backtest-financial-execution-window.js";
 import { findIncompleteFundamentalCheckpointsFromCoverage } from "../../../../runtime/modules/backtest/application/backtest-financial-data-readiness.js";
 
@@ -597,7 +600,7 @@ export function registerBacktestRoutes(
       return null;
     }
 
-    const factCutoffs = financialFactCutoffsFromCoverage({
+    const executionWindows = buildFinancialExecutionWindows({
       period: sourceRequest.period,
       schedule,
       delistedTsMsBySymbol: delistedEventsToTsMsBySymbol(
@@ -606,7 +609,23 @@ export function registerBacktestRoutes(
           sourceRequest.period.to,
         ),
       ),
-      candles: candleCoverage,
+    });
+    const factCutoffs = candleCoverage.getLastTsInWindows(executionWindows);
+    const expectedExecutionSymbols = executableSymbolsInWindows({
+      windows: executionWindows,
+      marketTradingTsMs: tradingDatesToTsMs(
+        symbolMaster.tradingDaysBetween(
+          sourceRequest.period.from,
+          sourceRequest.period.to,
+        ),
+      ),
+      nonTradingSymbolsByTsMs: nonTradingDaysToSymbolsByTsMs(
+        symbolMaster.nonTradingDaysBetween(
+          sourceRequest.period.from,
+          sourceRequest.period.to,
+          resolved.unionSymbols,
+        ),
+      ),
     });
     const codesWithFundamentals =
       financialFacts.symbolsWithFinancialFacts(factCutoffs);
@@ -615,7 +634,7 @@ export function registerBacktestRoutes(
       sourceStrategy.dataRequirements?.fundamentalFields === undefined) {
       const incomplete =
         sourceStrategy.dataRequirements?.fundamentalsReady === undefined
-          ? resolved.unionSymbols.filter(
+          ? expectedExecutionSymbols.filter(
               (code) => !codesWithFundamentals.has(code),
             )
           : await findIncompleteFundamentalCheckpointsFromCoverage({

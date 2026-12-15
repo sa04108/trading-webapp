@@ -29,6 +29,86 @@ export function delistedEventsToTsMsBySymbol(
   return result;
 }
 
+/** ISO 거래일 목록을 오름차순 UTC 자정 타임스탬프 배열로 변환한다. */
+export function tradingDatesToTsMs(
+  dates: readonly string[],
+): readonly number[] {
+  const result: number[] = [];
+  for (const date of dates) {
+    const tsMs = Date.parse(`${date}T00:00:00Z`);
+    if (Number.isFinite(tsMs)) result.push(tsMs);
+  }
+  return result.sort((left, right) => left - right);
+}
+
+/** 거래불가일 행을 UTC 자정 타임스탬프별 종목 집합으로 묶는다. */
+export function nonTradingDaysToSymbolsByTsMs(
+  rows: readonly {
+    readonly date: string;
+    readonly shortCode: string;
+  }[],
+): ReadonlyMap<number, ReadonlySet<string>> {
+  const result = new Map<number, Set<string>>();
+  for (const row of rows) {
+    const tsMs = Date.parse(`${row.date}T00:00:00Z`);
+    if (!Number.isFinite(tsMs)) continue;
+    const set = result.get(tsMs) ?? new Set<string>();
+    set.add(row.shortCode);
+    result.set(tsMs, set);
+  }
+  return result;
+}
+
+/**
+ * 실행 창 안에 실제 거래 가능한 시장 거래일(거래불가일 제외)이 하나 이상 있는 종목만 추린다.
+ * 말단 휴장일 리밸런스(예: 종료일이 신정·주말)나 편입 구간 전체 거래정지처럼 엔진이
+ * 실제로 실행할 봉이 없는 종목을 일봉 결손으로 오인하지 않도록 한다.
+ */
+export function executableSymbolsInWindows(input: {
+  readonly windows: FinancialExecutionWindows;
+  readonly marketTradingTsMs: readonly number[];
+  readonly nonTradingSymbolsByTsMs?: ReadonlyMap<number, ReadonlySet<string>>;
+}): readonly string[] {
+  if (input.marketTradingTsMs.length === 0) return [];
+  const result: string[] = [];
+  for (const [symbol, symbolWindows] of input.windows) {
+    if (
+      hasExecutableTradingDay(
+        symbol,
+        symbolWindows,
+        input.marketTradingTsMs,
+        input.nonTradingSymbolsByTsMs,
+      )
+    ) {
+      result.push(symbol);
+    }
+  }
+  return result;
+}
+
+function hasExecutableTradingDay(
+  symbol: string,
+  windows: readonly CandleTimeWindow[],
+  marketTradingTsMs: readonly number[],
+  nonTradingSymbolsByTsMs?: ReadonlyMap<number, ReadonlySet<string>>,
+): boolean {
+  for (const window of windows) {
+    let low = 0;
+    let high = marketTradingTsMs.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (marketTradingTsMs[middle]! < window.fromTsMs) low = middle + 1;
+      else high = middle;
+    }
+    for (let index = low; index < marketTradingTsMs.length; index += 1) {
+      const tsMs = marketTradingTsMs[index]!;
+      if (tsMs > window.toTsMs) break;
+      if (nonTradingSymbolsByTsMs?.get(tsMs)?.has(symbol) !== true) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * 엔진과 같은 멤버십 활성화·최초 폐지 규칙으로 종목별 실행 창을 만든다.
  * 첫 schedule entry는 엔진처럼 첫 activation 전에도 활성으로 보되 결과 기간 밖은 자른다.

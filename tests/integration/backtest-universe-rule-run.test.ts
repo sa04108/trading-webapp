@@ -934,6 +934,64 @@ describe('상장폐지 종목 청산 (Task 10 워커 배선)', () => {
   );
 
   it(
+    '말단 휴장일 리밸런스에만 편입된 종목이 있어도 워커가 일봉 결손으로 중단하지 않는다',
+    { timeout: 90_000 },
+    async ({ ctx, cookie, prepare }) => {
+      const tradingDates = [
+        '2024-11-29', '2024-12-02', '2024-12-03', '2024-12-04',
+        '2024-12-05', '2024-12-06', '2024-12-30',
+      ];
+      registerSymbols(ctx.container, 'KR', ['005930', '018290']);
+      seedDailyBars(ctx.container.database.db, tradingDates.flatMap((date) => [
+        { symbol: '005930', market: 'KR' as const, timeframe: '1d' as const, tsMs: Date.parse(`${date}T00:00:00Z`), open: 100, high: 110, low: 95, close: 105, volume: 1_000 },
+        { symbol: '018290', market: 'KR' as const, timeframe: '1d' as const, tsMs: Date.parse(`${date}T00:00:00Z`), open: 200, high: 210, low: 195, close: 205, volume: 1_000 },
+      ]));
+      // 2024-12-01 리밸런스(effective 2024-11-29)에는 005930이 1위, 2025-01-01 휴장일 리밸런스(effective 2024-12-30)에만 018290이 1위로 편입된다.
+      seedSymbolMasterUniverse(ctx.container, tradingDates, [
+        { standardCode: 'KR7005930003', shortCode: '005930', name: '삼성전자', market: 'KOSPI', marketCapKrw: '900' },
+        { standardCode: 'KR7018290007', shortCode: '018290', name: '브이티', market: 'KOSDAQ', marketCapKrw: '100' },
+      ], [{ startDate: '2024-11-29', endDate: '2025-01-01' }]);
+      ctx.container.database.sqlite.prepare(
+        "UPDATE data.symbol_master_market_caps SET market_cap_krw = CASE standard_code WHEN 'KR7018290007' THEN '900' ELSE '100' END WHERE date = '2024-12-30'",
+      ).run();
+      ctx.container.database.sqlite.prepare(
+        "UPDATE data.daily_selection_metrics SET market_cap_krw = CASE standard_code WHEN 'KR7018290007' THEN '900' ELSE '100' END WHERE date = '2024-12-30'",
+      ).run();
+      await seedCorporateActionCoverage(ctx.container, ['005930', '018290'], yearRange(2024, 2025));
+
+      const request: BacktestRequest = {
+        ...buildRequest(1),
+        period: { from: '2024-12-01', to: '2025-01-01' },
+        universeRule: {
+          markets: ['KOSPI', 'KOSDAQ'],
+          stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 1 }],
+          rebalanceInterval: { unit: 'MONTH', value: 1 },
+        },
+      };
+      await prepare(request);
+      const created = await ctx.app.inject({
+        method: 'POST',
+        url: '/api/v1/backtests',
+        cookies: { session: cookie },
+        payload: request,
+      });
+      expect(created.statusCode).toBe(201);
+      const jobId = (created.json().job as { id: string }).id;
+
+      await ctx.startAgent();
+      await waitFor(() => {
+        const job = ctx.container.jobQueue.getJob(jobId);
+        return job !== null && ctx.container.jobQueue.isTerminal(job.status);
+      }, 60_000);
+
+      const job = ctx.container.jobQueue.getJob(jobId)!;
+      expect(job.error).toBeNull();
+      expect(job.status).toBe('COMPLETED');
+      expect(ctx.container.resultsService.getRun(jobId)).not.toBeNull();
+    },
+  );
+
+  it(
     '상장폐지 종목이 마지막 거래 가능 봉 종가로 청산된다',
     { timeout: 90_000 },
     async ({ ctx, cookie, prepare }) => {
