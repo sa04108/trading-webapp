@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildFinancialExecutionWindows,
+  executableSymbolsInWindows,
   financialFactCutoffsFromCandles,
+  nonTradingDaysToSymbolsByTsMs,
+  tradingDatesToTsMs,
 } from '../../src/runtime/modules/backtest/application/backtest-financial-execution-window.js';
 import type { Candle } from '../../src/runtime/modules/market-data/domain/candle.js';
 
@@ -76,5 +79,27 @@ describe('financial execution window', () => {
       delistedTsMsBySymbol: new Map([['A', [midnight('2025-01-07')]]]),
       candles: [candle('A', '2025-01-06'), candle('A', '2025-01-08')],
     })).toEqual(new Map([['A', midnight('2025-01-06')]]));
+  });
+
+  it('말단 휴장일 리밸런스나 전 구간 거래불가 종목은 실행 가능 대상에서 제외한다', () => {
+    const windows = buildFinancialExecutionWindows({
+      period: { from: '2024-12-01', to: '2025-01-01' },
+      schedule: [
+        { rebalanceDate: '2024-12-01', symbols: ['A', 'C', 'D'] },
+        { rebalanceDate: '2025-01-01', symbols: ['B'] },
+      ],
+    });
+
+    const executable = executableSymbolsInWindows({
+      windows,
+      marketTradingTsMs: tradingDatesToTsMs(['2024-12-02', '2024-12-30']),
+      nonTradingSymbolsByTsMs: nonTradingDaysToSymbolsByTsMs([
+        { date: '2024-12-02', shortCode: 'C' },
+        { date: '2024-12-30', shortCode: 'C' },
+        { date: '2024-12-02', shortCode: 'D' },
+      ]),
+    });
+
+    expect(executable).toEqual(['A', 'D']);
   });
 });

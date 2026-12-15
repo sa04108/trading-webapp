@@ -21,7 +21,13 @@ import type { LegacyUniverseScheduleEntry, ResolvedUniverse } from "../../../../
 import type { BacktestUniversePreview } from "../../../../runtime/modules/backtest/application/backtest-preparation-orchestrator.js";
 import { assertSafePinnedScheduleIdentities, UnsafeBacktestSymbolIdentityError } from "../../../../runtime/modules/backtest/application/backtest-symbol-identity.js";
 import { financialCoverageGapMessage, findFinancialCoverageGap } from "../../../../runtime/modules/backtest/application/backtest-financial-coverage.js";
-import { delistedEventsToTsMsBySymbol, financialFactCutoffsFromCoverage } from "../../../../runtime/modules/backtest/application/backtest-financial-execution-window.js";
+import {
+  buildFinancialExecutionWindows,
+  delistedEventsToTsMsBySymbol,
+  executableSymbolsInWindows,
+  nonTradingDaysToSymbolsByTsMs,
+  tradingDatesToTsMs,
+} from "../../../../runtime/modules/backtest/application/backtest-financial-execution-window.js";
 import { findIncompleteFundamentalCheckpointsFromCoverage } from "../../../../runtime/modules/backtest/application/backtest-financial-data-readiness.js";
 
 export interface SubmissionValidationDeps {
@@ -495,15 +501,28 @@ export function createSubmissionValidator(deps: SubmissionValidationDeps) {
         message: financialCoverageGapMessage(gap),
       };
     }
-    const factCutoffs = financialFactCutoffsFromCoverage({
+    const executionWindows = buildFinancialExecutionWindows({
       period: body.period,
       schedule,
       delistedTsMsBySymbol: delistedEventsToTsMsBySymbol(
         symbolMaster.delistedEventsBetween(body.period.from, body.period.to),
       ),
-      candles: candleCoverage,
     });
-    const missingCutoffs = [...new Set(unionSymbols)].filter(
+    const factCutoffs = candleCoverage.getLastTsInWindows(executionWindows);
+    const expectedExecutionSymbols = executableSymbolsInWindows({
+      windows: executionWindows,
+      marketTradingTsMs: tradingDatesToTsMs(
+        symbolMaster.tradingDaysBetween(body.period.from, body.period.to),
+      ),
+      nonTradingSymbolsByTsMs: nonTradingDaysToSymbolsByTsMs(
+        symbolMaster.nonTradingDaysBetween(
+          body.period.from,
+          body.period.to,
+          unionSymbols,
+        ),
+      ),
+    });
+    const missingCutoffs = expectedExecutionSymbols.filter(
       (symbol) => !factCutoffs.has(symbol),
     );
     if (missingCutoffs.length > 0) {
@@ -523,7 +542,7 @@ export function createSubmissionValidator(deps: SubmissionValidationDeps) {
         ? (() => {
             const symbolsWithFacts =
               financialFacts.symbolsWithFinancialFacts(factCutoffs);
-            return unionSymbols.filter(
+            return expectedExecutionSymbols.filter(
               (symbol) => !symbolsWithFacts.has(symbol),
             );
           })()

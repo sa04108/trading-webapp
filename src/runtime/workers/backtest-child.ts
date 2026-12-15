@@ -89,7 +89,11 @@ import {
   financialCoverageGapMessage,
   findFinancialCoverageGap,
 } from "../modules/backtest/application/backtest-financial-coverage.js";
-import { financialFactCutoffsFromCandles, financialFactCutoffsFromCoverage } from "../modules/backtest/application/backtest-financial-execution-window.js";
+import {
+  buildFinancialExecutionWindows,
+  executableSymbolsInWindows,
+  financialFactCutoffsFromCandles,
+} from "../modules/backtest/application/backtest-financial-execution-window.js";
 import { findIncompleteFundamentalCheckpoints, findIncompleteFundamentalCheckpointsFromCoverage } from "../modules/backtest/application/backtest-financial-data-readiness.js";
 
 const cancellation = installCancellationHandlers();
@@ -581,20 +585,25 @@ async function main(input: { lease: AgentLease }): Promise<void> {
     //
     // 봉 시점별 컷오프는 두 경우 모두 엔진의 PitFactView 가 담당한다.
     const factRepository = new SqliteFactRepository(db);
+    const executionWindows = buildFinancialExecutionWindows({
+      period: request.period,
+      schedule,
+      delistedTsMsBySymbol,
+    });
     const financialCutoffBySymbol = streamCandles
-      ? financialFactCutoffsFromCoverage({
-          period: request.period,
-          schedule,
-          delistedTsMsBySymbol,
-          candles: coverage,
-        })
+      ? coverage.getLastTsInWindows(executionWindows)
       : financialFactCutoffsFromCandles({
           period: request.period,
           schedule,
           delistedTsMsBySymbol,
           candles: tradeCandles,
         });
-    const missingExecutionSymbols = unionSymbols.filter(
+    const expectedExecutionSymbols = executableSymbolsInWindows({
+      windows: executionWindows,
+      marketTradingTsMs,
+      nonTradingSymbolsByTsMs,
+    });
+    const missingExecutionSymbols = expectedExecutionSymbols.filter(
       (symbol) => !financialCutoffBySymbol.has(symbol),
     );
     if (missingExecutionSymbols.length > 0) {
@@ -604,7 +613,10 @@ async function main(input: { lease: AgentLease }): Promise<void> {
           "일봉과 유니버스 데이터를 다시 준비하세요.",
       );
     }
-    const lastExecutionTsMs = Math.max(...financialCutoffBySymbol.values());
+    const lastExecutionTsMs =
+      financialCutoffBySymbol.size > 0
+        ? Math.max(...financialCutoffBySymbol.values())
+        : Number.NEGATIVE_INFINITY;
     // 가격 전략은 고정된 유니버스와 봉만 사용하므로 재무 이력을 상주시킬 필요가 없다.
     // 자본변동은 아래 별도 질의로 계속 읽어 가격·수량 보정을 보존한다.
     const requiresFinancialFacts = strategyRequiresFinancialData(strategy);
@@ -780,7 +792,7 @@ async function main(input: { lease: AgentLease }): Promise<void> {
     // 필수 계정을 선언한 전략은 공시가 없는 종목을 각 평가 시점에 건너뛴다.
     // 실제 데이터 삭제·손상은 위의 manifest 검사와 데이터 revision pin이 확인한다.
     if (requiresFinancialFacts) {
-      const withoutFacts = unionSymbols.filter((s) => !symbolsWithFinancialFacts.has(s));
+      const withoutFacts = expectedExecutionSymbols.filter((s) => !symbolsWithFinancialFacts.has(s));
       if (withoutFacts.length > 0 && strategy.dataRequirements?.fundamentalFields === undefined) {
         throw new Error(
           "준비 완료 후 마지막 실행 봉까지 사용 가능한 재무 데이터가 사라진 종목이 있습니다: " +
