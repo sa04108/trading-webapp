@@ -102,6 +102,9 @@ export function createAgentCollectionRuntime(input: {
     clock,
     factCoverageStore,
     actionCoverageStore,
+    (symbol, year, consumer) => {
+      pendingFilings.markNormalized(symbol, year, consumer);
+    },
   );
   // KRX 과거 시점 조회 (설계 2026-08-03-krx-historical-universe). API 키 미설정이면
   // 어댑터가 포트 에러를 던지는 비활성 소스가 된다 — 다른 데이터 경로와 같은 패턴
@@ -270,10 +273,6 @@ export function createAgentCollectionRuntime(input: {
       }
       if (syncReport.stopReason === "ERROR")
         throw new Error(syncReport.failureMessage ?? "DART 수집 실패");
-      if (syncReport.stopReason === null) {
-        for (const symbol of request.symbols) for (let year = request.fromYear; year <= request.toYear; year += 1)
-          pendingFilings.markNormalized(symbol, year, request.kind === "ACTIONS" ? "ACTION" : "ALL");
-      }
     }
   };
   const collect = (request: AgentDataRequest, shouldStop: () => boolean,

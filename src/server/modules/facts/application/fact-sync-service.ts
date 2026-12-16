@@ -187,6 +187,11 @@ export class FactSyncService {
     private readonly clock: Clock,
     private readonly coverage: FactCoverageStore,
     private readonly actionCoverage: CorporateActionCoverageStore,
+    private readonly onYearNormalized?: (
+      symbol: string,
+      year: number,
+      consumer: "ALL" | "ACTION",
+    ) => void,
   ) {}
 
   /**
@@ -586,6 +591,13 @@ export class FactSyncService {
             currentActionGapDetails,
             coverageTimestamp,
           ), { itemCount: 1 });
+          // 연도별 정규화·커버리지 저장이 끝난 직후 보류 공시(PENDING_FILING)를 소비 범위만큼 해제한다.
+          // 백테스트·모의매매·자동매매 어느 경로에서 호출하든 같은 완료 경계를 유지한다.
+          this.onYearNormalized?.(
+            symbol,
+            year,
+            strategy.includeFinancials ? "ALL" : "ACTION",
+          );
           // 연도 저장·버전·coverage를 마친 뒤에만 다른 요청에 실행을 양보한다.
           await yieldToEventLoop();
         }
