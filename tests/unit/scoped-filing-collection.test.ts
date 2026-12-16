@@ -141,3 +141,82 @@ it('첨부정정의 본문 접수번호가 달라도 자본변동 수집을 완�
     expect(database.sqlite.prepare('SELECT * FROM dart_raw_api_snapshots ORDER BY code,endpoint,business_year,report_code,fs_div').all()).toEqual(rawBefore);
   } finally { await runtime.filingDiscovery.stop(); vi.restoreAllMocks(); database.close(); }
 });
+
+it('모의매매처럼 FactSyncService를 직접 호출해도 PENDING_FILING이 소비 범위만큼 해제된다', async () => {
+  const database = openDatabase(':memory:');
+  const now = Date.parse('2026-12-16T00:00:00Z');
+  const http = vi.spyOn(globalThis, 'fetch');
+  const runtime = createAgentCollectionRuntime({
+    database,
+    clock: { now: () => now },
+    logger: { info() {}, warn() {}, error() {}, debug() {} } as never,
+    auditLog: {} as never,
+    externalApiUsage: { quotaExceeded: () => false, recordCall() {} } as never,
+    config: {
+      dartApiKey: 'fixture',
+      dartBaseUrl: 'https://dart.test',
+      krxApiKey: null,
+      krxBaseUrl: 'https://krx.test',
+      krxApprovalExpiry: null,
+      krxDailyCallBudget: 100,
+    },
+  });
+  const snapshots = new SqliteDartRawSnapshotStore(database.db);
+  const symbol = '039490';
+  const receipt = '20261215000484';
+  try {
+    database.sqlite.prepare("INSERT INTO symbols(code,market,created_at_ms) VALUES(?,'KR',1)").run(symbol);
+    runtime.factCoverageStore.addCoveredYears(symbol, [2026], 1);
+    runtime.actionCoverageStore.addCoveredYears(symbol, [2026], 1);
+    database.sqlite.prepare(`INSERT INTO dart_discovered_filings
+      (identity,receipt_no,symbol,business_year,report_code,payload_json,discovered_at_ms,status)
+      VALUES(?,?,?,2026,'11012','{}',?,'PENDING')`).run(receipt, receipt, symbol, now);
+    database.sqlite.prepare(`INSERT INTO provider_input_issues
+      (id,symbol,business_year,report_code,reason,evidence)
+      VALUES(?,?,2026,'11012','PENDING_FILING',?)`).run(`dart-filing:${receipt}`, symbol, receipt);
+    for (const year of [2025, 2026]) {
+      const reports = year === 2025 ? ['11013', '11012', '11014', '11011'] as const : ['11013', '11012', '11014'] as const;
+      for (const reportCode of reports) {
+        snapshots.put({ symbol, endpoint: 'SHARE_STATUS', businessYear: year, reportCode, fsDiv: 'NONE' }, {
+          status: '000', list: [{ rcept_no: receipt, se: '보통주', istc_totqy: '1000', stlm_dt: `${year}.06.30` }],
+        }, now - 1000);
+        if (year !== 2026) continue;
+        snapshots.put({ symbol, endpoint: 'ISSUANCE_STATUS', businessYear: year, reportCode, fsDiv: 'NONE' }, { status: '013' }, now - 1000);
+        snapshots.put({ symbol, endpoint: 'FINANCIAL_STATEMENT', businessYear: year, reportCode, fsDiv: 'CFS' }, { status: '013' }, now - 1000);
+      }
+    }
+    new SqliteDartCorpCodeSnapshotStore(database.sqlite, 'https://dart.test').put(
+      '<result><list><corp_code>00296290</corp_code><stock_code>039490</stock_code></list></result>', now);
+    http.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      const endpoint = url.pathname.includes('fnltt') ? 'FINANCIAL_STATEMENT'
+        : url.pathname.includes('stockTotqy') ? 'SHARE_STATUS' : 'ISSUANCE_STATUS';
+      const payload = snapshots.get({
+        symbol, endpoint, businessYear: Number(url.searchParams.get('bsns_year')),
+        reportCode: url.searchParams.get('reprt_code') as '11012', fsDiv: endpoint === 'FINANCIAL_STATEMENT' ? 'CFS' : 'NONE',
+      })?.payload;
+      if (payload === undefined) throw new Error(`예상하지 않은 요청: ${url.pathname}`);
+      return Response.json(payload);
+    });
+
+    // 자본변동만 수집하는 경로(TradingDataPreparation.prepare -> syncCorporateActions)
+    expect(runtime.actionCoverageStore.getCoveredYears([symbol]).get(symbol)).toEqual([]);
+    const actionReport = await runtime.factSyncService.syncCorporateActions({
+      symbols: [symbol], fromYear: 2026, toYear: 2026, consolidated: true, mode: 'INCREMENTAL',
+    });
+    expect(actionReport.stopReason).toBeNull();
+    expect(database.sqlite.prepare('SELECT reason FROM provider_input_issues').get())
+      .toEqual({ reason: 'PENDING_FINANCIAL_FILING' });
+    expect(runtime.actionCoverageStore.getCoveredYears([symbol]).get(symbol)).toEqual([2026]);
+    expect(runtime.factCoverageStore.getCoveredYears([symbol]).get(symbol)).toEqual([]);
+
+    // 재무까지 수집하면 provider_input_issues가 완전히 해제되고 공시 상태가 APPLIED가 된다.
+    const financialReport = await runtime.factSyncService.sync({
+      symbols: [symbol], fromYear: 2026, toYear: 2026, consolidated: true, mode: 'INCREMENTAL',
+    });
+    expect(financialReport.stopReason).toBeNull();
+    expect(database.sqlite.prepare('SELECT * FROM provider_input_issues').all()).toEqual([]);
+    expect(database.sqlite.prepare('SELECT status FROM dart_discovered_filings').get()).toEqual({ status: 'APPLIED' });
+    expect(runtime.factCoverageStore.getCoveredYears([symbol]).get(symbol)).toEqual([2026]);
+  } finally { await runtime.filingDiscovery.stop(); vi.restoreAllMocks(); database.close(); }
+});
