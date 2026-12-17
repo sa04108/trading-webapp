@@ -196,11 +196,11 @@ export interface UniverseRuleStepProps {
   /** 복제 원본 백테스트 ID. 신규 백테스트에서는 null이다. */
   sourceJobId?: string | null;
   /**
-   * 위저드가 이미 숫자로 파싱한 전략 파라미터. 파싱에 실패하면(필수값 미입력 등)
+   * 위저드가 이미 파싱한 전략 파라미터(숫자·불리언·선택·문자열). 파싱에 실패하면
    * 그 사유 문장을 그대로 받는다 — 이 화면이 검증을 다시 하지 않는다
    * (검토 단계의 `buildRequest` 와 같은 검증을 두 곳에 두지 않는다).
    */
-  parameters: Record<string, number> | string;
+  parameters: Record<string, unknown> | string;
   /** 재설정 복제가 서버에서 검증해 가져온 원본 미리보기. */
   initialResolved?: {
     readonly params: PreviewParams;

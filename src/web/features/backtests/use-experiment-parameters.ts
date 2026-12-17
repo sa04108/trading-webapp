@@ -18,6 +18,7 @@ export function useExperimentParameters(strategyId: string | undefined, mode: Ex
     if (!strategy) return [];
     const fields = [...strategy.fields, ...CRYPTO_RISK_FIELDS];
     return fields.map((field) => ({
+      kind: "number" as const,
       key: field.key,
       label: field.label,
       minimum: field.min,

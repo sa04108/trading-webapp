@@ -69,11 +69,15 @@ import {
 
 type Property = {
   type?: string;
+  title?: string;
   default?: unknown;
+  enum?: readonly (string | number | boolean)[];
   minimum?: number;
   maximum?: number;
   exclusiveMinimum?: number;
   exclusiveMaximum?: number;
+  minLength?: number;
+  maxLength?: number;
   description?: string;
 };
 
@@ -104,8 +108,13 @@ function parameterError(
   for (const [key, spec] of Object.entries(schema)) {
     const value = params[key];
     if (value === undefined && !required.includes(key)) continue;
-    if (spec.type === "boolean") {
-      if (typeof value !== "boolean") return `${key}: 참 또는 거짓을 선택하세요.`;
+    const label = spec.title ?? key;
+    if (Array.isArray(spec.enum) && spec.enum.length > 0) {
+      if (!spec.enum.some((option) => option === value)) {
+        return `${label}: 허용된 선택지를 고르세요.`;
+      }
+    } else if (spec.type === "boolean") {
+      if (typeof value !== "boolean") return `${label}: 참 또는 거짓을 선택하세요.`;
     } else if (spec.type === "number" || spec.type === "integer") {
       if (
         typeof value !== "number" ||
@@ -116,10 +125,18 @@ function parameterError(
         (spec.exclusiveMinimum !== undefined && value <= spec.exclusiveMinimum) ||
         (spec.exclusiveMaximum !== undefined && value >= spec.exclusiveMaximum)
       ) {
-        return `${key}: 허용 범위의 숫자를 입력하세요.`;
+        return `${label}: 허용 범위의 숫자를 입력하세요.`;
+      }
+    } else if (spec.type === "string") {
+      if (
+        typeof value !== "string" ||
+        (spec.minLength !== undefined && value.length < spec.minLength) ||
+        (spec.maxLength !== undefined && value.length > spec.maxLength)
+      ) {
+        return `${label}: 올바른 문자열을 입력하세요.`;
       }
     } else {
-      return `${key}: 지원하지 않는 파라미터 형식입니다.`;
+      return `${label}: 지원하지 않는 파라미터 형식입니다.`;
     }
   }
   return null;
@@ -178,16 +195,55 @@ function ParameterFields({
     <div className="grid gap-3 sm:grid-cols-2">
       {Object.entries(properties(artifact)).map(([key, spec]) => (
         <div className="space-y-1" key={key}>
-          <Label htmlFor={`param-${key}`}>{key}</Label>
-          {spec.type === "boolean" ? (
-            <div>
+          <Label htmlFor={`param-${key}`}>{spec.title ?? key}</Label>
+          {Array.isArray(spec.enum) && spec.enum.length > 0 ? (
+            <Select
+              disabled={disabled}
+              value={value[key] === undefined ? "" : String(value[key])}
+              onValueChange={(next) => {
+                const matched = spec.enum!.find((option) => String(option) === next);
+                onChange({ ...value, [key]: matched });
+              }}
+            >
+              <SelectTrigger id={`param-${key}`} className="w-full">
+                <SelectValue placeholder="선택하세요" />
+              </SelectTrigger>
+              <SelectContent>
+                {spec.enum.map((option) => {
+                  const optionValue = String(option);
+                  return (
+                    <SelectItem key={optionValue} value={optionValue}>
+                      {typeof option === "boolean" ? (option ? "사용" : "사용 안 함") : optionValue}
+                    </SelectItem>
+                  );
+                })}
+              </SelectContent>
+            </Select>
+          ) : spec.type === "boolean" ? (
+            <div className="flex h-9 items-center gap-2 rounded-md border border-input px-3">
               <Checkbox
                 disabled={disabled}
                 id={`param-${key}`}
                 checked={value[key] === true}
                 onCheckedChange={(checked) => onChange({ ...value, [key]: checked === true })}
               />
+              <label htmlFor={`param-${key}`} className="cursor-pointer select-none text-sm">
+                {value[key] === true ? "사용" : "사용 안 함"}
+              </label>
             </div>
+          ) : spec.type === "string" ? (
+            <Input
+              disabled={disabled}
+              id={`param-${key}`}
+              type="text"
+              value={typeof value[key] === "string" ? value[key] : ""}
+              onChange={(e) =>
+                onChange({
+                  ...value,
+                  [key]: e.target.value === "" ? undefined : e.target.value,
+                })
+              }
+            />
           ) : (
             <Input
               disabled={disabled}
