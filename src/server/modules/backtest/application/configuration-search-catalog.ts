@@ -7,11 +7,13 @@ import { listCostProfiles, listSlippageProfiles } from "../../../../runtime/modu
 
 type NumberField = Extract<ConfigurationSearchField, { kind: "number" }>;
 const recommendedParameters: Record<string, [number, number]> = {
-  lookbackBars: [10, 40], atrPeriod: [7, 21], stopAtrMultiplier: [1, 3], trailAtrMultiplier: [1, 3],
-  takeProfitAtrMultiplier: [2, 6], maxHoldBars: [20, 120], riskPerTradePercent: [0.5, 2], maxPositionWeightPercent: [10, 30],
-  topN: [10, 40], fastEmaBars: [5, 20], slowEmaBars: [20, 60], entryThresholdPercent: [0.1, 1],
-  correlationBars: [40, 120], correlationThreshold: [0.3, 0.7], rsiPeriod: [7, 21], entryRsi: [20, 35], exitRsi: [50, 70],
+  atrPeriod: [7, 21], maxHoldBars: [20, 120], maxPositionWeightPercent: [10, 30],
+  topN: [10, 40],
   formationDays: [126, 252], skipDays: [5, 21], staleQuarters: [1, 4], priceMomentumDays: [60, 180],
+  dropLookbackBars: [20, 60], minDropPercent: [8, 20], maxDropPercent: [35, 65], minBouncePercent: [0, 10],
+  lowTolerancePercent: [0, 2], baseBars: [3, 7], maxBaseRangePercent: [4, 10], maxDailyMovePercent: [3, 6],
+  maxBaseVolatilityRatio: [0.6, 1.1], maxBreakoutReturnPercent: [5, 12], stopLossPercent: [4, 7],
+  trailActivationPercent: [4, 10], trailStopPercent: [5, 10], maxConcurrentPositions: [5, 20],
 };
 const round = (value: number) => Number(value.toFixed(8));
 function numeric(key: string, label: string, group: NumberField["group"], current: SearchValue, min: number, max: number, step: number, recommended?: [number, number], allowUnset = false, description?: string): NumberField {

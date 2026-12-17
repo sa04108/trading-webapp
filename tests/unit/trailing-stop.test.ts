@@ -1,10 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  confirmEntry,
   holdLimitReached,
   newHolding,
   scaleHoldingPrices,
-  updateTrail,
   type HoldingState,
 } from '../../src/runtime/modules/strategy/strategies/shared/trailing-stop.js';
 
@@ -20,29 +18,7 @@ describe('newHolding', () => {
   });
 });
 
-describe('confirmEntry / updateTrail / holdLimitReached', () => {
-  it('체결가 기준으로 스톱을 고정하고 고점을 갱신하면 끌어올린다', () => {
-    const holding = newHolding();
-    holding.entryAtr = 1_000;
-    confirmEntry(holding, 10_000, 2);
-    expect(holding.stopLevel).toBe(8_000);
-    expect(holding.highestClose).toBe(10_000);
-
-    updateTrail(holding, 12_000, 2);
-    expect(holding.highestClose).toBe(12_000);
-    expect(holding.stopLevel).toBe(10_000); // 12_000 - 2*1_000
-
-    // 내려간 종가는 손절선을 끌어내리지 않는다
-    updateTrail(holding, 11_000, 2);
-    expect(holding.stopLevel).toBe(10_000);
-  });
-
-  it('entryAtr 없이 진입을 확인하면 스톱을 만들지 않는다', () => {
-    const holding = newHolding();
-    confirmEntry(holding, 10_000, 2);
-    expect(holding.stopLevel).toBeNull();
-  });
-
+describe('holdLimitReached', () => {
   it('maxHoldBars 미지정이면 무제한이고 지정값에 도달하면 제한한다', () => {
     const holding = newHolding();
     holding.barsHeld = 9_999;

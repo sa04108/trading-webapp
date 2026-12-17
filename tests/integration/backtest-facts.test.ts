@@ -9,7 +9,6 @@ import { CORPORATE_ACTION_FIELD, type Fact } from '../../src/runtime/modules/fac
 import { BacktestFundamentalView } from '../../src/runtime/modules/backtest/application/backtest-fundamental-view.js';
 import { SqliteFactRepository } from '../../src/runtime/modules/facts/infrastructure/sqlite-fact-repository.js';
 import type { Candle } from '../../src/runtime/modules/market-data/domain/candle.js';
-import { valueQualityRankStrategy } from '../../src/runtime/modules/strategy/strategies/value-quality-rank.js';
 import { lowPerHighRoeRankStrategy } from '../../src/runtime/modules/strategy/strategies/low-per-high-roe-rank.js';
 import { earningsAccelerationRankStrategy } from '../../src/runtime/modules/strategy/strategies/earnings-acceleration-rank.js';
 import { openDatabase, type DatabaseHandle } from '../../src/runtime/shared/db/database.js';
@@ -47,30 +46,22 @@ describe('저장소 → 엔진 왕복', () => {
       facts.push({
         scope: 'SYMBOL',
         key: symbol,
-        field: 'OPERATING_INCOME',
+        field: 'NET_INCOME',
         periodKey,
         asOfTsMs: disclosed,
         value: quarterlyIncome,
         unit: 'KRW',
       });
     }
-    const balance: Array<[string, number, string]> = [
-      ['SHARES_OUTSTANDING', 1_000, 'SHARES'],
-      ['CURRENT_ASSETS', 500_000, 'KRW'],
-      ['CURRENT_LIABILITIES', 200_000, 'KRW'],
-      ['TANGIBLE_ASSETS', 400_000, 'KRW'],
-    ];
-    for (const [field, value, unit] of balance) {
-      facts.push({
-        scope: 'SYMBOL',
-        key: symbol,
-        field,
-        periodKey: '2025Q1',
-        asOfTsMs: disclosed,
-        value,
-        unit,
-      });
-    }
+    facts.push({
+      scope: 'SYMBOL',
+      key: symbol,
+      field: 'TOTAL_EQUITY',
+      periodKey: '2025Q1',
+      asOfTsMs: disclosed,
+      value: 500_000,
+      unit: 'KRW',
+    });
     return facts;
   }
 
@@ -107,7 +98,7 @@ describe('저장소 → 엔진 왕복', () => {
     });
     expect(facts.length).toBeGreaterThan(0);
 
-    const result = runBacktest(valueQualityRankStrategy, {
+    const result = runBacktest(lowPerHighRoeRankStrategy, {
       candles: candles(40),
       initialCash: 10_000_000,
       execution: ZERO_COST,
@@ -115,6 +106,13 @@ describe('저장소 → 엔진 왕복', () => {
       randomSeed: 1,
       maxPositions: 1,
       facts,
+      universeSchedule: [{
+        fromTsMs: disclosed,
+        members: [
+          { symbol: 'CHEAP', marketCapKrw: '1000000000', volume: 1000, tradingValueKrw: '1000000' },
+          { symbol: 'RICH', marketCapKrw: '1000000000', volume: 1000, tradingValueKrw: '1000000' },
+        ],
+      }],
       // 공유 리밸런스 계약의 첫 거래 봉을 공시 시점에 맞춘다. 그 전 봉은 PIT warm-up이다.
       tradeFromTsMs: disclosed,
     });
@@ -196,7 +194,6 @@ describe('SQLite 종목별 재무 뷰의 엔진 결과 동등성', () => {
   }
 
   it.each([
-    ['value-quality-rank', valueQualityRankStrategy, { ...UNFILTERED_RANK_CONTROLS, topN: 2, staleQuarters: 2 }],
     ['low-per-high-roe-rank', lowPerHighRoeRankStrategy, { ...UNFILTERED_RANK_CONTROLS, topN: 2, staleQuarters: 2 }],
     ['earnings-acceleration-rank', earningsAccelerationRankStrategy, { ...UNFILTERED_RANK_CONTROLS, topN: 2, priceMomentumDays: 60, priceMomentumSkipDays: 0, staleQuarters: 2 }],
   ] as const)('%s 전체 runBacktest 결과가 eager 재무 입력과 같다', async (_id, strategy, parameters) => {

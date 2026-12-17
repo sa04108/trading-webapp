@@ -3,7 +3,7 @@ import { authenticatedTest as it } from '../helpers/test-fixtures.js';
 import { createTestAdmin } from '../helpers/test-app.js';
 import type { BacktestRequest } from '../../src/shared/schemas/backtest-request.js';
 
-const daily: BacktestRequest = { strategyId: 'range-breakout', parameters: {}, universeRule: { markets: ['KOSPI'], stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 20 }], rebalanceInterval: { unit: 'NONE', value: 1 } }, period: { from: '2025-01-01', to: '2025-03-01' }, capital: { initialCash: 10000000, currency: 'KRW' }, execution: { fillTiming: 'NEXT_BAR_OPEN', commissionProfileId: 'kr-equity-default', slippageProfileId: 'fixed-5bps' }, risk: { maxPositions: 20 }, randomSeed: 42 };
+const daily: BacktestRequest = { strategyId: 'base-rebound-swing', parameters: {}, universeRule: { markets: ['KOSPI'], stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 20 }], rebalanceInterval: { unit: 'NONE', value: 1 } }, period: { from: '2025-01-01', to: '2025-03-01' }, capital: { initialCash: 10000000, currency: 'KRW' }, execution: { fillTiming: 'NEXT_BAR_OPEN', commissionProfileId: 'kr-equity-default', slippageProfileId: 'fixed-5bps' }, risk: { maxPositions: 20 }, randomSeed: 42 };
 
 describe('configuration search HTTP', () => {
   it('폐기한 난수 복제 API와 갱신 우회 요청을 거부하며 새 작업을 만들지 않는다', async ({ ctx, cookie }) => {
@@ -41,10 +41,10 @@ describe('configuration search HTTP', () => {
     const catalogResponse = await ctx.app.inject({ method: 'GET', url: `${base}/catalog`, cookies: auth });
     expect(catalogResponse.statusCode, catalogResponse.body).toBe(200);
     const fields = catalogResponse.json().catalog.fields as Array<{ key: string; min?: number }>;
-    expect(fields.find(f => f.key === 'parameters.stopAtrMultiplier')?.min).toBe(0.01);
+    expect(fields.find(f => f.key === 'parameters.stopLossPercent')?.min).toBe(1);
     expect(fields.map(f => f.key)).toContain('universeRule.stages.0.limit');
     expect(fields.map(f => f.key)).toContain('randomSeed');
-    const input = { requestId: '123e4567-e89b-42d3-a456-426614174000', config: { count: 2, settings: { 'parameters.lookbackBars': { kind: 'RANGE', min: 10, max: 11 } } } };
+    const input = { requestId: '123e4567-e89b-42d3-a456-426614174000', config: { count: 2, settings: { 'parameters.dropLookbackBars': { kind: 'RANGE', min: 10, max: 11 } } } };
     const post = (payload: Record<string, unknown>) => ctx.app.inject({ method: 'POST', url: `${base}/preview`, cookies: auth, payload });
     const first = await post(input); expect(first.statusCode, first.body).toBe(201);
     const experiment = first.json().experiment;
@@ -59,7 +59,7 @@ describe('configuration search HTTP', () => {
     expect(afterDelete.json().experiments.map((item: { id: string }) => item.id)).not.toContain(extraId);
     expect((await post(input)).json().experiment.items).toEqual(experiment.items);
     expect((await post({ ...input, config: { ...input.config, count: 1 } })).statusCode).toBe(409);
-    for (const [key, min, max] of [['period.from', 1, 2], ['parameters.lookbackBars', 1, 2]] as const) {
+    for (const [key, min, max] of [['period.from', 1, 2], ['parameters.dropLookbackBars', 1, 2]] as const) {
       const invalid = await post({ requestId: crypto.randomUUID(), config: { count: 1, settings: { [key]: { kind: 'RANGE', min, max } } } });
       expect(invalid.statusCode, invalid.body).toBe(422);
     }

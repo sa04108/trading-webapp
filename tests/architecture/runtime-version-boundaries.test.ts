@@ -70,7 +70,7 @@ describe('실행 도메인 버전 경계', () => {
       },
       {
         name: '전략 구현',
-        overrides: changeCode('src/runtime/modules/strategy/strategies/range-breakout.ts'),
+        overrides: changeCode('src/runtime/modules/strategy/strategies/base-rebound-swing.ts'),
         changed: ['agentVersion', 'previewVersion', 'executionVersion', 'validationVersion'],
       },
       {

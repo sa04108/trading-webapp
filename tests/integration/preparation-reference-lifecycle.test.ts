@@ -8,7 +8,7 @@ import { PreparationReferenceService } from '../../src/server/modules/backtest/a
 import type { BacktestRequest } from '../../src/shared/schemas/backtest-request.js';
 
 const request: BacktestRequest = {
-  strategyId: 'range-breakout',
+  strategyId: 'base-rebound-swing',
   parameters: {
     lookbackBars: 2,
     atrPeriod: 2,

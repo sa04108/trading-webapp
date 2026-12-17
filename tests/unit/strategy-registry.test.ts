@@ -7,7 +7,6 @@ const registry = new StrategyRegistry();
 describe('StrategySummary 의 재무 요구 표시', () => {
   it('재무 전략은 true 로 내려간다', () => {
     for (const id of [
-      'value-quality-rank',
       'earnings-acceleration-rank',
       'low-per-high-roe-rank',
     ]) {
@@ -19,7 +18,7 @@ describe('StrategySummary 의 재무 요구 표시', () => {
   it('봉만 쓰는 전략은 undefined 가 아니라 false 로 내려간다', () => {
     // 도메인에서는 생략된 선택 필드다. 그대로 내리면 화면이 "재무를 안 쓴다" 와
     // "서버가 알려주지 않았다" 를 구분할 수 없어 배지가 침묵한다.
-    for (const id of ['range-breakout', 'cross-sectional-momentum', 'ema-trend-switch']) {
+    for (const id of ['cross-sectional-momentum', 'base-rebound-swing']) {
       const summary = registry.list().find((s) => s.id === id);
       expect(summary?.requiresFundamentals, id).toBe(false);
     }
@@ -31,17 +30,12 @@ describe('전략 등록 목록', () => {
   // 개별 전략 테스트 파일마다 toContain 을 반복하지 않고 여기 한 곳에서 고정한다
   it('출시된 전략이 전부 등록돼 있다', () => {
     const ids = registry.list().map((s) => s.id);
-    for (const id of [
-      'range-breakout',
+    expect(ids).toEqual([
       'cross-sectional-momentum',
-      'value-quality-rank',
       'earnings-acceleration-rank',
       'low-per-high-roe-rank',
-      'ema-trend-switch',
-      'rsi-reversion',
-    ]) {
-      expect(ids, id).toContain(id);
-    }
+      'base-rebound-swing',
+    ]);
   });
 });
 
@@ -61,10 +55,9 @@ describe('재무 순위 전략 metadata', () => {
     });
   });
 
-  it('2봉 리밸런스 전략 네 개는 중간 실제 거래 봉을 하나 요구한다', () => {
+  it('2봉 리밸런스 전략 세 개는 중간 실제 거래 봉을 하나 요구한다', () => {
     for (const id of [
       'cross-sectional-momentum',
-      'value-quality-rank',
       'earnings-acceleration-rank',
       'low-per-high-roe-rank',
     ]) {
@@ -137,7 +130,7 @@ describe('난수 기능 지원 여부', () => {
   });
 
   it('명시적으로 비의존을 선언한 전략만 난수 기능을 비활성화한다', () => {
-    const strategy = registry.get('range-breakout')!;
+    const strategy = registry.get('base-rebound-swing')!;
     const custom = new StrategyRegistry([{ ...strategy, supportsRandomSeed: false }]);
     expect(custom.describe(strategy.id)?.supportsRandomSeed).toBe(false);
   });

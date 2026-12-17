@@ -1,4 +1,4 @@
-import { newAtr, newEma, newRollingMax, newRsi } from "../../strategy/strategies/shared/indicators.js";
+import { newAtr } from "../../strategy/strategies/shared/indicators.js";
 import { newEntryFilter } from "../../strategy/strategies/shared/entry-filters.js";
 import { newHolding } from "../../strategy/strategies/shared/trailing-stop.js";
 
@@ -58,13 +58,6 @@ export function resetUnheldPriceState(state: unknown, symbol: string): void {
   if (previous?.entryFilter && (previous.entryFilter.wasHeld || previous.entryFilter.cooldown > 0)) {
     // 포지션 청산 기록은 가격 단위와 무관하다. 다음 유효 봉에서 전략의 대기 일수를 계속 센다.
     const entryFilter = { ...newEntryFilter(), wasHeld: previous.entryFilter.wasHeld, cooldown: previous.entryFilter.cooldown };
-    const indicators = "priorHighs" in previous ? { priorHighs: newRollingMax() }
-      : "rsi" in previous ? { rsi: newRsi(), previousRsi: null } : { fast: newEma(), slow: newEma() };
-    state.bySymbol.set(symbol, { ...indicators, atr: newAtr(), holding: newHolding(), entryFilter });
+    state.bySymbol.set(symbol, { recentBars: [], atr: newAtr(), holding: newHolding(), entryFilter });
   } else state.bySymbol.delete(symbol);
-  if ("warmup" in state && state.warmup && typeof state.warmup === "object" &&
-    "closesBySymbol" in state.warmup && state.warmup.closesBySymbol instanceof Map) {
-    state.warmup.closesBySymbol.delete(symbol);
-    if ("groupOf" in state) state.groupOf = null;
-  }
 }

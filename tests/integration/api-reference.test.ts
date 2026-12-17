@@ -119,7 +119,7 @@ describe('API reference & unified strategy catalog', () => {
 
     const daily = all.strategies.filter((s) => s.tradingMode === 'STOCK_DAILY');
     const crypto = all.strategies.filter((s) => s.tradingMode === 'CRYPTO');
-    expect(daily.length).toBeGreaterThanOrEqual(7);
+    expect(daily.length).toBeGreaterThanOrEqual(4);
     expect(crypto.length).toBeGreaterThanOrEqual(4);
     expect(daily.every((s) => s.backtestEndpoint === '/api/v1/backtests' && s.assetClass === 'STOCK' && s.barInterval === 'DAILY')).toBe(true);
     expect(crypto.every((s) => s.backtestEndpoint === '/api/v1/crypto/backtests' && s.assetClass === 'CRYPTO' && s.barInterval === 'INTRADAY')).toBe(true);
@@ -138,7 +138,7 @@ describe('API reference & unified strategy catalog', () => {
 
     // 2개 매매방식 전체 전략의 파라미터 스키마 조회 지원
     for (const sample of [
-      { id: 'range-breakout', tradingMode: 'STOCK_DAILY', backtestEndpoint: '/api/v1/backtests' },
+      { id: 'base-rebound-swing', tradingMode: 'STOCK_DAILY', backtestEndpoint: '/api/v1/backtests' },
       { id: 'crypto-donchian-breakout', tradingMode: 'CRYPTO', backtestEndpoint: '/api/v1/crypto/backtests' },
     ] as const) {
       const schemaRes = await ctx.app.inject({ method: 'GET', url: `/api/v1/strategies/${sample.id}/schema`, cookies });

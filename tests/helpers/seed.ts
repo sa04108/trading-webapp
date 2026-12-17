@@ -96,7 +96,7 @@ export function seedFinancialCoverage(
   }
 }
 
-/** 밸류·퀄리티 전략이 실제로 읽는 최소 PIT 계정을 연속 4분기로 심는다. */
+/** 저PER·고ROE 순위 전략이 실제로 읽는 최소 PIT 계정을 연속 4분기로 심는다. */
 export async function seedValueQualityFacts(
   container: Container,
   codes: readonly string[],
@@ -116,24 +116,22 @@ export async function seedValueQualityFacts(
       return {
         scope: 'SYMBOL' as const,
         key: code,
-        field: 'OPERATING_INCOME',
+        field: 'NET_INCOME',
         periodKey: `${Math.floor(ordinal / 4)}Q${(ordinal % 4) + 1}`,
         asOfTsMs,
         value: 100,
         unit: 'KRW',
       };
     });
-    for (const field of ['CURRENT_ASSETS', 'CURRENT_LIABILITIES', 'TANGIBLE_ASSETS']) {
-      rows.push({
-        scope: 'SYMBOL',
-        key: code,
-        field,
-        periodKey: latestPeriodKey,
-        asOfTsMs,
-        value: 100,
-        unit: 'KRW',
-      });
-    }
+    rows.push({
+      scope: 'SYMBOL',
+      key: code,
+      field: 'TOTAL_EQUITY',
+      periodKey: latestPeriodKey,
+      asOfTsMs,
+      value: 1000,
+      unit: 'KRW',
+    });
     return rows;
   }));
 }

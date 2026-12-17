@@ -8,7 +8,7 @@ import { waitForPreparationFixture } from "../helpers/test-app.js";
 const it = base.extend({ appOptions: { env: { DART_API_KEY: "fixture-key" } } });
 const input = {
   universeRule: { markets: ["KOSPI"], stages: [{ criterion: "MARKET_CAP", direction: "HIGH", limit: 1 }], rebalanceInterval: { unit: "DAY", value: 1 } },
-  period: { from: "2026-01-05", to: "2026-01-05" }, strategyId: "range-breakout", parameters: {},
+  period: { from: "2026-01-05", to: "2026-01-05" }, strategyId: "base-rebound-swing", parameters: {},
 };
 
 it("별도 외부 데이터 화면을 위한 조회·승인·수동 수집 API를 제공하지 않는다", async ({ ctx, cookie }) => {

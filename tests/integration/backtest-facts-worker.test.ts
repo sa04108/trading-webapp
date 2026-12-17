@@ -58,30 +58,22 @@ function factsFor(symbol: string, quarterlyIncome: number): Fact[] {
     facts.push({
       scope: 'SYMBOL',
       key: symbol,
-      field: 'OPERATING_INCOME',
+      field: 'NET_INCOME',
       periodKey,
       asOfTsMs: disclosed,
       value: quarterlyIncome,
       unit: 'KRW',
     });
   }
-  const balance: Array<[string, number, string]> = [
-    ['SHARES_OUTSTANDING', 1_000, 'SHARES'],
-    ['CURRENT_ASSETS', 500_000, 'KRW'],
-    ['CURRENT_LIABILITIES', 200_000, 'KRW'],
-    ['TANGIBLE_ASSETS', 400_000, 'KRW'],
-  ];
-  for (const [field, value, unit] of balance) {
-    facts.push({
-      scope: 'SYMBOL',
-      key: symbol,
-      field,
-      periodKey: '2025Q1',
-      asOfTsMs: disclosed,
-      value,
-      unit,
-    });
-  }
+  facts.push({
+    scope: 'SYMBOL',
+    key: symbol,
+    field: 'TOTAL_EQUITY',
+    periodKey: '2025Q1',
+    asOfTsMs: disclosed,
+    value: 500_000,
+    unit: 'KRW',
+  });
   return facts;
 }
 
@@ -195,7 +187,7 @@ describe('워커(backtest-child.ts) 의 팩트 배선 — 실제 자식 프로�
       }
       seedDailyBars(ctx.container.database.db, noFactsCandles);
       const payload: BacktestRequest = {
-        strategyId: 'value-quality-rank',
+        strategyId: 'low-per-high-roe-rank',
         parameters: { ...UNFILTERED_RANK_CONTROLS, topN: 1, rebalanceMonths: 3, staleQuarters: 2 },
         universeRule: factsUniverseRule(3),
         timeframe: '1d',
@@ -277,7 +269,7 @@ describe('워커(backtest-child.ts) 의 팩트 배선 — 실제 자식 프로�
     async ({ scenario }) => {
       const { ctx, cookie } = scenario;
       const payload: BacktestRequest = {
-        strategyId: 'value-quality-rank',
+        strategyId: 'low-per-high-roe-rank',
         parameters: { ...UNFILTERED_RANK_CONTROLS, topN: 1, rebalanceMonths: 3, staleQuarters: 2 },
         universeRule: factsUniverseRule(2),
         timeframe: '1d',
@@ -321,7 +313,7 @@ describe('워커(backtest-child.ts) 의 팩트 배선 — 실제 자식 프로�
     async ({ scenario }) => {
       const { ctx, cookie } = scenario;
       const payload: BacktestRequest = {
-        strategyId: 'value-quality-rank',
+        strategyId: 'low-per-high-roe-rank',
         parameters: { ...UNFILTERED_RANK_CONTROLS, topN: 1, rebalanceMonths: 3, staleQuarters: 2 },
         universeRule: factsUniverseRule(2),
         timeframe: '1d',
@@ -392,7 +384,7 @@ describe('워커(backtest-child.ts) 의 팩트 배선 — 실제 자식 프로�
     async ({ scenario }) => {
       const { ctx } = scenario;
       const payload: BacktestRequest = {
-        strategyId: 'value-quality-rank',
+        strategyId: 'low-per-high-roe-rank',
         parameters: { ...UNFILTERED_RANK_CONTROLS, topN: 1, rebalanceMonths: 3, staleQuarters: 2 },
         universeRule: factsUniverseRule(1),
         timeframe: '1d',

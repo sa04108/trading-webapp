@@ -11,7 +11,7 @@ import type { PreparationInput } from '../../src/runtime/modules/backtest/applic
 
 const input: PreparationInput = {
   universeRule: { markets: ['KOSPI'], stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 1 }], rebalanceInterval: { unit: 'DAY', value: 1 } },
-  period: { from: '2026-01-05', to: '2026-01-05' }, strategyId: 'range-breakout', parameters: {},
+  period: { from: '2026-01-05', to: '2026-01-05' }, strategyId: 'base-rebound-swing', parameters: {},
 };
 async function waitUntil(read: () => boolean, timeout = 60_000): Promise<void> {
   const start = Date.now(); while (!read()) { if (Date.now() - start > timeout) throw new Error('에이전트 작업 대기 시간 초과'); await new Promise((resolve) => setTimeout(resolve, 50)); }

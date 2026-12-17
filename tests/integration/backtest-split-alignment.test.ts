@@ -49,17 +49,24 @@ function candles(): Candle[] {
   const out: Candle[] = [];
   for (let index = 0; index < BARS; index += 1) {
     const date = dateOf(index);
-    const base = index < 2 ? 10_000 : 12_000;
-    const price = date >= RELISTING_DATE ? base / SPLIT_RATIO : base;
+    const scale = date >= RELISTING_DATE ? 1 / SPLIT_RATIO : 1;
+    const raw =
+      index === 1
+        ? { open: 11_500, high: 12_000, low: 11_000, close: 11_500 }
+        : index < 11
+          ? { open: 10_000, high: 10_100, low: 9_900, close: 10_000 }
+          : index === 11
+            ? { open: 10_000, high: 11_200, low: 10_000, close: 11_000 }
+            : { open: 12_000, high: 12_000, low: 12_000, close: 12_000 };
     out.push({
       symbol: SYMBOL,
       market: 'KR',
       timeframe: '1d',
       tsMs: START + index * DAY,
-      open: price,
-      high: price,
-      low: price,
-      close: price,
+      open: raw.open * scale,
+      high: raw.high * scale,
+      low: raw.low * scale,
+      close: raw.close * scale,
       volume: 1_000,
     });
   }
@@ -180,15 +187,22 @@ describe('액면분할 효력발생일 정렬 (워커 → 엔진)', () => {
   ): Promise<string> {
     const { ctx, cookie } = scenario;
     const payload: BacktestRequest = {
-      strategyId: 'range-breakout',
+      strategyId: 'base-rebound-swing',
       // 손절·익절·보유 상한을 사실상 끄고 분할 구간까지 들고 가게 한다
       parameters: {
         ...UNFILTERED_BREAKOUT_CONTROLS,
-        lookbackBars: 2,
+        dropLookbackBars: 10,
+        minDropPercent: 3,
+        minBouncePercent: 0,
+        baseBars: 3,
+        maxBaseRangePercent: 30,
+        maxDailyMovePercent: 20,
+        maxBaseVolatilityRatio: 0,
+        maxBreakoutReturnPercent: 25,
         atrPeriod: 2,
-        stopAtrMultiplier: 20,
-        trailAtrMultiplier: 20,
-        riskPerTradePercent: 5,
+        stopLossPercent: 20,
+        trailActivationPercent: 50,
+        maxHoldBars: 100,
         maxPositionWeightPercent: 100,
       },
       universeRule: {

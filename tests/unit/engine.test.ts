@@ -10,10 +10,6 @@ import type {
   StrategyBarContext,
   TradingStrategy,
 } from '../../src/runtime/modules/strategy/domain/strategy.js';
-import {
-  rangeBreakoutStrategy,
-  type RangeBreakoutParameters,
-} from '../../src/runtime/modules/strategy/strategies/range-breakout.js';
 
 const HOUR = 3_600_000;
 const START = Date.UTC(2026, 6, 6, 0, 0);
@@ -688,24 +684,34 @@ describe('runBacktest 이벤트 순서 (스펙 §9.1, §9.2)', () => {
     const candles = Array.from({ length: 300 }, (_, i) =>
       bar(i, 100 + 10 * Math.sin(i / 7) + (i % 13)),
     );
-    const parameters: RangeBreakoutParameters = {
-      // 엔진 체결과 시간 순서만 검증하므로 별도 진입 필터는 비활성화한다.
-      trendSmaBars: 0, liquidityLookbackBars: 20, minAverageTradingValueKrw: 0,
-      cooldownBars: 0, breakoutBufferAtr: 0,
-      lookbackBars: 10,
-      atrPeriod: 5,
-      stopAtrMultiplier: 2,
-      trailAtrMultiplier: 2,
-      riskPerTradePercent: 2,
-      maxPositionWeightPercent: 20,
+    const oscillationStrategy: TradingStrategy<{ threshold: number }, { seen: number }> = {
+      id: 'deterministic-test',
+      version: '1.0.0',
+      name: 'deterministic test',
+      description: 'deterministic test',
+      parameterSchema: z.object({ threshold: z.number() }),
+      initialize: () => ({ seen: 0 }),
+      onBars(context, state, params) {
+        state.seen += 1;
+        const orders: OrderIntent[] = [];
+        for (const [symbol, current] of context.bars) {
+          const held = context.portfolio.positions.get(symbol);
+          if ((!held || held.quantity <= 0) && current.close > params.threshold) {
+            orders.push({ symbol, side: 'BUY', quantity: 10, reason: 'ENTRY' });
+          } else if (held && held.quantity > 0 && current.close < params.threshold - 5) {
+            orders.push({ symbol, side: 'SELL', quantity: held.quantity, reason: 'EXIT' });
+          }
+        }
+        return { orders };
+      },
     };
 
     const run = () =>
-      runBacktest(rangeBreakoutStrategy as never, {
+      runBacktest(oscillationStrategy, {
         candles,
         initialCash: 1_000_000,
         execution: ZERO_COST,
-        parameters,
+        parameters: { threshold: 108 },
         randomSeed: 42,
         maxPositions: 5,
       });
@@ -723,50 +729,7 @@ describe('runBacktest 이벤트 순서 (스펙 §9.1, §9.2)', () => {
   });
 });
 
-describe('range-breakout 갭 진입 손·익절 기준 (Codex 리뷰)', () => {
-  it('anchors stop/take-profit to the actual fill price, not the signal close', () => {
-    // 평탄 20봉(ATR≈2) → 신호봉 close 105 → 다음 봉 시가 130 으로 갭 진입 → 115 로 하락.
-    // 신호봉 기준이면 TP(105+3×ATR≈113.4)에 걸려 손실이 TAKE_PROFIT 으로 라벨되고,
-    // 체결가 기준이면 stop(130-2×ATR≈124.4)에 걸려 STOP 으로 기록돼야 한다.
-    const flat = Array.from({ length: 20 }, (_, i) =>
-      bar(i, 100, { open: 100, high: 101, low: 99, close: 100 }),
-    );
-    const signal = bar(20, 105, { open: 100, high: 106, low: 100, close: 105 });
-    const gapUp = bar(21, 130, { open: 130, high: 131, low: 129, close: 130 });
-    const drop = bar(22, 115, { open: 115, high: 116, low: 114, close: 115 });
-    const exitBar = bar(23, 115, { open: 115, high: 116, low: 114, close: 115 });
-
-    const parameters: RangeBreakoutParameters = {
-      // 엔진 체결과 시간 순서만 검증하므로 별도 진입 필터는 비활성화한다.
-      trendSmaBars: 0, liquidityLookbackBars: 20, minAverageTradingValueKrw: 0,
-      cooldownBars: 0, breakoutBufferAtr: 0,
-      lookbackBars: 10,
-      atrPeriod: 5,
-      stopAtrMultiplier: 2,
-      trailAtrMultiplier: 2,
-      takeProfitAtrMultiplier: 3,
-      riskPerTradePercent: 2,
-      maxPositionWeightPercent: 100,
-    };
-
-    const result = runBacktest(rangeBreakoutStrategy as never, {
-      candles: [...flat, signal, gapUp, drop, exitBar],
-      initialCash: 1_000_000,
-      execution: ZERO_COST,
-      parameters,
-      randomSeed: 42,
-      maxPositions: 5,
-    });
-
-    expect(result.trades).toHaveLength(1);
-    const trade = result.trades[0]!;
-    expect(trade.entryPrice).toBe(130); // 갭 봉 시가 체결
-    expect(trade.exitReason).toBe('STOP');
-    expect(trade.netPnl).toBeLessThan(0); // 라벨과 손익 부호가 일치해야 한다
-  });
-});
-
-describe('range-breakout look-ahead fixture (스펙 §33)', () => {
+describe('엔진 look-ahead fixture (스펙 §33)', () => {
   it('does not enter before a future spike', () => {
     // 40개 평탄한 봉 뒤 41번째 봉에서 급등
     const flat = Array.from({ length: 40 }, (_, i) => bar(i, 100));
@@ -780,23 +743,30 @@ describe('range-breakout look-ahead fixture (스펙 §33)', () => {
     });
     const after = [bar(41, 152), bar(42, 155)];
 
-    const parameters: RangeBreakoutParameters = {
-      // 엔진 체결과 시간 순서만 검증하므로 별도 진입 필터는 비활성화한다.
-      trendSmaBars: 0, liquidityLookbackBars: 20, minAverageTradingValueKrw: 0,
-      cooldownBars: 0, breakoutBufferAtr: 0,
-      lookbackBars: 10,
-      atrPeriod: 5,
-      stopAtrMultiplier: 2,
-      trailAtrMultiplier: 2,
-      riskPerTradePercent: 2,
-      maxPositionWeightPercent: 100,
+    const spikeStrategy: TradingStrategy<{ trigger: number }, Record<string, never>> = {
+      id: 'spike-test',
+      version: '1.0.0',
+      name: 'spike test',
+      description: 'spike test',
+      parameterSchema: z.object({ trigger: z.number() }),
+      initialize: () => ({}),
+      onBars(context, _state, params) {
+        const orders: OrderIntent[] = [];
+        for (const [symbol, current] of context.bars) {
+          const held = context.portfolio.positions.get(symbol);
+          if ((!held || held.quantity <= 0) && current.close > params.trigger) {
+            orders.push({ symbol, side: 'BUY', quantity: 10, reason: 'SPIKE' });
+          }
+        }
+        return { orders };
+      },
     };
 
-    const result = runBacktest(rangeBreakoutStrategy as never, {
+    const result = runBacktest(spikeStrategy, {
       candles: [...flat, spike, ...after],
       initialCash: 1_000_000,
       execution: ZERO_COST,
-      parameters,
+      parameters: { trigger: 120 },
       randomSeed: 42,
       maxPositions: 5,
     });

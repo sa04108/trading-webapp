@@ -28,7 +28,7 @@ const input: PreparationInput = {
     rebalanceInterval: { unit: 'DAY', value: 1 },
   },
   period: { from: '2026-01-05', to: '2026-01-05' },
-  strategyId: 'range-breakout',
+  strategyId: 'base-rebound-swing',
   parameters: UNFILTERED_BREAKOUT_CONTROLS,
 };
 const request: BacktestRequest = {

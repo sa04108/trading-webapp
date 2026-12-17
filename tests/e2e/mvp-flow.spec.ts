@@ -99,19 +99,18 @@ test('full MVP flow', async ({ page }, testInfo) => {
   // 2. 백테스트 생성 (6단계 위저드: 전략 → 기간 → 유니버스 → 자본·비용 → 검토 → 실행,
   // 스펙 2026-08-05 — 데이터셋·스냅샷 선택이 유니버스 규칙으로 바뀌었다)
   await page.goto('/backtests/new');
-  await page.getByRole('button', { name: /전고점 돌파/ }).click();
+  await page.getByRole('button', { name: /바닥 다지기 반등 스윙/ }).click();
   // exact — ⓘ 아이콘의 aria-label('… 설명') 과 부분 일치로 겹치지 않게 한다
-  await page.getByLabel('돌파 기준 봉 수', { exact: true }).fill('10');
+  await page.getByLabel('하락·바닥 탐색 봉 수', { exact: true }).fill('10');
   await page.getByLabel('변동성(ATR) 계산 기간', { exact: true }).fill('5');
-  await page.getByLabel('익절 폭 (변동성 배수) (선택)', { exact: true }).fill('3');
   // ⓘ 아이콘 — 클릭으로만 열린다 (모바일에 hover 가 없다)
-  const hintButton = page.getByRole('button', { name: '돌파 기준 봉 수 설명' });
+  const hintButton = page.getByRole('button', { name: '하락·바닥 탐색 봉 수 설명' });
   const hint = page.getByRole('tooltip');
   await hintButton.hover();
   await expect(hint).toBeHidden();
   await hintButton.click();
-  await expect(hint).toContainText('최고가');
-  await expect(hint).toContainText('lookbackBars · 2~200 · 기본 55');
+  await expect(hint).toContainText('직전 고점');
+  await expect(hint).toContainText('dropLookbackBars · 10~250 · 기본 40');
   // 다시 클릭하면 닫힌다
   await hintButton.click();
   await expect(hint).toBeHidden();
@@ -283,7 +282,7 @@ test('full MVP flow', async ({ page }, testInfo) => {
   // 7-1. 픽스처의 보통주 후보는 DART corp_code 매핑에 없으므로 재무 수집이
   // 차단 gap을 남긴다. 준비가 실패하고 해당 종목과 원인을 화면에 표시해야 한다.
   await page.goto('/backtests/new');
-  await page.getByRole('button', { name: /밸류·퀄리티 랭킹/ }).click();
+  await page.getByRole('button', { name: /저PER·고ROE 순위/ }).click();
   await page.getByRole('button', { name: '다음' }).click(); // 전략 → 기간
   await page.getByLabel('시작일').fill(PERIOD.from);
   await page.getByLabel('종료일').fill(PERIOD.to);
@@ -311,8 +310,8 @@ test('full MVP flow', async ({ page }, testInfo) => {
 
   // 봉만 쓰는 전략으로 바꾸면 같은 유니버스가 통과한다 — 게이트가 전략에만 반응한다
   await page.getByRole('button', { name: '1. 전략' }).click();
-  await page.getByRole('button', { name: /밸류·퀄리티 랭킹/ }).click(); // 선택 해제
-  await page.getByRole('button', { name: /전고점 돌파/ }).click();
+  await page.getByRole('button', { name: /저PER·고ROE 순위/ }).click(); // 선택 해제
+  await page.getByRole('button', { name: /바닥 다지기 반등 스윙/ }).click();
   await page.getByRole('button', { name: '3. 유니버스' }).click();
   // 전략을 바꾸면 리밸런스 주기(전략 파라미터 기반)도 바뀌어 이전 미리보기가
   // 무효화된다 — 다시 미리보기해야 한다(이미 동기화해 둔 날짜라 곧바로 통과한다).
@@ -360,8 +359,8 @@ test('rebalance schedule shows the applied trading day when a rebalance date fal
   await login(page);
 
   await page.goto('/backtests/new');
-  await page.getByRole('button', { name: /전고점 돌파/ }).click(); // 리밸런스 주기 기본값 1개월
-  await page.getByLabel('돌파 기준 봉 수', { exact: true }).fill('10');
+  await page.getByRole('button', { name: /바닥 다지기 반등 스윙/ }).click(); // 리밸런스 주기 기본값 1개월
+  await page.getByLabel('하락·바닥 탐색 봉 수', { exact: true }).fill('10');
   await page.getByLabel('변동성(ATR) 계산 기간', { exact: true }).fill('5');
   await page.getByRole('button', { name: '다음' }).click(); // 전략 → 기간
 
@@ -418,8 +417,8 @@ test('backtest run completes using only KRX daily bars for a delisted stock', as
   await login(page);
 
   await page.goto('/backtests/new');
-  await page.getByRole('button', { name: /전고점 돌파/ }).click();
-  await page.getByLabel('돌파 기준 봉 수', { exact: true }).fill('10');
+  await page.getByRole('button', { name: /바닥 다지기 반등 스윙/ }).click();
+  await page.getByLabel('하락·바닥 탐색 봉 수', { exact: true }).fill('10');
   await page.getByLabel('변동성(ATR) 계산 기간', { exact: true }).fill('5');
   await page.getByRole('button', { name: '다음' }).click(); // 전략 → 기간
 
@@ -450,8 +449,8 @@ test('backtest run completes using only KRX daily bars for a delisted stock', as
   // 대시보드는 전략 한국어 이름을 보인다 — kebab-case 식별자가 새면 안 된다 (D-044)
   await page.goto('/');
   const recent = page.getByText('최근 결과').locator('..').locator('..');
-  await expect(recent.getByText('전고점 돌파').first()).toBeVisible();
-  await expect(page.getByText('range-breakout')).toHaveCount(0);
+  await expect(recent.getByText('바닥 다지기 반등 스윙').first()).toBeVisible();
+  await expect(page.getByText('base-rebound-swing')).toHaveCount(0);
 
   // 알림 항목 설명은 전략 이름과 수익률을 첫 줄에 함께 진다 (D-044)
   await page.goto('/notifications');
@@ -459,7 +458,7 @@ test('backtest run completes using only KRX daily bars for a delisted stock', as
     .getByRole('listitem')
     .filter({ hasText: '백테스트가 완료되었습니다' })
     .first();
-  await expect(completed).toContainText('전고점 돌파');
+  await expect(completed).toContainText('바닥 다지기 반등 스윙');
   await expect(completed).toContainText('수익률');
 
 });

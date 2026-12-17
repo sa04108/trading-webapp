@@ -53,19 +53,34 @@ function buildDailyCandles(symbol = '005930'): Candle[] {
   while (cursor <= end) {
     const dayOfWeek = new Date(cursor).getUTCDay();
     if (dayOfWeek !== 0 && dayOfWeek !== 6) {
-      const phase = index % 60;
-      const base = phase < 35 ? 60_000 + phase * 400 : 74_000 - (phase - 35) * 500;
-      const open = base;
-      const close = base + 300;
+      const bar =
+        index === 120
+          ? { open: 70_000, high: 72_000, low: 69_000, close: 70_000 }
+          : index >= 121 && index <= 126
+            ? { open: 60_000, high: 60_200, low: 59_800, close: 60_000 }
+            : index === 127
+              ? { open: 60_000, high: 63_200, low: 59_800, close: 63_000 }
+              : index === 128
+                ? { open: 63_600, high: 63_900, low: 63_400, close: 63_700 }
+                : index === 129
+                  ? { open: 63_600, high: 64_100, low: 63_200, close: 63_900 }
+                  : (() => {
+                      const phase = index % 15;
+                      if (phase === 1) return { open: 70_000, high: 72_000, low: 69_000, close: 70_000 };
+                      if (phase >= 2 && phase <= 9) return { open: 60_000, high: 60_200, low: 59_800, close: 60_000 };
+                      if (phase === 10) return { open: 60_000, high: 63_200, low: 59_800, close: 63_000 };
+                      if (phase === 11) return { open: 63_000, high: 64_200, low: 62_800, close: 64_000 };
+                      return { open: 53_000, high: 53_200, low: 52_800, close: 53_000 };
+                    })();
       candles.push({
         symbol,
         market: 'KR',
         timeframe: '1d',
         tsMs: cursor,
-        open,
-        high: close + 200,
-        low: open - 400,
-        close,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
         volume: 1_000_000,
       });
       index += 1;
@@ -88,15 +103,10 @@ function universeRule(topN: number): BacktestRequest['universeRule'] {
 
 function buildRequest(topN = 1): BacktestRequest {
   return {
-    strategyId: 'range-breakout',
+    strategyId: 'base-rebound-swing',
     parameters: {
       // 유니버스·체결 검증에서 진입 필터의 영향을 분리한다.
       ...UNFILTERED_BREAKOUT_CONTROLS,
-      lookbackBars: 10,
-      atrPeriod: 5,
-      stopAtrMultiplier: 2,
-      takeProfitAtrMultiplier: 3,
-      riskPerTradePercent: 2,
     },
     universeRule: universeRule(topN),
     period: { from: '2025-07-27', to: '2026-07-24' },
@@ -233,10 +243,10 @@ describe('유니버스 규칙 백테스트 실행 (D-024)', () => {
 
     const notification = findNotification();
     expect(notification?.title).toBe('백테스트가 완료되었습니다');
-    expect(notification?.body).toContain('전고점 돌파');
+    expect(notification?.body).toContain('바닥 다지기 반등 스윙');
     expect(notification?.body).toContain('수익률');
     // kebab-case 식별자가 새면 안 된다
-    expect(notification?.body).not.toContain('range-breakout');
+    expect(notification?.body).not.toContain('base-rebound-swing');
   });
 
   it('worker가 period 이전 KRX warm-up을 전략에 공급하되 결과는 period 첫 봉부터 기록한다', { timeout: 90_000 }, async ({ scenario }) => {
@@ -263,7 +273,7 @@ describe('유니버스 규칙 백테스트 실행 (D-024)', () => {
     };
     // 10봉 워밍업의 보수적 달력 범위는 34일 전부터다.
     ctx.container.database.db.insert(symbolMasterCoverage).values({
-      startDate: '2025-07-29', endDate: '2025-10-31',
+      startDate: '2025-07-25', endDate: '2025-10-31',
       collectionVersion: readRuntimeVersions().collectionVersion, syncedAtMs: 0,
     }).run();
     await scenario.prepare(request);
@@ -410,7 +420,7 @@ describe('유니버스 규칙 백테스트 실행 (D-024)', () => {
       url: '/api/v1/backtests',
       cookies: { session: cookie },
       payload: {
-        strategyId: 'value-quality-rank',
+        strategyId: 'low-per-high-roe-rank',
         parameters: { ...UNFILTERED_RANK_CONTROLS, topN: 1, rebalanceMonths: 3, staleQuarters: 2 },
         universeRule: universeRule(1),
         timeframe: '1d',
@@ -438,7 +448,7 @@ describe('유니버스 규칙 백테스트 실행 (D-024)', () => {
       asOfTsMs: Date.parse('2025-07-31T00:00:00Z'),
     });
     const payload: BacktestRequest = {
-      strategyId: 'value-quality-rank',
+      strategyId: 'low-per-high-roe-rank',
       parameters: { ...UNFILTERED_RANK_CONTROLS, topN: 1, rebalanceMonths: 3, staleQuarters: 2 },
       universeRule: universeRule(2),
       timeframe: '1d',
@@ -691,7 +701,7 @@ describe('POST /backtests/:id/clone — 유니버스 자동 등록 (미리보기
           market: 'KOSPI',
           marketCapKrw: '500000000000000',
         },
-      ], [{ startDate: '2025-12-02', endDate: '2026-01-05' }]);
+      ], [{ startDate: '2025-11-28', endDate: '2026-01-05' }]);
 
       // 005930 은 예전에 미리보기를 거쳐 이미 등록·커버리지가 있다고 가정한다.
       registerSymbols(ctx.container, 'KR', ['005930']);

@@ -200,7 +200,7 @@ describe('BacktestPreparationOrchestrator NEEDS_DATA DART gate', () => {
     });
     const orchestrator = trackedOrchestrator(ctx.deps as never);
 
-    const required = await orchestrator.needsDart({ ...INPUT, strategyId: 'value-quality-rank' });
+    const required = await orchestrator.needsDart({ ...INPUT, strategyId: 'low-per-high-roe-rank' });
 
     expect(required).toBe(true);
     await orchestrator.stop();
@@ -222,7 +222,7 @@ describe('BacktestPreparationOrchestrator NEEDS_DATA DART gate', () => {
     });
     const orchestrator = trackedOrchestrator(ctx.deps as never);
 
-    const required = await orchestrator.needsDart({ ...INPUT, strategyId: 'value-quality-rank' });
+    const required = await orchestrator.needsDart({ ...INPUT, strategyId: 'low-per-high-roe-rank' });
 
     expect(required).toBe(true);
     await orchestrator.stop();
@@ -240,7 +240,7 @@ describe('BacktestPreparationOrchestrator NEEDS_DATA DART gate', () => {
     });
     const orchestrator = trackedOrchestrator(ctx.deps as never);
 
-    const required = await orchestrator.needsDart({ ...INPUT, strategyId: 'value-quality-rank' });
+    const required = await orchestrator.needsDart({ ...INPUT, strategyId: 'low-per-high-roe-rank' });
 
     expect(required).toBe(false);
     await orchestrator.stop();
@@ -727,13 +727,13 @@ describe('BacktestPreparationOrchestrator 종목별 외부 데이터 결손 제�
           query.keys?.includes('000660') === true
             ? [
                 ...['2025Q1', '2025Q2', '2025Q3', '2025Q4'].map((periodKey) => ({
-                  scope: 'SYMBOL', key: '000660', field: 'OPERATING_INCOME', periodKey,
+                  scope: 'SYMBOL', key: '000660', field: 'NET_INCOME', periodKey,
                   asOfTsMs: Date.parse('2026-01-04T00:00:00Z'), value: 1, unit: 'KRW',
                 })),
-                ...['CURRENT_ASSETS', 'CURRENT_LIABILITIES', 'TANGIBLE_ASSETS'].map((field) => ({
-                  scope: 'SYMBOL', key: '000660', field, periodKey: '2025Q4',
+                {
+                  scope: 'SYMBOL', key: '000660', field: 'TOTAL_EQUITY', periodKey: '2025Q4',
                   asOfTsMs: Date.parse('2026-01-04T00:00:00Z'), value: 1, unit: 'KRW',
-                })),
+                },
               ]
             : []
         ),
@@ -743,7 +743,7 @@ describe('BacktestPreparationOrchestrator 종목별 외부 데이터 결손 제�
 
     const job = orchestrator.start({
       ...INPUT,
-      strategyId: 'value-quality-rank',
+      strategyId: 'low-per-high-roe-rank',
       parameters: { topN: 1, rebalanceMonths: 3, staleQuarters: 2, marketTrendBars: 0 },
     });
     await waitFor(() => ['COMPLETED', 'FAILED'].includes(orchestrator.get(job.id)?.status ?? ''));
@@ -804,7 +804,7 @@ describe('BacktestPreparationOrchestrator 종목별 외부 데이터 결손 제�
 describe('BacktestPreparationOrchestrator 완료 preview coverage 불변식', () => {
   const valueInput: PreparationInput = {
     ...INPUT,
-    strategyId: 'value-quality-rank',
+    strategyId: 'low-per-high-roe-rank',
     parameters: { topN: 1, rebalanceMonths: 3, staleQuarters: 2, marketTrendBars: 0 },
   };
 

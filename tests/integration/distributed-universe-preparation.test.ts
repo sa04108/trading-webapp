@@ -14,7 +14,7 @@ const input: PreparationInput = {
     markets: ['KOSPI'], stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 1 }],
     rebalanceInterval: { unit: 'MONTH', value: 1 },
   },
-  period: { from: '2024-01-01', to: '2025-01-01' }, strategyId: 'range-breakout', parameters: UNFILTERED_BREAKOUT_CONTROLS,
+  period: { from: '2024-01-01', to: '2025-01-01' }, strategyId: 'base-rebound-swing', parameters: UNFILTERED_BREAKOUT_CONTROLS,
 };
 
 async function waitUntil(read: () => boolean, timeout = 60_000): Promise<void> {

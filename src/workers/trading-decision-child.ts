@@ -1,7 +1,6 @@
-import { ActionGapEntryGate, type ActionGapPeriods, latestActionGap, holdingActionGap, resetUnheldPriceState } from "../runtime/modules/backtest/domain/action-gap.js";
+import { ActionGapEntryGate, type ActionGapPeriods, holdingActionGap, resetUnheldPriceState } from "../runtime/modules/backtest/domain/action-gap.js";
 import { corporateActionGapPeriods } from "../runtime/modules/backtest/application/backtest-corporate-action-gaps.js";
 import { blockingFinancialGapExamples } from "../runtime/modules/backtest/application/backtest-financial-coverage.js";
-import { bootstrapTradingSymbolHistory } from "./trading-symbol-history.js";
 import { BUY_PRIORITY_SEED_SALT, evaluateDailyBar, adjustDailyOrderUnits, eligibleDailyOrders, markedEquity, membershipExits, prioritizeDailyOrders, requiredDailyBars } from "../runtime/modules/strategy/domain/daily-decision.js";
 import { readMarketIndex } from "../runtime/modules/market-data/application/market-index-history.js";
 import { createHash } from "node:crypto";
@@ -184,9 +183,6 @@ export async function calculate(message: { input: Input; date: string; execution
     if (held.includes(event.shortCode)) throw new Error(`보유 종목 ${event.shortCode}의 상장폐지(${event.effectiveDate})가 확인됐습니다. 최종 정산 수량과 대금을 대조해야 합니다.`);
     retired.set(event.shortCode, Date.parse(`${event.effectiveDate}T00:00:00Z`));
   }
-  const previousSymbols = new Set(checkpoint?.tracked ?? checkpoint?.members.map(member => member.symbol));
-  const swing = ["range-breakout", "ema-trend-switch", "rsi-reversion"].includes(strategy.id);
-  const entrants = new Set(checkpoint && swing ? symbols.filter(symbol => !previousSymbols.has(symbol)) : []);
   const actions = (await runtime.facts.getFacts({ scope: "SYMBOL", keys: symbols, fields: [CORPORATE_ACTION_FIELD] })).filter(fact => fact.field === CORPORATE_ACTION_FIELD);
   const range = corporateActionRawDateRange(actions);
   const changes = range ? runtime.symbolMaster.sharesChangesBetween(addCalendarDays(range.from, -CORPORATE_ACTION_ALIGNMENT_WINDOW.beforeDays), addCalendarDays(range.to, CORPORATE_ACTION_ALIGNMENT_WINDOW.afterDays), symbols) : [];
@@ -202,16 +198,6 @@ export async function calculate(message: { input: Input; date: string; execution
   const periods = periodsFor(gapFrom, message.date);
   const nextOpenPeriods: ActionGapPeriods = executionDate > message.date ? periodsFor(addCalendarDays(message.date, 1), executionDate) : new Map();
   const executionTs = Date.parse(executionDate);
-  const changedPriceHistory = new Set<string>();
-  if (checkpoint && swing) {
-    for (const symbol of symbols) {
-      const cutoff = latestActionGap(periods.get(symbol) ?? [], checkpoint.lastBar)?.to ?? -Infinity;
-      if (!held.includes(symbol) && cutoff !== (checkpoint.actionCutoffs?.[symbol] ?? -Infinity)) {
-        changedPriceHistory.add(symbol);
-        entrants.add(symbol);
-      }
-    }
-  }
   const candles = await runtime.candles.getCandlesArray({ market: "KR", timeframe: "1d", symbols, fromTsMs: from, toTsMs: latest });
   const histories = new Map<string, Candle[]>(symbols.map(symbol => [symbol, []]));
   function addHistory(batch: readonly Candle[]) {
@@ -221,8 +207,8 @@ export async function calculate(message: { input: Input; date: string; execution
   }
   addHistory(candles);
   if (originBar < from) {
-    // 장기 정지 후 거래 재개·신규 편입 종목만 최초 준비 경계까지 거슬러 올라간다.
-    const older = symbols.filter(symbol => entrants.has(symbol) || histories.get(symbol)!.length < minimumBars);
+    // 장기 정지 후 거래 재개 종목만 최초 준비 경계까지 거슬러 올라간다.
+    const older = symbols.filter(symbol => histories.get(symbol)!.length < minimumBars);
     if (older.length) {
       fromDate = kstDateOf(originBar);
       actionFromYear = Number(addCalendarDays(fromDate, -CORPORATE_ACTION_ALIGNMENT_WINDOW.afterDays).slice(0, 4));
@@ -256,7 +242,7 @@ export async function calculate(message: { input: Input; date: string; execution
       const resumed = addCalendarDays(kstDateOf(checkpoint.lastBar), 1);
       if (resumed < checkFrom) checkFrom = resumed;
     }
-    if (!checkpoint || entrants.has(symbol)) checkFrom = kstDateOf(originBar);
+    if (!checkpoint) checkFrom = kstDateOf(originBar);
     if (listed && listed > checkFrom) checkFrom = listed;
     for (let day = checkFrom; day <= message.date; day = addCalendarDays(day, 1)) {
       const state = calendar.classify(day, resolution.unionEntries.get(symbol)?.market ?? "KOSPI").state;
@@ -341,24 +327,12 @@ export async function calculate(message: { input: Input; date: string; execution
     }
     return result;
   };
-  if (checkpoint && (periods.size || changedPriceHistory.size)) {
+  if (checkpoint && periods.size) {
     for (const ts of timeline) {
       if (ts > first) break;
       gate.advance(ts, barsAt(ts));
     }
     if (!timeline.includes(first)) gate.advance(first, new Map());
-    // 과거 공시가 정정되면 변경된 미보유 종목만 최초 준비 경계부터 다시 계산한다.
-    for (const symbol of changedPriceHistory) resetUnheldPriceState(state, symbol);
-  }
-  if (checkpoint && entrants.size) {
-    const bootstrap = new Map<string, Candle[]>();
-    for (const symbol of entrants) {
-      const prior = histories.get(symbol)!.filter(bar => bar.tsMs >= originBar && bar.tsMs > gate.priceCutoff(symbol) && bar.tsMs <= checkpoint.lastBar);
-      if (prior.length) bootstrap.set(symbol, prior);
-    }
-    bootstrapTradingSymbolHistory({ strategy, state, parameters, initialCash: deployment.budgetKrw, beforeTsMs: checkpoint.lastBar + 1,
-      histories: bootstrap, cleanAfter: symbol => gate.priceCutoff(symbol), lastSeen: checkpoint.lastSeen, actions: new Map([...bootstrap.keys()].map(symbol =>
-        [symbol, factsView.corporateActions(symbol, checkpoint.lastBar).filter(action => action.effectiveTsMs >= originBar && action.effectiveTsMs > gate.priceCutoff(symbol))])) });
   }
   const timelineToRun = timeline.filter((ts) => ts > first && ts <= latest);
   const priorityCalls = checkpoint?.priorityCalls ?? previous?.priorityCalls ?? 0;

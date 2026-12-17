@@ -1,4 +1,3 @@
-import { UNFILTERED_BREAKOUT_CONTROLS } from "../helpers/swing-controls.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,16 +25,23 @@ describe("daily decision worker integration", () => {
       seedSymbolMasterUniverse(fakeContainer as never, ["2026-11-13"], [{ standardCode: "KR7005930003", shortCode: "005930", name: "삼성전자", market: "KOSPI", marketCapKrw: "5000000000" }]);
       database.db.insert(symbols).values({ code: "005930", market: "KR", name: "삼성전자", standardCode: "KR7005930003", createdAtMs: Date.now() }).run();
       new SqliteCorporateActionCoverageStore(database.db, { collectionVersion }).addCoverageResult("005930", [2025, 2026, 2027], [], Date.now());
-      const days = ["2026-11-09", "2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13", "2026-11-16"];
-      database.db.insert(krxDailyBars).values(days.map((date, i) => ({ shortCode: "005930", date, market: "KOSPI" as const, open: 100, high: i === 5 ? 140 : 105, low: 95, close: i === 5 ? 130 : 100, volume: 10000 }))).run();
+      const days = ["2026-10-29", "2026-10-30", "2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05", "2026-11-06", "2026-11-09", "2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13", "2026-11-16"];
+      database.db.insert(krxDailyBars).values(days.map((date, i) => ({
+        shortCode: "005930", date, market: "KOSPI" as const,
+        open: i === 2 ? 115 : 100,
+        high: i === 2 ? 120 : i === days.length - 1 ? 112 : 101,
+        low: i === 2 ? 110 : 99,
+        close: i === 2 ? 115 : i === days.length - 1 ? 110 : 100,
+        volume: 10000,
+      }))).run();
       const versionsPath = path.join(root, "versions.json"), buildRoot = path.join(root, "build");
       writeFileSync(versionsPath, JSON.stringify(readRuntimeVersions()));
       execFileSync(process.execPath, ["--input-type=module", "-e", 'import {buildTradingArtifacts} from "./scripts/build-trading-artifacts.mjs"; await buildTradingArtifacts({outputRoot:process.argv[1],runtimeVersionsPath:process.argv[2]})', buildRoot, versionsPath], { cwd: process.cwd(), stdio: "pipe" });
       const artifacts = new StrategyArtifacts({ dataRoot: root, buildRoot });
-      const artifact = artifacts.list().find((a) => a.strategyId === "range-breakout" && a.latest)!;
+      const artifact = artifacts.list().find((a) => a.strategyId === "base-rebound-swing" && a.latest)!;
       let now = Date.parse("2026-11-16T00:01:00Z");
       engine = new DailyTradingEngine({ databasePath, dataPath: database.dataPath, artifacts, now: () => now });
-      const deployment = { strategyId: artifact.strategyId, artifactHash: artifact.artifactHash, version: artifact.version, parameters: { ...UNFILTERED_BREAKOUT_CONTROLS, lookbackBars: 2, atrPeriod: 2 }, createdAtMs: Date.parse("2026-11-13T00:00:00Z"), activatedAtMs: null, budgetKrw: 100000, randomSeed: 1, universeRule: { markets: ["KOSPI"], stages: [{ criterion: "MARKET_CAP", direction: "HIGH", limit: 1 }], rebalanceInterval: { unit: "NONE", value: 1 } } };
+      const deployment = { strategyId: artifact.strategyId, artifactHash: artifact.artifactHash, version: artifact.version, parameters: { trendSmaBars: 0, minAverageTradingValueKrw: 0, dropLookbackBars: 10, minDropPercent: 3, minBouncePercent: 0, baseBars: 3, maxBaseRangePercent: 30, maxDailyMovePercent: 20, maxBaseVolatilityRatio: 0, maxBreakoutReturnPercent: 25, atrPeriod: 2 }, createdAtMs: Date.parse("2026-11-13T00:00:00Z"), activatedAtMs: null, budgetKrw: 100000, randomSeed: 1, universeRule: { markets: ["KOSPI"], stages: [{ criterion: "MARKET_CAP", direction: "HIGH", limit: 1 }], rebalanceInterval: { unit: "NONE", value: 1 } } };
       const warm = await engine.evaluate({ deployment, cashKrw: deployment.budgetKrw, portfolio: {}, checkpoint: null, warmupOnly: true } as never);
       expect(warm.orders).toEqual([]);
       now = Date.parse("2026-11-17T00:01:00Z");
