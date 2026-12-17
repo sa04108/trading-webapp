@@ -43,7 +43,7 @@ import { preparedPreviewToResolved } from '../../src/server/modules/backtest/app
 
 const DAY = 86_400_000;
 
-const STRATEGY_ID = 'range-breakout';
+const STRATEGY_ID = 'base-rebound-swing';
 /** range-breakout 은 rebalanceMonths 가 없다 — 리밸런스는 늘 period.from 하나뿐이다 */
 const MAIN_DATE = '2026-01-05';
 /** "봉이 전혀 없는 기간"의 기준일 — 종목 마스터에 이 날짜를 기록하되 가격 봉은 넣지 않는다. */
@@ -93,26 +93,27 @@ function buildTrendingDailyCandles(symbol = '005930', days = 43): Candle[] {
   let tradingDays = 0;
   let dayCursor = Date.UTC(2026, 0, 5); // 2026-01-05 (월)
 
-  const baseForDay = (day: number): number => {
-    if (day < 15) return 100 + day * 5; // 상승: 100 → 170
-    if (day < 23) return 170 - (day - 14) * 6; // 급락: 170 → 122
-    return 122 + (day - 22) * 5; // 재상승
+  const barForDay = (day: number): { open: number; high: number; low: number; close: number } => {
+    const phase = day % 15;
+    if (phase === 1) return { open: 150, high: 160, low: 145, close: 150 };
+    if (phase >= 2 && phase <= 9) return { open: 120, high: 121, low: 119, close: 120 };
+    if (phase === 10) return { open: 120, high: 132, low: 119, close: 130 };
+    if (phase === 11) return { open: 130, high: 133, low: 129, close: 132 };
+    return { open: 105, high: 106, low: 104, close: 105 };
   };
 
   while (tradingDays < days) {
     const dayOfWeek = new Date(dayCursor).getUTCDay();
     if (dayOfWeek !== 0 && dayOfWeek !== 6) {
-      const base = baseForDay(tradingDays);
-      const open = base;
-      const close = base + 2;
+      const { open, high, low, close } = barForDay(tradingDays);
       candles.push({
         symbol,
         market: 'KR',
         timeframe: '1d',
         tsMs: dayCursor,
         open,
-        high: close + 1,
-        low: open - 1,
+        high,
+        low,
         close,
         volume: 1_000,
       });
@@ -128,11 +129,6 @@ function buildRequest(): BacktestRequest {
     strategyId: STRATEGY_ID,
     parameters: {
       ...UNFILTERED_BREAKOUT_CONTROLS,
-      lookbackBars: 10,
-      atrPeriod: 5,
-      stopAtrMultiplier: 2,
-      takeProfitAtrMultiplier: 3,
-      riskPerTradePercent: 2,
     },
     universeRule: universeRule(1),
     period: { from: '2026-01-05', to: '2026-06-30' },
@@ -413,7 +409,7 @@ describe('backtest job queue (스펙 §10, §14)', () => {
       metrics: Record<string, unknown>;
     };
     expect(body.run.engineVersion).toBe(ENGINE_VERSION);
-    expect(body.run.strategyId).toBe('range-breakout');
+    expect(body.run.strategyId).toBe('base-rebound-swing');
     expect(body.run.feeModelVersion).toBe('kr-equity-default@2.1.0');
     expect(body.run.randomSeed).toBe(42);
     expect(body.run.universeHash).not.toBe('unknown');
@@ -642,7 +638,7 @@ describe('backtest job queue (스펙 §10, §14)', () => {
     ]);
     const payload: BacktestRequest = {
       ...buildRequest(),
-      strategyId: 'value-quality-rank',
+      strategyId: 'low-per-high-roe-rank',
       parameters: { ...UNFILTERED_RANK_CONTROLS, topN: 1, staleQuarters: 2 },
       period: { from: MAIN_DATE, to: '2026-01-07' },
       universeRule: {
@@ -661,7 +657,7 @@ describe('backtest job queue (스펙 §10, §14)', () => {
 
     expect(created.statusCode).toBe(422);
     expect((created.json() as { error: string }).error).toMatch(
-      /밸류·퀄리티 랭킹.*연속 리밸런스.*2026-01-05.*2026-01-06.*최소 1개 필요/,
+      /저PER·고ROE 순위.*연속 리밸런스.*2026-01-05.*2026-01-06.*최소 1개 필요/,
     );
     expect(ctx.container.jobQueue.countByStatus([
       'QUEUED', 'STARTING', 'RUNNING', 'CANCELLING', 'COMPLETED', 'FAILED', 'CANCELLED',
@@ -954,7 +950,7 @@ describe('backtest job queue (스펙 §10, §14)', () => {
       cookies: { session: cookie },
       payload: {
         ...buildRequest(),
-        parameters: { lookbackBars: 9_999 },
+        parameters: { dropLookbackBars: 9_999 },
       },
     });
     expect(badParams.statusCode).toBe(400);
@@ -1227,7 +1223,7 @@ describe('backtest job queue (스펙 §10, §14)', () => {
     const { ctx, cookie } = scenario;
     const job = ctx.container.jobQueue.enqueue({
       ...buildRequest(),
-      strategyId: 'value-quality-rank',
+      strategyId: 'low-per-high-roe-rank',
       parameters: { ...UNFILTERED_RANK_CONTROLS, topN: 1, rebalanceMonths: 3, staleQuarters: 2 },
     });
 
@@ -1249,7 +1245,7 @@ describe('backtest job queue (스펙 §10, §14)', () => {
     const { ctx, cookie } = scenario;
     const valueRequest: BacktestRequest = {
       ...buildRequest(),
-      strategyId: 'value-quality-rank',
+      strategyId: 'low-per-high-roe-rank',
       parameters: { ...UNFILTERED_RANK_CONTROLS, topN: 1, rebalanceMonths: 3, staleQuarters: 2 },
       risk: { maxPositions: 1 },
     };
@@ -1324,7 +1320,7 @@ describe('backtest job queue (스펙 §10, §14)', () => {
     const { ctx, cookie } = scenario;
     const valueRequest: BacktestRequest = {
       ...buildRequest(),
-      strategyId: 'value-quality-rank',
+      strategyId: 'low-per-high-roe-rank',
       parameters: { ...UNFILTERED_RANK_CONTROLS, topN: 1, rebalanceMonths: 3, staleQuarters: 2 },
       risk: { maxPositions: 1 },
     };
@@ -1475,7 +1471,7 @@ describe('backtest job queue (스펙 §10, §14)', () => {
     const { ctx, cookie } = scenario;
     const request: BacktestRequest = {
       ...buildRequest(),
-      strategyId: 'value-quality-rank',
+      strategyId: 'low-per-high-roe-rank',
       parameters: { ...UNFILTERED_RANK_CONTROLS, topN: 1, rebalanceMonths: 3, staleQuarters: 2 },
       risk: { maxPositions: 1 },
     };
@@ -1821,7 +1817,7 @@ describe('backtest job queue (스펙 §10, §14)', () => {
     const { ctx, cookie } = scenario;
     const request: BacktestRequest = {
       ...buildRequest(),
-      strategyId: 'value-quality-rank',
+      strategyId: 'low-per-high-roe-rank',
       parameters: { ...UNFILTERED_RANK_CONTROLS, topN: 1, rebalanceMonths: 3, staleQuarters: 2 },
     };
     const job = ctx.container.jobQueue.enqueue(request);
@@ -1833,7 +1829,7 @@ describe('backtest job queue (스펙 §10, §14)', () => {
     });
     expect(draft.statusCode).toBe(200);
     const body = draft.json() as { request: BacktestRequest; blockers: string[] };
-    expect(body.request.strategyId).toBe('value-quality-rank');
+    expect(body.request.strategyId).toBe('low-per-high-roe-rank');
     expect(body.blockers).toEqual([]);
   });
 

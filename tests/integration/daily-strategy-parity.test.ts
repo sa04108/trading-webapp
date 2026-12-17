@@ -41,9 +41,11 @@ describe('daily strategy decision parity', () => {
 });
 
 import { lowPerHighRoeRankStrategy } from '../../src/runtime/modules/strategy/strategies/low-per-high-roe-rank.js';
-import { valueQualityRankStrategy } from '../../src/runtime/modules/strategy/strategies/value-quality-rank.js';
 import { earningsAccelerationRankStrategy } from '../../src/runtime/modules/strategy/strategies/earnings-acceleration-rank.js';
 import type { Fact } from '../../src/runtime/modules/facts/domain/fact.js';
+import { z } from 'zod';
+import type { OrderIntent } from '../../src/runtime/modules/backtest/domain/types.js';
+import type { TradingStrategy } from '../../src/runtime/modules/strategy/domain/strategy.js';
 
 const longDays: number[] = [];
 for (let ts = Date.parse('2026-06-01T00:00:00Z'); longDays.length < 63; ts += 86_400_000) {
@@ -57,7 +59,7 @@ const facts: Fact[] = [
 ];
 
 describe('financial rank decision parity', () => {
-  it.each([lowPerHighRoeRankStrategy, valueQualityRankStrategy, earningsAccelerationRankStrategy])('$id matches actual backtest rebalance and next-bar orders', async (rankStrategy) => {
+  it.each([lowPerHighRoeRankStrategy, earningsAccelerationRankStrategy])('$id matches actual backtest rebalance and next-bar orders', async (rankStrategy) => {
     const rankParameters = rankStrategy.parameterSchema.parse({ topN: 1, marketTrendBars: 0, minAverageTradingValueKrw: 0, priceMomentumDays: 60, priceMomentumSkipDays: 0 });
     const rankDeployment = { ...deployment, strategyId: rankStrategy.id, version: rankStrategy.version, parameters: rankParameters, createdAtMs: longDays[61] };
     const rankRuntime = { ...runtime,
@@ -80,36 +82,46 @@ describe('financial rank decision parity', () => {
   });
 });
 
-import { rangeBreakoutStrategy } from '../../src/runtime/modules/strategy/strategies/range-breakout.js';
-import { emaTrendSwitchStrategy } from '../../src/runtime/modules/strategy/strategies/ema-trend-switch.js';
-import { rsiReversionStrategy } from '../../src/runtime/modules/strategy/strategies/rsi-reversion.js';
-
-describe('swing decision parity', () => {
-  it.each([rangeBreakoutStrategy, emaTrendSwitchStrategy, rsiReversionStrategy])('$id matches the first live order with backtest', async (swing) => {
-    const swingParameters = swing.parameterSchema.parse({ lookbackBars: 2, atrPeriod: 2, breakoutBufferAtr: 0, fastEmaBars: 2, slowEmaBars: 5, entryThresholdPercent: 0.01, entryAtrMultiplier: 0, correlationBars: 20, rsiPeriod: 2, entryRsi: 45, minAverageTradingValueKrw: 0, trendSmaBars: 0 });
-    const warmup = Math.max(1, swing.dataRequirements?.priceWarmupBars?.(swingParameters as never) ?? 1, swing.historyLookbackBars?.(swingParameters as never) ?? 1);
-    const source = longBars.slice(-(warmup + 1)).map((bar, index) => {
-      const close = swing.id === 'rsi-reversion' ? 200 - index + (index === warmup ? 1.9 : 0) : 100 + index * 2;
-      return { ...bar, open: close, high: close + 0.5, low: close - 0.5, close };
-    });
-    const current = source.at(-1)!.tsMs, previous = source.at(-2)!.tsMs;
-    const swingDeployment = { ...deployment, strategyId: swing.id, version: swing.version, parameters: swingParameters, createdAtMs: current };
-    const swingRuntime = { ...runtime, candles: { getCandlesArray: async ({ fromTsMs, toTsMs }: { fromTsMs: number; toTsMs: number }) => source.filter((bar) => bar.tsMs >= fromTsMs && bar.tsMs <= toTsMs) }, resolver: { resolveOrDescribeNeeds: async () => ({ kind: 'READY', unionEntries: new Map(), schedule: [{ rebalanceDate: day(current), members: [member] }], dataExclusions: [], corporateActionExclusions: [] }) } };
-    const observed = new Map<number, readonly unknown[]>();
-    const wrapped = { ...swing, onBars: (ctx: never, state: never, params: never) => { const result = swing.onBars(ctx, state, params); observed.set((ctx as { tsMs: number }).tsMs, result.orders); return result; } };
-    runBacktest(wrapped, { candles: source, initialCash: 100000, parameters: swingParameters, randomSeed: 1, maxPositions: 1, tradeFromTsMs: current, universeSchedule: [{ fromTsMs: current, members: [member] }], execution: { cost: { id: 'zero', version: '1', buyCommissionRate: 0, sellCommissionRate: 0, sellTaxRate: 0 }, slippage: { id: 'zero', version: '1', bps: 0, fixed: 0 }, rules: { tickSize: 0, minOrderQty: 1 } } });
-    const execute = (checkpoint: string | null, warmupOnly: boolean, ts: number) => calculate({ input: { deployment: swingDeployment, portfolio: {}, cashKrw: 100000, checkpoint, warmupOnly }, date: day(ts), bundlePath: '' } as never, {} as never, { ...bundle, getStrategy: () => swing } as never, swingRuntime as never);
-    const warm = await execute(null, true, previous);
-    const decision = await execute(warm.checkpoint, false, current);
-    expect(decision.orders).toEqual(observed.get(current));
-    const expected = swing.id === 'range-breakout' ? { quantity: 192, reason: 'BREAKOUT' } : swing.id === 'ema-trend-switch' ? { quantity: 71, reason: 'TREND' } : { quantity: 54, reason: 'REVERSION' };
-    expect(decision.orders).toEqual([{ symbol: member.symbol, side: 'BUY', ...expected }]);
-  });
+// 백테스트 엔진과 모의매매 판단 워커의 체결·이탈·자본변동 결손 동등성 검증용 최소 스윙 전략
+const paritySwingSchema = z.object({
+  entryClose: z.number().default(105),
+  stopClose: z.number().default(90),
+  buyQuantity: z.number().int().default(76),
 });
+type ParitySwingParams = z.infer<typeof paritySwingSchema>;
+const paritySwingStrategy: TradingStrategy<ParitySwingParams, { seen: number }> = {
+  id: 'parity-swing-fixture',
+  version: '1.0.0',
+  name: 'parity swing fixture',
+  description: 'parity swing fixture',
+  parameterSchema: paritySwingSchema,
+  historyLookbackBars: () => 2,
+  dataRequirements: { priceWarmupBars: () => 2, requiresCorporateActions: true },
+  initialize: () => ({ seen: 0 }),
+  onBars(context, state, params) {
+    state.seen += 1;
+    const orders: OrderIntent[] = [];
+    for (const [symbol, bar] of [...context.bars.entries()].sort(([a], [b]) => a < b ? -1 : 1)) {
+      const held = context.portfolio.positions.get(symbol);
+      if (held && held.quantity > 0) {
+        if (bar.close <= params.stopClose) orders.push({ symbol, side: 'SELL', quantity: held.quantity, reason: 'STOP' });
+        continue;
+      }
+      if (context.tradableSymbols !== null && !context.tradableSymbols.has(symbol)) continue;
+      const history = context.getHistory(symbol);
+      const prevClose = history.length >= 2 ? history[history.length - 2]!.close : null;
+      if (prevClose !== null && bar.close > prevClose && bar.close >= params.entryClose) {
+        orders.push({ symbol, side: 'BUY', quantity: params.buyQuantity, reason: 'BREAKOUT' });
+      }
+    }
+    return { orders };
+  },
+};
+const parityBundle = { ...bundle, getStrategy: () => paritySwingStrategy, reconcileState: () => {} };
 
 it('matches a breakout exit after a real next-open fill and a loss', async () => {
-  const p = rangeBreakoutStrategy.parameterSchema.parse({ lookbackBars: 2, atrPeriod: 2, breakoutBufferAtr: 0, minAverageTradingValueKrw: 0, trendSmaBars: 0 });
-  const warmup = Math.max(rangeBreakoutStrategy.dataRequirements!.priceWarmupBars!(p), rangeBreakoutStrategy.historyLookbackBars!(p));
+  const p = paritySwingStrategy.parameterSchema.parse({});
+  const warmup = Math.max(paritySwingStrategy.dataRequirements!.priceWarmupBars!(p), paritySwingStrategy.historyLookbackBars!(p));
   const dates = longDays.slice(-(warmup + 3));
   const source = dates.map((tsMs, i) => {
     const close = i < warmup ? 100 : i < warmup + 2 ? 110 : 80;
@@ -117,14 +129,13 @@ it('matches a breakout exit after a real next-open fill and a loss', async () =>
   });
   const first = dates[warmup]!, fill = dates[warmup + 1]!, exit = dates[warmup + 2]!;
   const observed = new Map<number, readonly unknown[]>();
-  const wrapped = { ...rangeBreakoutStrategy, onBars: (...args: Parameters<typeof rangeBreakoutStrategy.onBars>) => { const result = rangeBreakoutStrategy.onBars(...args); observed.set(args[0].tsMs, result.orders); return result; } };
+  const wrapped = { ...paritySwingStrategy, onBars: (...args: Parameters<typeof paritySwingStrategy.onBars>) => { const result = paritySwingStrategy.onBars(...args); observed.set(args[0].tsMs, result.orders); return result; } };
   const backtest = runBacktest(wrapped, { candles: source, initialCash: 100000, parameters: p, randomSeed: 1, maxPositions: 1, tradeFromTsMs: first, universeSchedule: [{ fromTsMs: first, members: [member] }], execution: { cost: { id: 'zero', version: '1', buyCommissionRate: 0, sellCommissionRate: 0, sellTaxRate: 0 }, slippage: { id: 'zero', version: '1', bps: 0, fixed: 0 }, rules: { tickSize: 0, minOrderQty: 1 } } });
   const entryFill = backtest.fills[0]!;
   expect(entryFill).toMatchObject({ symbol: member.symbol, side: 'BUY', price: 110 });
   const liveRuntime = { ...runtime, candles: { getCandlesArray: async ({ fromTsMs, toTsMs }: { fromTsMs: number; toTsMs: number }) => source.filter((bar) => bar.tsMs >= fromTsMs && bar.tsMs <= toTsMs) }, resolver: { resolveOrDescribeNeeds: async () => ({ kind: 'READY', unionEntries: new Map(), schedule: [{ rebalanceDate: day(first), members: [member] }], dataExclusions: [], corporateActionExclusions: [] }) } };
-  const liveDeployment = { ...deployment, strategyId: rangeBreakoutStrategy.id, version: rangeBreakoutStrategy.version, parameters: p, createdAtMs: first };
-  const liveBundle = { ...bundle, getStrategy: () => rangeBreakoutStrategy };
-  const execute = (checkpoint: string | null, warmupOnly: boolean, ts: number, held: boolean) => calculate({ input: { deployment: liveDeployment, portfolio: held ? { [member.symbol]: { quantity: entryFill.quantity, cost: entryFill.grossAmount, enteredAtMs: fill } } : {}, cashKrw: held ? 100000 - entryFill.grossAmount : 100000, checkpoint, warmupOnly }, date: day(ts), bundlePath: '' } as never, {} as never, liveBundle as never, liveRuntime as never);
+  const liveDeployment = { ...deployment, strategyId: paritySwingStrategy.id, version: paritySwingStrategy.version, parameters: p, createdAtMs: first };
+  const execute = (checkpoint: string | null, warmupOnly: boolean, ts: number, held: boolean) => calculate({ input: { deployment: liveDeployment, portfolio: held ? { [member.symbol]: { quantity: entryFill.quantity, cost: entryFill.grossAmount, enteredAtMs: fill } } : {}, cashKrw: held ? 100000 - entryFill.grossAmount : 100000, checkpoint, warmupOnly }, date: day(ts), bundlePath: '' } as never, {} as never, parityBundle as never, liveRuntime as never);
   const warm = await execute(null, true, dates[warmup - 1]!, false);
   const entry = await execute(warm.checkpoint, false, first, false);
   expect(entry.orders).toEqual(observed.get(first));
@@ -136,7 +147,7 @@ it('matches a breakout exit after a real next-open fill and a loss', async () =>
 });
 
 it('matches changed membership, a partial forced exit, and deferred competing buys', async () => {
-  const p = rangeBreakoutStrategy.parameterSchema.parse({ lookbackBars: 2, atrPeriod: 2, breakoutBufferAtr: 0, minAverageTradingValueKrw: 0, trendSmaBars: 0 });
+  const p = paritySwingStrategy.parameterSchema.parse({});
   const dates = longDays.slice(35, 45);
   const first = dates[3]!, fillAt = dates[4]!, change = dates[5]!, partialAt = dates[6]!, releaseAt = dates[7]!, buyFillAt = dates[8]!;
   const outgoing = member;
@@ -153,16 +164,16 @@ it('matches changed membership, a partial forced exit, and deferred competing bu
     actionCoverage: { getCoveredYears: () => new Map([outgoing, ...incoming].map(m => [m.symbol, [2025, 2026]])), getGapYears: () => new Map() },
   };
   const observed = new Map<number, readonly unknown[]>();
-  const wrapped = { ...rangeBreakoutStrategy, onBars: (...args: Parameters<typeof rangeBreakoutStrategy.onBars>) => { const result = rangeBreakoutStrategy.onBars(...args); observed.set(args[0].tsMs, result.orders); return result; } };
+  const wrapped = { ...paritySwingStrategy, onBars: (...args: Parameters<typeof paritySwingStrategy.onBars>) => { const result = paritySwingStrategy.onBars(...args); observed.set(args[0].tsMs, result.orders); return result; } };
   const result = runBacktest(wrapped, { candles: source, initialCash: 100000, parameters: p, randomSeed: 1, maxPositions: 3, tradeFromTsMs: first, universeSchedule: pin, execution: { cost: { id: 'zero', version: '1', buyCommissionRate: 0, sellCommissionRate: 0, sellTaxRate: 0 }, slippage: { id: 'zero', version: '1', bps: 0, fixed: 0 }, rules: { tickSize: 0, minOrderQty: 1, maxVolumeParticipationRate: 0.5 } } });
   const entryFill = result.fills.find(fill => fill.tsMs === fillAt && fill.symbol === outgoing.symbol)!;
   expect(entryFill).toMatchObject({ side: 'BUY', quantity: 76, price: 110 });
   const partial = result.fills.find(fill => fill.tsMs === partialAt && fill.symbol === outgoing.symbol)!;
   expect(partial).toMatchObject({ side: 'SELL', quantity: 5, price: 110 });
-  const scenarioDeployment = { ...deployment, strategyId: rangeBreakoutStrategy.id, version: rangeBreakoutStrategy.version, parameters: p, createdAtMs: first };
+  const scenarioDeployment = { ...deployment, strategyId: paritySwingStrategy.id, version: paritySwingStrategy.version, parameters: p, createdAtMs: first };
   const bought = result.fills.filter(fill => fill.tsMs === releaseAt && fill.side === 'BUY');
   expect(bought.map(fill => ({ symbol: fill.symbol, quantity: fill.quantity }))).toEqual([{ symbol: '035420', quantity: 76 }, { symbol: '000660', quantity: 76 }]);
-  const execute = (checkpoint: string | null, warmupOnly: boolean, ts: number, quantity: number, includeBought = false) => calculate({ input: { deployment: scenarioDeployment, portfolio: { ...(quantity ? { [outgoing.symbol]: { quantity, cost: quantity * 110, enteredAtMs: fillAt } } : {}), ...Object.fromEntries((includeBought ? bought : []).map(fill => [fill.symbol, { quantity: fill.quantity, cost: fill.grossAmount, enteredAtMs: releaseAt }])) }, cashKrw: 100000 - quantity * 110 - (includeBought ? bought.reduce((sum, fill) => sum + fill.grossAmount, 0) : 0), checkpoint, warmupOnly }, date: day(ts), bundlePath: '' } as never, {} as never, { ...bundle, getStrategy: () => rangeBreakoutStrategy } as never, scenarioRuntime as never);
+  const execute = (checkpoint: string | null, warmupOnly: boolean, ts: number, quantity: number, includeBought = false) => calculate({ input: { deployment: scenarioDeployment, portfolio: { ...(quantity ? { [outgoing.symbol]: { quantity, cost: quantity * 110, enteredAtMs: fillAt } } : {}), ...Object.fromEntries((includeBought ? bought : []).map(fill => [fill.symbol, { quantity: fill.quantity, cost: fill.grossAmount, enteredAtMs: releaseAt }])) }, cashKrw: 100000 - quantity * 110 - (includeBought ? bought.reduce((sum, fill) => sum + fill.grossAmount, 0) : 0), checkpoint, warmupOnly }, date: day(ts), bundlePath: '' } as never, {} as never, parityBundle as never, scenarioRuntime as never);
   const warm = await execute(null, true, dates[2]!, 0);
   const entry = await execute(warm.checkpoint, false, first, 0);
   expect(entry.orders).toEqual(observed.get(first));
@@ -186,7 +197,7 @@ import { TradingService, type TradingDecisionEngine, type StrategyArtifactStore 
 import type { TradingSetup } from '../../src/shared/schemas/trading.js';
 
 it('executes the worker decision through the paper service and matches the backtest fill', async () => {
-  const p = rangeBreakoutStrategy.parameterSchema.parse({ lookbackBars: 2, atrPeriod: 2, breakoutBufferAtr: 0, minAverageTradingValueKrw: 0, trendSmaBars: 0 });
+  const p = paritySwingStrategy.parameterSchema.parse({});
   const dates = longDays.slice(-5);
   const source = dates.map((tsMs, index) => {
     const close = index < 3 ? 100 : 110;
@@ -194,17 +205,17 @@ it('executes the worker decision through the paper service and matches the backt
   });
   const first = dates[3]!, nextOpen = dates[4]!;
   const execution = { cost: { id: 'zero-cost', version: '1', buyCommissionRate: 0, sellCommissionRate: 0, sellTaxRate: 0 }, slippage: { id: 'zero-slippage', version: '1', bps: 0, fixed: 0 }, rules: { tickSize: 0, minOrderQty: 1, maxVolumeParticipationRate: 0.1 } };
-  const backtest = runBacktest(rangeBreakoutStrategy, { candles: source, initialCash: 100000, parameters: p, randomSeed: 1, maxPositions: 1, maxPositionWeightPercent: 100, tradeFromTsMs: first, universeSchedule: [{ fromTsMs: dates[2]!, members: [member] }], execution });
+  const backtest = runBacktest(paritySwingStrategy, { candles: source, initialCash: 100000, parameters: p, randomSeed: 1, maxPositions: 1, maxPositionWeightPercent: 100, tradeFromTsMs: first, universeSchedule: [{ fromTsMs: dates[2]!, members: [member] }], execution });
   expect(backtest.fills).toMatchObject([{ symbol: member.symbol, side: 'BUY', quantity: 25, price: 110, commission: 0, tax: 0 }]);
   const database = openDatabase(':memory:');
   const now = nextOpen + 60 * 60 * 1000;
   const marketData = { quotes: async (symbols: string[]) => symbols.map(symbol => ({ symbol, price: 110, timestampMs: now })), dailyCandles: async () => [] };
   const broker = createPaperTradingBroker({ database, marketData, now: () => now });
-  const artifacts: StrategyArtifactStore = { list: () => [{ strategyId: rangeBreakoutStrategy.id, name: rangeBreakoutStrategy.name, description: '', artifactHash: 'a'.repeat(64), version: rangeBreakoutStrategy.version, latest: true, executionVersion: '1', parameterSchema: {} }], load: async () => rangeBreakoutStrategy, bundlePath: () => '' };
+  const artifacts: StrategyArtifactStore = { list: () => [{ strategyId: paritySwingStrategy.id, name: paritySwingStrategy.name, description: '', artifactHash: 'a'.repeat(64), version: paritySwingStrategy.version, latest: true, executionVersion: '1', parameterSchema: {} }], load: async () => paritySwingStrategy, bundlePath: () => '' };
   const localRuntime = { ...runtime, candles: { getCandlesArray: async (query: { fromTsMs: number; toTsMs: number }) => source.filter(bar => bar.tsMs >= query.fromTsMs && bar.tsMs <= query.toTsMs) }, resolver: { resolveOrDescribeNeeds: async () => ({ kind: 'READY', unionEntries: new Map(), schedule: [{ fromTsMs: dates[2]!, rebalanceDate: day(dates[2]!), members: [member] }], dataExclusions: [], corporateActionExclusions: [] }) } };
-  const engine: TradingDecisionEngine = { canTrade: () => true, evaluate: input => calculate({ input, date: day(input.warmupOnly ? dates[2]! : first), bundlePath: '' }, database, { ...bundle, getStrategy: () => rangeBreakoutStrategy } as never, localRuntime as never), close: async () => {} };
+  const engine: TradingDecisionEngine = { canTrade: () => true, evaluate: input => calculate({ input, date: day(input.warmupOnly ? dates[2]! : first), bundlePath: '' }, database, parityBundle as never, localRuntime as never), close: async () => {} };
   const service = new TradingService({ database, broker, artifacts, engine, now: () => now });
-  const config: TradingSetup = { strategyId: rangeBreakoutStrategy.id, artifactHash: 'a'.repeat(64), parameters: p, universeRule: { markets: ['KOSPI'], stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 1 }], rebalanceInterval: { unit: 'MONTH', value: 1 } }, timeframe: '1d', budgetKrw: 100000, maxPositions: 1, maxPositionPercent: 100, dailyLossLimitPercent: 5, maxOrderKrw: 100000, maxSlippageBps: 0, randomSeed: 1, sourceJobId: null, paperCommissionProfileId: 'zero-cost', paperSlippageProfileId: 'zero-slippage' };
+  const config: TradingSetup = { strategyId: paritySwingStrategy.id, artifactHash: 'a'.repeat(64), parameters: p, universeRule: { markets: ['KOSPI'], stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 1 }], rebalanceInterval: { unit: 'MONTH', value: 1 } }, timeframe: '1d', budgetKrw: 100000, maxPositions: 1, maxPositionPercent: 100, dailyLossLimitPercent: 5, maxOrderKrw: 100000, maxSlippageBps: 0, randomSeed: 1, sourceJobId: null, paperCommissionProfileId: 'zero-cost', paperSlippageProfileId: 'zero-slippage' };
   try {
     await service.tick();
     await service.register(config, service.snapshot().revision, 'test', 100000);
@@ -218,7 +229,7 @@ it('executes the worker decision through the paper service and matches the backt
 });
 
 it('keeps an action-gap entry out of both backtest fills and paper decisions while a healthy peer trades', async () => {
-  const p = rangeBreakoutStrategy.parameterSchema.parse({ lookbackBars: 2, atrPeriod: 2, breakoutBufferAtr: 0, minAverageTradingValueKrw: 0, trendSmaBars: 0 });
+  const p = paritySwingStrategy.parameterSchema.parse({});
   const dates = longDays.slice(35, 45);
   const affected = member, peer = { ...member, symbol: '000660' };
   const first = dates[3]!, event = dates[4]!;
@@ -230,13 +241,13 @@ it('keeps an action-gap entry out of both backtest fills and paper decisions whi
   const execution = { cost: { id: 'zero', version: '1', buyCommissionRate: 0, sellCommissionRate: 0, sellTaxRate: 0 }, slippage: { id: 'zero', version: '1', bps: 0, fixed: 0 }, rules: { tickSize: 0, minOrderQty: 1 } };
   const input = { candles: source, initialCash: 100000, parameters: p, randomSeed: 1, maxPositions: 2, tradeFromTsMs: first, universeSchedule: schedule, execution,
     actionGapPeriods: new Map([[affected.symbol, [{ from: event, to: event, year: 2026 }]]]) };
-  const backtest = runBacktest(rangeBreakoutStrategy, input);
+  const backtest = runBacktest(paritySwingStrategy, input);
   const peerFill = backtest.fills.find(fill => fill.symbol === peer.symbol && fill.side === 'BUY');
   expect(peerFill).toMatchObject({ tsMs: event, price: 110 });
   expect(backtest.fills.filter(fill => fill.tsMs === event && fill.symbol === affected.symbol)).toEqual([]);
   expect(backtest.fills.filter(fill => fill.side === 'SELL')).toEqual([]);
   expect(backtest.fills.find(fill => fill.symbol === affected.symbol && fill.side === 'BUY')).toMatchObject({ tsMs: dates[8], price: 120 });
-  const heldGapBacktest = runBacktest(rangeBreakoutStrategy, {
+  const heldGapBacktest = runBacktest(paritySwingStrategy, {
     ...input,
     actionGapPeriods: new Map([[affected.symbol, [{ from: dates[5]!, to: dates[5]!, year: 2026 }]]]),
   });
@@ -253,10 +264,10 @@ it('keeps an action-gap entry out of both backtest fills and paper decisions whi
       getGapDetails: () => new Map([[affected.symbol, [{ year: 2026, periodKey: day(event), reason: '발행주식수 누락', severity: 'BLOCKING' }]]]) },
     symbolMaster: { isRangeCovered: () => true, sharesChangesBetween: (from: string, to: string) => from <= day(event) && day(event) <= to ? (peerSplits ? [affected, peer] : [affected]).map(item => ({ shortCode: item.symbol, effectiveDate: day(event), ratio: 2 })) : [] },
   };
-  const paperDeployment = { ...deployment, strategyId: rangeBreakoutStrategy.id, version: rangeBreakoutStrategy.version, parameters: p, createdAtMs: first };
+  const paperDeployment = { ...deployment, strategyId: paritySwingStrategy.id, version: paritySwingStrategy.version, parameters: p, createdAtMs: first };
   const execute = (checkpoint: string | null, warmupOnly: boolean, ts: number, portfolio = {}, executionDate?: string) => calculate({ input: { deployment: paperDeployment,
     portfolio, cashKrw: 100000, checkpoint, warmupOnly }, date: day(ts), executionDate, bundlePath: '' } as never, {} as never,
-    { ...bundle, getStrategy: () => rangeBreakoutStrategy } as never, paperRuntime as never);
+    parityBundle as never, paperRuntime as never);
   const warm = await execute(null, true, dates[2]!);
   const signal = await execute(warm.checkpoint, false, first);
   expect(signal.orders.map(order => order.symbol).sort()).toEqual([peer.symbol, affected.symbol]);
@@ -264,13 +275,13 @@ it('keeps an action-gap entry out of both backtest fills and paper decisions whi
   expect(nextOpen.orders.map(order => order.symbol)).toEqual([peer.symbol]);
   // 한 자리에서는 결손이 없으면 첫 후보가 체결되고, 주문일 결손이면 같은 신호의 차순위가 체결된다.
   const capped = { ...input, maxPositions: 1 };
-  expect(runBacktest(rangeBreakoutStrategy, { ...capped, actionGapPeriods: undefined }).fills[0]?.symbol).toBe(affected.symbol);
-  const available = runBacktest(rangeBreakoutStrategy, capped).fills.filter(fill => fill.tsMs === event);
+  expect(runBacktest(paritySwingStrategy, { ...capped, actionGapPeriods: undefined }).fills[0]?.symbol).toBe(affected.symbol);
+  const available = runBacktest(paritySwingStrategy, capped).fills.filter(fill => fill.tsMs === event);
   expect(available.map(({ symbol, quantity }) => ({ symbol, quantity }))).toEqual(nextOpen.orders.map(({ symbol, quantity }) => ({ symbol, quantity })));
   peerSplits = true;
   const afterSplit = source.map(bar => bar.symbol === peer.symbol && bar.tsMs >= event
     ? { ...bar, open: bar.open / 2, high: bar.high / 2, low: bar.low / 2, close: bar.close / 2 } : bar);
-  const splitFills = runBacktest(rangeBreakoutStrategy, { ...capped, candles: afterSplit, facts: [split] }).fills.filter(fill => fill.tsMs === event);
+  const splitFills = runBacktest(paritySwingStrategy, { ...capped, candles: afterSplit, facts: [split] }).fills.filter(fill => fill.tsMs === event);
   const splitOpen = await execute(warm.checkpoint, false, first, {}, day(event));
   expect(splitFills).toMatchObject([{ symbol: peer.symbol, price: 55, quantity: peerFill!.quantity * 2 }]);
   expect(splitOpen.orders).toMatchObject([{ symbol: peer.symbol, quantity: splitFills[0]!.quantity }]);

@@ -67,7 +67,7 @@ async function injectPreparedPreview(
     ...options,
     payload: {
       ...options.payload,
-      strategyId: options.payload.strategyId ?? 'range-breakout',
+      strategyId: options.payload.strategyId ?? 'base-rebound-swing',
       parameters: options.payload.parameters ?? {},
     },
   };
@@ -515,7 +515,7 @@ describe('POST /backtests/universe-preview', () => {
     );
     // Availability is now computed by durable validation and persisted for HTTP reuse.
     const details = await ctx.container.backtestPreparationOrchestrator.getReadyPreviewDetails(
-      preparationInputSchema.parse({ ...payload, strategyId: 'range-breakout', parameters: {} }),
+      preparationInputSchema.parse({ ...payload, strategyId: 'base-rebound-swing', parameters: {} }),
     );
     expect(details?.fundamentalSymbols).toEqual([]);
     expect(availability).toHaveBeenCalledWith(new Map());
@@ -1055,7 +1055,7 @@ describe('POST /backtests/universe-preview — SymbolMasterNotCoveredError 매�
       payload: {
         universeRule: marketCapRule(),
         period: { from: date, to: date },
-        strategyId: 'range-breakout',
+        strategyId: 'base-rebound-swing',
         parameters: {},
       },
     });
@@ -1145,7 +1145,7 @@ describe('POST /backtests/universe-preview — 3단계 파이프라인 진단 (T
           rebalanceInterval: { unit: 'DAY', value: 1 },
         },
         period: { from: EFFECTIVE_DATE, to: EFFECTIVE_DATE },
-        strategyId: 'range-breakout',
+        strategyId: 'base-rebound-swing',
         parameters: {},
       },
     });
@@ -1197,7 +1197,7 @@ describe('POST /backtests/universe-preview — 3단계 파이프라인 진단 (T
             rebalanceInterval: { unit: 'DAY', value: 1 },
           },
           period: { from: EFFECTIVE_DATE, to: EFFECTIVE_DATE },
-          strategyId: 'range-breakout',
+          strategyId: 'base-rebound-swing',
           parameters: {},
         },
       });

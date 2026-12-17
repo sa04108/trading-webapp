@@ -10,7 +10,7 @@ const it = authenticatedTest.extend({ appOptions: { agentPreparation: true } });
 const MIB = 1024 ** 2;
 const request: BacktestRequest = {
   universeRule: { markets: ['KOSPI'], stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 32 }], rebalanceInterval: { unit: 'DAY', value: 1 } },
-  period: { from: '2026-01-05', to: '2026-01-06' }, strategyId: 'ema-trend-switch', parameters: {},
+  period: { from: '2026-01-05', to: '2026-01-06' }, strategyId: 'base-rebound-swing', parameters: {},
   capital: { initialCash: 1_000_000, currency: 'KRW' },
   execution: { fillTiming: 'NEXT_BAR_OPEN', commissionProfileId: 'zero-cost', slippageProfileId: 'zero-slippage' },
   risk: { maxPositions: 1 }, randomSeed: 1,
@@ -83,7 +83,7 @@ describe('배정 준비 진행 정보', () => {
     await ctx.container.factRepository.saveFacts(memoryFacts(symbolCount, financialRows, actionRowsPerSymbol));
     await coordinator.snapshots.ensureLatest();
     vi.spyOn(coordinator.backtests, 'claim').mockReturnValue({ status: 'EMPTY' });
-    const financialRequest = { ...request, strategyId: 'value-quality-rank' };
+    const financialRequest = { ...request, strategyId: 'low-per-high-roe-rank' };
     const job = ctx.container.jobQueue.enqueue(financialRequest, schedule);
     const basePlan = planFor(job, 0);
     const maxResidentRows = largestFinancialRows + symbolCount * actionRowsPerSymbol;

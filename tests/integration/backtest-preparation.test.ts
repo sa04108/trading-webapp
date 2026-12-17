@@ -31,7 +31,7 @@ const previewInput = (criterion: 'MARKET_CAP' | 'PER' = 'MARKET_CAP'): Preparati
     rebalanceInterval: { unit: 'DAY', value: 1 },
   },
   period: { from: '2026-01-05', to: '2026-01-05' },
-  strategyId: 'range-breakout',
+  strategyId: 'base-rebound-swing',
   parameters: {},
 });
 
@@ -449,7 +449,7 @@ describe('backtest preparation HTTP/SSE', () => {
     expect(response.json<{ error: string }>().error).toMatch(/DART/);
   });
 
-  for (const strategyId of ['range-breakout', 'value-quality-rank']) {
+  for (const strategyId of ['base-rebound-swing', 'low-per-high-roe-rank']) {
     it(`DART key가 없고 ${strategyId} 실전 전략의 final-union sync가 실제 필요하면 503이다`, async ({ ctx, cookie }) => {
       await seedReadyUniverse(ctx, undefined, false);
 
@@ -492,7 +492,7 @@ describe('backtest preparation HTTP/SSE', () => {
       cookies: { session: cookie },
       payload: {
         ...input,
-        strategyId: 'value-quality-rank',
+        strategyId: 'low-per-high-roe-rank',
         universeRule,
       },
     });
@@ -513,7 +513,7 @@ describe('backtest preparation HTTP/SSE', () => {
     const input = previewInput();
     const preparation = {
       ...input,
-      strategyId: 'value-quality-rank',
+      strategyId: 'low-per-high-roe-rank',
       universeRule: {
         ...input.universeRule,
         stages: [
@@ -543,7 +543,7 @@ describe('backtest preparation HTTP/SSE', () => {
     const input = previewInput();
     const preparation = {
       ...input,
-      strategyId: 'value-quality-rank',
+      strategyId: 'low-per-high-roe-rank',
       universeRule: {
         ...input.universeRule,
         stages: [
@@ -571,13 +571,13 @@ describe('backtest preparation HTTP/SSE', () => {
     const response = await ctx.app.inject({
       method: 'POST', url: '/api/v1/backtests/universe-preview',
       cookies: { session: cookie },
-      payload: { ...previewInput(), strategyId: 'value-quality-rank' },
+      payload: { ...previewInput(), strategyId: 'low-per-high-roe-rank' },
     });
 
     expect(response.statusCode).toBe(503);
   });
 
-  for (const strategyId of ['range-breakout', 'value-quality-rank']) {
+  for (const strategyId of ['base-rebound-swing', 'low-per-high-roe-rank']) {
     it(`DART key가 없어도 ${strategyId} 실전 전략의 필요한 연도를 모두 시도했으면 503이 아니다`, async ({ ctx, cookie }) => {
       await seedReadyUniverse(ctx);
       registerSymbols(ctx.container, 'KR', ['005930']);

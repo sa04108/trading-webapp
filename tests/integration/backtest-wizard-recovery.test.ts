@@ -10,7 +10,7 @@ import { preparationRuntimeVersions, preparationRuntimeVersionsJson } from '../.
 
 const it = authenticatedTest.extend({ appOptions: { agentPreparation: true } });
 const input: PreparationInput = {
-  strategyId: 'range-breakout', parameters: UNFILTERED_BREAKOUT_CONTROLS,
+  strategyId: 'base-rebound-swing', parameters: UNFILTERED_BREAKOUT_CONTROLS,
   period: { from: '2024-01-01', to: '2025-01-01' },
   universeRule: { markets: ['KOSPI'], stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 1 }], rebalanceInterval: { unit: 'MONTH', value: 1 } },
 };

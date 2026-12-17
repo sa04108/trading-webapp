@@ -12,7 +12,7 @@ import { seedSymbolMasterUniverse } from '../helpers/symbol-master-seed.js';
 
 const ts = (date: string): number => Date.parse(`${date}T00:00:00Z`);
 
-function request(strategyId = 'range-breakout'): BacktestRequest {
+function request(strategyId = 'base-rebound-swing'): BacktestRequest {
   return {
     strategyId,
     parameters: strategyId === 'cross-sectional-momentum'

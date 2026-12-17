@@ -37,7 +37,7 @@ function coverage(
 
 describe('findFinancialCoverageGap', () => {
   it('lookback을 포함한 필수 연도를 최종 유니버스 모든 종목에 요구한다', () => {
-    const strategy = registry.get('value-quality-rank')!;
+    const strategy = registry.get('low-per-high-roe-rank')!;
     const gap = findFinancialCoverageGap({
       request,
       strategy,
@@ -61,7 +61,7 @@ describe('findFinancialCoverageGap', () => {
   it('모든 종목의 필수 연도가 완전하면 실제 fact 행 수와 무관하게 통과한다', () => {
     expect(findFinancialCoverageGap({
       request,
-      strategy: registry.get('value-quality-rank')!,
+      strategy: registry.get('low-per-high-roe-rank')!,
       symbols: ['005930', '000660'],
       coverage: coverage({
         '005930': [2023, 2024, 2025, 2026],
@@ -73,14 +73,14 @@ describe('findFinancialCoverageGap', () => {
   it('재무를 요구하지 않는 전략은 coverage가 없어도 통과한다', () => {
     expect(findFinancialCoverageGap({
       request,
-      strategy: registry.get('range-breakout')!,
+      strategy: registry.get('base-rebound-swing')!,
       symbols: ['005930'],
       coverage: coverage({}),
     })).toBeNull();
   });
 
   it('재무 전략이 lookback을 생략하면 요청 기간 연도만 요구한다', () => {
-    const base = registry.get('range-breakout')!;
+    const base = registry.get('base-rebound-swing')!;
     expect(findFinancialCoverageGap({
       request,
       strategy: { ...base, requiresFundamentals: true },
@@ -95,7 +95,7 @@ describe('findFinancialCoverageGap', () => {
   });
 
   it('lookback만 선언한 미래 전략도 preparation plan과 같이 coverage를 요구한다', () => {
-    const base = registry.get('range-breakout')!;
+    const base = registry.get('base-rebound-swing')!;
     expect(findFinancialCoverageGap({
       request,
       strategy: {
@@ -116,7 +116,7 @@ describe('findFinancialCoverageGap', () => {
   });
 
   it('재무 전략의 PER/ROE 유니버스 lookback도 준비 plan과 같은 범위로 검증한다', () => {
-    const base = registry.get('range-breakout')!;
+    const base = registry.get('base-rebound-swing')!;
     expect(findFinancialCoverageGap({
       request: {
         period,
@@ -139,7 +139,7 @@ describe('findFinancialCoverageGap', () => {
   it('검증된 연도라도 blocking DART gap이 있으면 실행을 막는다', () => {
     const gap = findFinancialCoverageGap({
       request,
-      strategy: registry.get('value-quality-rank')!,
+      strategy: registry.get('low-per-high-roe-rank')!,
       symbols: ['005930', '000660'],
       coverage: coverage(
         { '005930': [2024, 2025], '000660': [2024, 2025] },

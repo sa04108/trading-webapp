@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { backtestBatchBars, backtestMemoryPlan } from '../../src/runtime/modules/backtest/application/backtest-memory-plan.js';
 
 const MIB = 1024 ** 2;
-function payload(symbolCount = 377, strategyId = 'ema-trend-switch') {
+function payload(symbolCount = 377, strategyId = 'base-rebound-swing') {
   return {
     requestJson: JSON.stringify({
       universeRule: { markets: ['KOSPI'], stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 200 }], rebalanceInterval: { unit: 'MONTH', value: 1 } },
@@ -61,8 +61,8 @@ describe('로컬 백테스트 상주 메모리 계획', () => {
 
   it('재무 전략의 실제 게시 팩트 집계에는 재무 행이 포함된다', () => {
     let includeFinancialFacts: boolean | undefined;
-    const empty = backtestMemoryPlan(payload(377, 'value-quality-rank'), () => 0);
-    const plan = backtestMemoryPlan(payload(377, 'value-quality-rank'), (_symbols, _throughTsMs, include) => {
+    const empty = backtestMemoryPlan(payload(377, 'low-per-high-roe-rank'), () => 0);
+    const plan = backtestMemoryPlan(payload(377, 'low-per-high-roe-rank'), (_symbols, _throughTsMs, include) => {
       includeFinancialFacts = include;
       return 100_000;
     });

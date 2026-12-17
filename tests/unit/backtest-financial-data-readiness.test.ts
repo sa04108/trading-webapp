@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { findIncompleteFundamentalCheckpoints, findIncompleteFundamentalCheckpointsFromCoverage } from '../../src/runtime/modules/backtest/application/backtest-financial-data-readiness.js';
 import type { Fact } from '../../src/runtime/modules/facts/domain/fact.js';
-import { valueQualityRankStrategy } from '../../src/runtime/modules/strategy/strategies/value-quality-rank.js';
+import { lowPerHighRoeRankStrategy } from '../../src/runtime/modules/strategy/strategies/low-per-high-roe-rank.js';
 
 const schedule = [
   { rebalanceDate: '2025-01-02', symbols: ['LATER', 'NEVER'] },
@@ -12,23 +12,21 @@ function valueFacts(symbol: string, asOfTsMs: number): Fact[] {
   const rows: Fact[] = ['2024Q1', '2024Q2', '2024Q3', '2024Q4'].map((periodKey) => ({
     scope: 'SYMBOL',
     key: symbol,
-    field: 'OPERATING_INCOME',
+    field: 'NET_INCOME',
     periodKey,
     asOfTsMs,
     value: 100,
     unit: 'KRW',
   }));
-  for (const field of ['CURRENT_ASSETS', 'CURRENT_LIABILITIES', 'TANGIBLE_ASSETS'] as const) {
-    rows.push({
-      scope: 'SYMBOL',
-      key: symbol,
-      field,
-      periodKey: '2024Q4',
-      asOfTsMs,
-      value: 100,
-      unit: 'KRW',
-    });
-  }
+  rows.push({
+    scope: 'SYMBOL',
+    key: symbol,
+    field: 'TOTAL_EQUITY',
+    periodKey: '2024Q4',
+    asOfTsMs,
+    value: 1000,
+    unit: 'KRW',
+  });
   return rows;
 }
 
@@ -36,7 +34,7 @@ describe('findIncompleteFundamentalCheckpoints', () => {
   it('초반 공시 전이어도 실제 편입 구간 중 한 번 온전해지면 전 기간 제외하지 않는다', () => {
     const disclosedBeforeSecondRebalance = Date.parse('2025-01-20T00:00:00Z');
     const incomplete = findIncompleteFundamentalCheckpoints({
-      strategy: valueQualityRankStrategy,
+      strategy: lowPerHighRoeRankStrategy,
       parameters: { topN: 1, staleQuarters: 2 },
       facts: [
         ...valueFacts('LATER', disclosedBeforeSecondRebalance),
@@ -57,7 +55,7 @@ describe('findIncompleteFundamentalCheckpoints', () => {
 
   it('실행 봉이 없는 일정은 재무 결손으로 오인하지 않는다', () => {
     expect(findIncompleteFundamentalCheckpoints({
-      strategy: valueQualityRankStrategy,
+      strategy: lowPerHighRoeRankStrategy,
       parameters: { topN: 1, staleQuarters: 2 },
       facts: [],
       schedule: [{ rebalanceDate: '2025-01-02', symbols: ['NO_BAR'] }],
@@ -105,7 +103,7 @@ describe('findIncompleteFundamentalCheckpointsFromCoverage', () => {
     const getFacts = vi.fn(async (query: { keys?: readonly string[]; asOfMaxTsMs?: number }) => (
       facts.filter((fact) => query.keys!.includes(fact.key) && fact.asOfTsMs <= query.asOfMaxTsMs!)
     ));
-    const common = { strategy: valueQualityRankStrategy, parameters: { topN: 1, staleQuarters: 2 } };
+    const common = { strategy: lowPerHighRoeRankStrategy, parameters: { topN: 1, staleQuarters: 2 } };
     const actual = await findIncompleteFundamentalCheckpointsFromCoverage({
       ...common,
       period: { from: '2025-01-02', to: '2025-03-03' },
@@ -127,7 +125,7 @@ describe('findIncompleteFundamentalCheckpointsFromCoverage', () => {
   it('기간 밖 봉과 실행 봉이 없는 일정은 facts를 조회하지 않는다', async () => {
     const getFacts = vi.fn(async () => []);
     const result = await findIncompleteFundamentalCheckpointsFromCoverage({
-      strategy: valueQualityRankStrategy,
+      strategy: lowPerHighRoeRankStrategy,
       parameters: { topN: 1, staleQuarters: 2 },
       period: { from: '2025-01-02', to: '2025-01-31' },
       schedule: [{ rebalanceDate: '2025-01-02', symbols: ['OUTSIDE'] }],
@@ -142,7 +140,7 @@ describe('findIncompleteFundamentalCheckpointsFromCoverage', () => {
     const symbols = Array.from({ length: 101 }, (_, index) => String(index).padStart(6, '0'));
     const getFacts = vi.fn(async () => []);
     const result = await findIncompleteFundamentalCheckpointsFromCoverage({
-      strategy: valueQualityRankStrategy,
+      strategy: lowPerHighRoeRankStrategy,
       parameters: { topN: 1, staleQuarters: 2 },
       period: { from: '2016-01-01', to: '2026-01-31' },
       schedule: [{ rebalanceDate: '2016-01-01', symbols }],
@@ -166,7 +164,7 @@ describe('findIncompleteFundamentalCheckpointsFromCoverage', () => {
     const candles = coverageFromDates(new Map([['NEVER', localSchedule.map((entry) => entry.rebalanceDate)]]));
     setImmediate(() => { cancelled = true; });
     await expect(findIncompleteFundamentalCheckpointsFromCoverage({
-      strategy: valueQualityRankStrategy,
+      strategy: lowPerHighRoeRankStrategy,
       parameters: { topN: 1, staleQuarters: 2 },
       period: { from: '2025-01-01', to: '2025-02-28' },
       schedule: localSchedule,

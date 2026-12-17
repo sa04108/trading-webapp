@@ -15,7 +15,7 @@ import type { AgentLease, DatasetManifest, ServerAgentMessage } from '../../src/
 const GIB = 1024 ** 3;
 const input: PreparationInput = {
   universeRule: { markets: ['KOSPI'], stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 1 }], rebalanceInterval: { unit: 'DAY', value: 1 } },
-  period: { from: '2026-01-05', to: '2026-01-05' }, strategyId: 'range-breakout', parameters: {},
+  period: { from: '2026-01-05', to: '2026-01-05' }, strategyId: 'base-rebound-swing', parameters: {},
 };
 const request: BacktestRequest = {
   ...input, capital: { initialCash: 1_000_000, currency: 'KRW' },
