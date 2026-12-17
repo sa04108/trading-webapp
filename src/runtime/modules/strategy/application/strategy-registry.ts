@@ -3,6 +3,7 @@ import {
   strategyRequiresFinancialData,
   type AnyTradingStrategy,
 } from "../domain/strategy.js";
+import { baseReboundSwingStrategy } from "../strategies/base-rebound-swing.js";
 import { crossSectionalMomentumStrategy } from "../strategies/cross-sectional-momentum.js";
 import { earningsAccelerationRankStrategy } from "../strategies/earnings-acceleration-rank.js";
 import { emaTrendSwitchStrategy } from "../strategies/ema-trend-switch.js";
@@ -23,6 +24,7 @@ const STRATEGIES: readonly AnyTradingStrategy[] = [
   lowPerHighRoeRankStrategy as AnyTradingStrategy,
   emaTrendSwitchStrategy as AnyTradingStrategy,
   rsiReversionStrategy as AnyTradingStrategy,
+  baseReboundSwingStrategy as AnyTradingStrategy,
 ];
 
 export interface StrategySummary {

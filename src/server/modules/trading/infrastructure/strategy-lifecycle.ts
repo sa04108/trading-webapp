@@ -2,10 +2,10 @@
 export function reconcileState(id: string, value: unknown, input: { interrupted: boolean; positions: readonly string[]; symbols: readonly string[] }): void {
   if (!value || typeof value !== "object") throw new Error("전략 상태가 올바르지 않습니다");
   const state = value as Record<string, unknown>;
-  const swing = ["range-breakout", "ema-trend-switch", "rsi-reversion"].includes(id);
+  const swing = ["range-breakout", "ema-trend-switch", "rsi-reversion", "base-rebound-swing"].includes(id);
   const rank = ["cross-sectional-momentum", "earnings-acceleration-rank", "low-per-high-roe-rank", "value-quality-rank"].includes(id);
   if (!swing && !rank) throw new Error("실거래 상태 동기화를 지원하지 않는 전략입니다");
-  if (id !== "range-breakout") {
+  if (id !== "range-breakout" && id !== "base-rebound-swing") {
     if (!Array.isArray(state.symbols) || !state.symbols.every((symbol) => typeof symbol === "string")) throw new Error("전략 종목 상태가 올바르지 않습니다");
     state.symbols = [...new Set([...state.symbols, ...input.symbols, ...input.positions])].sort();
   }

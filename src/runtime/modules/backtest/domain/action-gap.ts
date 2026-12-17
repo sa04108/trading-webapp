@@ -59,7 +59,9 @@ export function resetUnheldPriceState(state: unknown, symbol: string): void {
     // 포지션 청산 기록은 가격 단위와 무관하다. 다음 유효 봉에서 전략의 대기 일수를 계속 센다.
     const entryFilter = { ...newEntryFilter(), wasHeld: previous.entryFilter.wasHeld, cooldown: previous.entryFilter.cooldown };
     const indicators = "priorHighs" in previous ? { priorHighs: newRollingMax() }
-      : "rsi" in previous ? { rsi: newRsi(), previousRsi: null } : { fast: newEma(), slow: newEma() };
+      : "rsi" in previous ? { rsi: newRsi(), previousRsi: null }
+      : "recentBars" in previous ? { recentBars: [] }
+      : { fast: newEma(), slow: newEma() };
     state.bySymbol.set(symbol, { ...indicators, atr: newAtr(), holding: newHolding(), entryFilter });
   } else state.bySymbol.delete(symbol);
   if ("warmup" in state && state.warmup && typeof state.warmup === "object" &&
