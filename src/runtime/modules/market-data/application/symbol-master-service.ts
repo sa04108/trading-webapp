@@ -993,7 +993,18 @@ export class SymbolMasterService {
       const existing = repository.getAt(date, [...universe.keys()]);
       const missingRows = missingBeforeBackfill.has(date) || [...universe.keys()].some((code) => !existing.has(code));
       if (!missingMarkers.has(date) && !missingRows) continue;
-      if (universe.size > 0 && [...universe.keys()].every((code) => existing.get(code)?.tradingValueKrw != null)) continue;
+      if (
+        universe.size > 0 &&
+        [...universe.keys()].every(
+          (code) => existing.get(code)?.tradingValueKrw != null,
+        )
+      ) {
+        // 모든 종목의 거래대금이 이미 있으면 외부 재조회를 생략하되 누락된 완료 표식은 채운다.
+        if (missingMarkers.has(date)) {
+          this.recordSelectionMetricCoverage(this.deps.db, date);
+        }
+        continue;
+      }
       if (this.isCovered(date) && !this.hasStoredTradingDay(date)) continue;
       const kospiTrades = await this.deps.source.fetchDailyTrades(
         "KOSPI",
@@ -1519,16 +1530,22 @@ export class SymbolMasterService {
         .run();
     }
     if (!recordCoverage) return;
+    this.recordSelectionMetricCoverage(tx, date);
+  }
+
+  /** 선정 지표 수집 완료 표식을 기록한다. */
+  private recordSelectionMetricCoverage(tx: AppDatabase, date: string): void {
+    const syncedAtMs = this.deps.clock.now();
     tx.insert(dailySelectionMetricCoverage)
       .values({
         date,
-        syncedAtMs: this.deps.clock.now(),
+        syncedAtMs,
         collectionVersion: this.collectionVersion,
       })
       .onConflictDoUpdate({
         target: dailySelectionMetricCoverage.date,
         set: {
-          syncedAtMs: this.deps.clock.now(),
+          syncedAtMs,
           collectionVersion: this.collectionVersion,
         },
       })
