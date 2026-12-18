@@ -43,7 +43,7 @@ import { periodEndTsMs } from "./stale-days";
 import { TradesTable } from "./trades-table";
 import { parsePageSize } from "@/lib/page-size";
 import { ParamHint } from "./param-hint";
-import { extractNumberParams, paramLabel } from "./param-specs";
+import { extractStrategyParams, formatParamValue, paramLabel } from "./param-specs";
 import {
   formatDateTime,
   formatDuration,
@@ -332,7 +332,7 @@ function RunMetadataCard({
       ),
   });
   const specByKey = new Map(
-    extractNumberParams(schema.data?.schema).map((spec) => [spec.key, spec]),
+    extractStrategyParams(schema.data?.schema).map((spec) => [spec.key, spec]),
   );
   // 요율은 현재 레지스트리에서 찾되 id@version 이 정확히 일치할 때만 붙인다 —
   // 세율이 바뀐 뒤의 레지스트리 값을 구버전 실행에 붙이면 재현 정보가 거짓말한다
@@ -416,7 +416,7 @@ function RunMetadataCard({
                   {spec ? paramLabel(spec) : key}
                   {spec ? <ParamHint spec={spec} /> : null}
                 </span>
-                <span className="tabular-nums">{String(value)}</span>
+                <span className="tabular-nums">{formatParamValue(value)}</span>
               </div>
             );
           })}

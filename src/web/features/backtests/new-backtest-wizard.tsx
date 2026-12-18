@@ -9,6 +9,7 @@ import {
 } from "react-router";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -29,9 +30,11 @@ import { useStockNames } from "@/lib/use-stock-names";
 import { isCloneStrategySchemaPending, requestToFormState } from "./prefill";
 import { ParamHint } from "./param-hint";
 import {
-  extractNumberParams,
+  extractStrategyParams,
+  formatParamValue,
   paramLabel,
-  type NumberParamSpec,
+  parseStrategyParameters,
+  type StrategyParamSpec,
 } from "./param-specs";
 import { StrategyDataBadge } from "./strategy-data-badge";
 import { useStrategies } from "./api";
@@ -95,39 +98,6 @@ export function shouldRejectSourceReuse(
   preparationErrorCode: "PREPARATION_REQUIRED" | "PREVIEW_REQUIRED",
 ): boolean {
   return reuseSource || preparationErrorCode === "PREVIEW_REQUIRED";
-}
-
-/**
- * 전략 파라미터 입력(문자열)을 서버가 받는 숫자로 파싱한다.
- *
- * 검토 단계(`buildRequest`)와 유니버스 단계(미리보기 요청)가 같은 파싱을 쓴다 — 둘이
- * 각자 파싱하면, 값이 같아도 라운딩·범위 판단이 갈라져 미리보기 때 만든 준비 작업의
- * requestHash 와 실제 제출 requestHash 가 어긋날 수 있다(Task 6 hash 는 파싱된 값
- * 기준이다). 실패하면 사람이 읽을 오류 문장을 그대로 돌려준다.
- */
-function parseStrategyParameters(
-  paramSpecs: readonly NumberParamSpec[],
-  parameters: Record<string, string>,
-): Record<string, number> | string {
-  const parsed: Record<string, number> = {};
-  for (const spec of paramSpecs) {
-    const raw = parameters[spec.key] ?? "";
-    const label = paramLabel(spec);
-    if (raw === "") {
-      if (spec.optional) continue;
-      return `${label} 을(를) 입력하세요`;
-    }
-    const value = Number(raw);
-    if (!Number.isFinite(value)) return `${label} 이(가) 숫자가 아닙니다`;
-    if (spec.minimum !== undefined && value < spec.minimum) {
-      return `${label} 은(는) ${spec.minimum} 이상이어야 합니다`;
-    }
-    if (spec.maximum !== undefined && value > spec.maximum) {
-      return `${label} 은(는) ${spec.maximum} 이하여야 합니다`;
-    }
-    parsed[spec.key] = spec.isInteger ? Math.round(value) : value;
-  }
-  return parsed;
 }
 
 export function NewBacktestWizard() {
@@ -250,7 +220,7 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
     strategies.data?.strategies.find((s) => s.id === strategyId) ?? null;
   const supportsRandomSeed = selectedStrategy?.supportsRandomSeed !== false;
   const paramSpecs = useMemo(
-    () => extractNumberParams(schema.data?.schema),
+    () => extractStrategyParams(schema.data?.schema),
     [schema.data],
   );
   // 미리보기 요청·검토 단계 제출이 같은 파싱을 쓴다(위 parseStrategyParameters 주석
@@ -454,8 +424,12 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
     setStepError(null);
   };
 
-  const paramValue = (spec: NumberParamSpec): string =>
-    parameters[spec.key] ?? "";
+  const paramValue = (spec: StrategyParamSpec): string =>
+    spec.key in parameters
+      ? (parameters[spec.key] ?? "")
+      : spec.defaultValue !== undefined
+        ? String(spec.defaultValue)
+        : "";
 
   // UniverseRuleStep 이 성공한 미리보기마다 그때 쓴 params·결과를 그대로 올려보낸다 —
   // 유효성 판정은 여기(부모)가 매 렌더 다시 한다(위 currentUniverseParams 주석 참고).
@@ -1039,22 +1013,80 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
                       </Label>
                       <ParamHint spec={spec} />
                     </div>
-                    <Input
-                      id={`param-${spec.key}`}
-                      type="number"
-                      inputMode="decimal"
-                      className="h-10"
-                      min={spec.minimum}
-                      max={spec.maximum}
-                      step={spec.isInteger ? 1 : "any"}
-                      value={paramValue(spec)}
-                      onChange={(e) =>
-                        setParameters((prev) => ({
-                          ...prev,
-                          [spec.key]: e.target.value,
-                        }))
-                      }
-                    />
+                    {spec.kind === "boolean" ? (
+                      <div className="flex h-10 items-center gap-2.5 rounded-md border border-input px-3">
+                        <Checkbox
+                          id={`param-${spec.key}`}
+                          checked={paramValue(spec) === "true"}
+                          onCheckedChange={(checked) =>
+                            setParameters((prev) => ({
+                              ...prev,
+                              [spec.key]: checked === true ? "true" : "false",
+                            }))
+                          }
+                        />
+                        <label
+                          htmlFor={`param-${spec.key}`}
+                          className="cursor-pointer select-none text-sm"
+                        >
+                          {paramValue(spec) === "true" ? "사용" : "사용 안 함"}
+                        </label>
+                      </div>
+                    ) : spec.kind === "choice" ? (
+                      <Select
+                        value={paramValue(spec)}
+                        onValueChange={(value) =>
+                          setParameters((prev) => ({
+                            ...prev,
+                            [spec.key]: value,
+                          }))
+                        }
+                      >
+                        <SelectTrigger id={`param-${spec.key}`} className="h-10 w-full">
+                          <SelectValue placeholder="선택하세요" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {spec.options.map((option) => {
+                            const optionValue = String(option);
+                            return (
+                              <SelectItem key={optionValue} value={optionValue}>
+                                {formatParamValue(option)}
+                              </SelectItem>
+                            );
+                          })}
+                        </SelectContent>
+                      </Select>
+                    ) : spec.kind === "string" ? (
+                      <Input
+                        id={`param-${spec.key}`}
+                        type="text"
+                        className="h-10"
+                        value={paramValue(spec)}
+                        onChange={(e) =>
+                          setParameters((prev) => ({
+                            ...prev,
+                            [spec.key]: e.target.value,
+                          }))
+                        }
+                      />
+                    ) : (
+                      <Input
+                        id={`param-${spec.key}`}
+                        type="number"
+                        inputMode="decimal"
+                        className="h-10"
+                        min={spec.minimum}
+                        max={spec.maximum}
+                        step={spec.isInteger ? 1 : "any"}
+                        value={paramValue(spec)}
+                        onChange={(e) =>
+                          setParameters((prev) => ({
+                            ...prev,
+                            [spec.key]: e.target.value,
+                          }))
+                        }
+                      />
+                    )}
                   </div>
                 ))}
               </div>
