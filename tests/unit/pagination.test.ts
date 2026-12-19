@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  pageNumberLimitForContainerWidth,
-  pageNumberLimitForWidth,
   pageWindow,
-  visiblePageNumbers,
+  selectablePageNumbers,
 } from '../../src/web/lib/pagination.js';
 
 describe('pageWindow', () => {
@@ -37,53 +35,22 @@ describe('pageWindow', () => {
   it('keeps a page size larger than the list to one page', () => {
     expect(pageWindow(7, 200, 0)).toEqual({ pageCount: 1, currentPage: 0, from: 0, to: 7 });
   });
-
 });
 
-describe('visiblePageNumbers', () => {
-  it('shows every page when there are fewer than the limit', () => {
-    expect(visiblePageNumbers(0, 4, 5)).toEqual([1, 2, 3, 4]);
+describe('selectablePageNumbers', () => {
+  it('전체 페이지가 상한 이하이면 모든 페이지 번호를 순서대로 반환한다', () => {
+    expect(selectablePageNumbers(0, 5)).toEqual([1, 2, 3, 4, 5]);
+    expect(selectablePageNumbers(2, 1)).toEqual([1]);
   });
 
-  it('pins the first window to page one', () => {
-    expect(visiblePageNumbers(1, 100, 9)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  it('매우 큰 페이지 수에서는 첫 페이지·현재 페이지 주변·마지막 페이지만 유지한다', () => {
+    expect(selectablePageNumbers(49, 100, 7)).toEqual([1, 48, 49, 50, 51, 52, 100]);
+    expect(selectablePageNumbers(0, 100, 7)).toEqual([1, 2, 3, 4, 5, 6, 100]);
+    expect(selectablePageNumbers(99, 100, 7)).toEqual([1, 95, 96, 97, 98, 99, 100]);
   });
 
-  it('centers the middle window on the current page', () => {
-    expect(visiblePageNumbers(49, 100, 9)).toEqual([46, 47, 48, 49, 50, 51, 52, 53, 54]);
-  });
-
-  it('pins the final window to the final page', () => {
-    expect(visiblePageNumbers(98, 100, 9)).toEqual([92, 93, 94, 95, 96, 97, 98, 99, 100]);
-  });
-
-  it('clamps out-of-range current pages before calculating a window', () => {
-    expect(visiblePageNumbers(-4, 10, 5)).toEqual([1, 2, 3, 4, 5]);
-    expect(visiblePageNumbers(50, 10, 5)).toEqual([6, 7, 8, 9, 10]);
-  });
-});
-
-describe('pageNumberLimitForWidth', () => {
-  it('selects five, seven, or nine items at the responsive breakpoints', () => {
-    expect(pageNumberLimitForWidth(639)).toBe(5);
-    expect(pageNumberLimitForWidth(640)).toBe(7);
-    expect(pageNumberLimitForWidth(1023)).toBe(7);
-    expect(pageNumberLimitForWidth(1024)).toBe(9);
-  });
-});
-
-describe('pageNumberLimitForContainerWidth', () => {
-  it('computes the exact number of page buttons that fit alongside the 4 arrow buttons', () => {
-    // 4개 고정 버튼(36px) + 3개 간격(4px) = 156px, 번호 버튼 1개 슬롯 = 40px
-    expect(pageNumberLimitForContainerWidth(320)).toBe(4);
-    expect(pageNumberLimitForContainerWidth(360)).toBe(5);
-    expect(pageNumberLimitForContainerWidth(480)).toBe(8);
-    expect(pageNumberLimitForContainerWidth(800)).toBe(11);
-  });
-
-  it('clamps to at least one button on narrow containers and falls back on non-positive width', () => {
-    expect(pageNumberLimitForContainerWidth(180)).toBe(1);
-    expect(pageNumberLimitForContainerWidth(0)).toBe(5);
-    expect(pageNumberLimitForContainerWidth(-100)).toBe(5);
+  it('범위를 벗어난 현재 페이지도 보정해 중복 없이 반환한다', () => {
+    expect(selectablePageNumbers(-5, 20, 5)).toEqual([1, 2, 3, 4, 20]);
+    expect(selectablePageNumbers(99, 20, 5)).toEqual([1, 17, 18, 19, 20]);
   });
 });

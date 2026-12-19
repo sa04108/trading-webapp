@@ -214,7 +214,10 @@ test("전략별 전체 이력에서 정렬·보기·페이지를 전환하고 �
 
   await expect(other.locator("tbody > tr")).toHaveCount(1);
   await expectAlignedHistoryColumns(page);
-  await group.getByRole("button", { name: "다음 페이지", exact: true }).click();
+  const pageSelect = group.getByRole("combobox", { name: "페이지 선택", exact: true });
+  await expect(pageSelect).toHaveValue("0");
+  await pageSelect.selectOption("1");
+  await expect(pageSelect).toHaveValue("1");
   await expect(group.locator("tbody > tr")).toHaveCount(2);
   await expect(other.locator("tbody > tr")).toHaveCount(1);
   await expectAlignedHistoryColumns(page);

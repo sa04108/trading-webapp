@@ -17,48 +17,30 @@ export function pageWindow(
   return { pageCount, currentPage, from, to: Math.min(total, from + size) };
 }
 
-export function visiblePageNumbers(
+/**
+ * 네이티브 `<select>` 페이지 선택기에 표시할 1-based 페이지 번호 목록을 만든다.
+ * 일반 범위(기본 500페이지 이하)는 전체 페이지를 모두 제공하고,
+ * 매우 큰 목록에서는 첫 페이지·현재 페이지 주변·마지막 페이지만 추려 DOM 과부하를 막는다.
+ */
+export function selectablePageNumbers(
   currentPage: number,
   pageCount: number,
-  maxVisible: number,
+  maxOptions = 500,
 ): number[] {
   const safePageCount = Math.max(1, Math.trunc(pageCount));
-  const safeCurrentPage = Math.min(
-    Math.max(0, Math.trunc(currentPage)),
-    safePageCount - 1,
-  );
-  const visibleCount = Math.min(
-    safePageCount,
-    Math.max(1, Math.trunc(maxVisible)),
-  );
-  const half = Math.floor(visibleCount / 2);
-  const start = Math.min(
-    Math.max(0, safeCurrentPage - half),
-    safePageCount - visibleCount,
-  );
+  const safeMaxOptions = Math.max(3, Math.trunc(maxOptions));
+  if (safePageCount <= safeMaxOptions) {
+    return Array.from({ length: safePageCount }, (_, index) => index + 1);
+  }
+  const safeCurrent = Math.min(Math.max(0, Math.trunc(currentPage)), safePageCount - 1) + 1;
+  const innerBudget = safeMaxOptions - 2;
+  const half = Math.floor(innerBudget / 2);
+  let start = Math.max(2, safeCurrent - half);
+  const end = Math.min(safePageCount - 1, start + innerBudget - 1);
+  start = Math.max(2, end - innerBudget + 1);
 
-  return Array.from({ length: visibleCount }, (_, index) => start + index + 1);
-}
-
-export function pageNumberLimitForWidth(width: number): 5 | 7 | 9 {
-  if (width < 640) return 5;
-  if (width < 1024) return 7;
-  return 9;
-}
-
-/**
- * 실제 페이지네이션 컨테이너 폭(px)에 맞춰 가운데에 배치할 수 있는 페이지 번호 버튼 개수를 계산한다.
- * 좌우 고정 화살표 버튼 4개(처음·이전·다음·마지막)와 간격을 제외한 남은 폭을 기준으로 한다.
- */
-export function pageNumberLimitForContainerWidth(
-  containerWidth: number,
-  buttonWidth = 36,
-  gap = 4,
-  maxCount = 11,
-): number {
-  if (!Number.isFinite(containerWidth) || containerWidth <= 0) return 5;
-  const fixedWidth = 4 * buttonWidth + 3 * gap;
-  const slotWidth = buttonWidth + gap;
-  const fit = Math.floor((containerWidth - fixedWidth) / slotWidth);
-  return Math.min(maxCount, Math.max(1, fit));
+  const pages = [1];
+  for (let p = start; p <= end; p += 1) pages.push(p);
+  pages.push(safePageCount);
+  return pages;
 }

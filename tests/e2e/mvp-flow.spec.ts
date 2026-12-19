@@ -220,11 +220,12 @@ test('full MVP flow', async ({ page }, testInfo) => {
   const tradesPagination = page.getByRole('navigation', {
     name: '거래 내역 페이지 이동',
   });
-  await expect(tradesPagination.getByRole('button', { name: '현재 1페이지' })).toBeVisible();
+  const tradesPageSelect = tradesPagination.getByRole('combobox', { name: '페이지 선택' });
+  await expect(tradesPageSelect).toHaveValue('0');
   await tradesPagination.getByRole('button', { name: '마지막 페이지' }).click();
-  await expect(tradesPagination.getByRole('button', { name: '현재 2페이지' })).toBeVisible();
+  await expect(tradesPageSelect).toHaveValue('1');
   await tradesPagination.getByRole('button', { name: '첫 페이지' }).click();
-  await expect(tradesPagination.getByRole('button', { name: '현재 1페이지' })).toBeVisible();
+  await expect(tradesPageSelect).toHaveValue('0');
 
   // 경고는 페이지 목록 대신 실행 중 경고와 계산 한계로 구분해 표시한다.
   await expect(page.getByRole('region', { name: '실행 중 발생한 경고' }))
