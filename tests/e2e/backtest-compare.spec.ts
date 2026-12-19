@@ -97,6 +97,21 @@ test("백테스트 비교 표를 오른쪽으로 스크롤해도 섹션 제목�
     await page.route(`**/api/v1/backtests/${item.job.id}`, (route) =>
       route.fulfill({ json: item }),
     );
+    await page.route(`**/api/v1/backtests/${item.job.id}/series`, (route) =>
+      route.fulfill({
+        json: {
+          equity: [
+            { tsMs: Date.parse("2024-01-02T00:00:00Z"), value: 100_000_000 },
+            { tsMs: Date.parse("2025-12-30T00:00:00Z"), value: item.metrics.finalEquity },
+          ],
+          benchmark: [],
+          drawdown: [],
+          monthly: [],
+          symbols: [],
+          totalEquityPoints: 2,
+        },
+      }),
+    );
   }
   await page.route("**/api/v1/strategies/cross-sectional-momentum/schema", (route) =>
     route.fulfill({
@@ -153,4 +168,80 @@ test("백테스트 비교 표를 오른쪽으로 스크롤해도 섹션 제목�
     expect(Math.abs(afterBox!.x - beforeX[i]!)).toBeLessThanOrEqual(2);
     expect(afterBox!.x).toBeGreaterThanOrEqual(containerBox!.x);
   }
+});
+
+test("기준 결과 1건으로 진입하면 유사 결과를 불러오고 플로우·성과 도형·자산 곡선 탭을 전환한다", async ({ page }) => {
+  await login(page);
+  const items = [
+    makeDetail("anc-1", 15, 42.5),
+    makeDetail("sim-1", 20, 48.1),
+    makeDetail("sim-2", 10, 31.4),
+  ];
+
+  await page.route("**/api/v1/backtests/anc-1/similar?*", (route) =>
+    route.fulfill({
+      json: {
+        anchorId: "anc-1",
+        items: [
+          {
+            id: "sim-1",
+            similarityPct: 94.2,
+            breakdown: { period: 100, strategy: 88, target: 100, execution: 100 },
+          },
+          {
+            id: "sim-2",
+            similarityPct: 86.5,
+            breakdown: { period: 100, strategy: 61, target: 100, execution: 100 },
+          },
+        ],
+      },
+    }),
+  );
+
+  for (const item of items) {
+    await page.route(`**/api/v1/backtests/${item.job.id}`, (route) =>
+      route.fulfill({ json: item }),
+    );
+    await page.route(`**/api/v1/backtests/${item.job.id}/series`, (route) =>
+      route.fulfill({
+        json: {
+          equity: [
+            { tsMs: Date.parse("2024-01-02T00:00:00Z"), value: 100_000_000 },
+            { tsMs: Date.parse("2025-12-30T00:00:00Z"), value: item.metrics.finalEquity },
+          ],
+          benchmark: [],
+          drawdown: [],
+          monthly: [],
+          symbols: [],
+          totalEquityPoints: 2,
+        },
+      }),
+    );
+  }
+  await page.route("**/api/v1/strategies/cross-sectional-momentum/schema", (route) =>
+    route.fulfill({
+      json: {
+        schema: {
+          properties: {
+            formationDays: { title: "수익률 측정 기간 (봉 수)" },
+            topN: { title: "보유 종목 수" },
+          },
+        },
+      },
+    }),
+  );
+
+  await page.goto("/backtests/compare?anchor=anc-1");
+  await expect(page.getByText("기준 1 + 유사 2")).toBeVisible();
+  await expect(page.getByRole("button", { name: "유사도 측정 근거" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "설정에서 성과로 이어지는 평행 좌표 플로우 차트" })).toBeVisible();
+
+  await page.getByRole("tab", { name: "성과 도형" }).click();
+  await expect(page.getByRole("img", { name: "성과 균형 레이더 도형 차트" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "수익률 대 최대 낙폭 산점도 차트" })).toBeVisible();
+
+  await page.getByRole("tab", { name: "자산 곡선" }).click();
+  await expect(page.getByRole("img", { name: "비교 실행들의 누적 수익률 자산 곡선 오버레이 차트" })).toBeVisible();
+  await page.getByRole("button", { name: "경과 일수 (Day 0)" }).click();
+  await expect(page.getByRole("img", { name: "비교 실행들의 누적 수익률 자산 곡선 오버레이 차트" })).toBeVisible();
 });

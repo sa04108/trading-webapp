@@ -19,6 +19,10 @@ import {
 } from "../../../shared/crypto.js";
 import { getCryptoStrategy } from "../../../shared/crypto-strategies.js";
 import type { HistoryGroup, HistoryQuery } from "../../../shared/schemas/backtest-history.js";
+import {
+  rankSimilarCryptoBacktests,
+  type SimilarBacktestsResponse,
+} from "../../../shared/backtest-similarity.js";
 import { latestCryptoStrategyVersion } from "../../../runtime/modules/crypto/domain/strategy-versions.js";
 import type { Logger } from "../../shared/logger.js";
 import type { CryptoCandleStore } from "./crypto-candle-store.js";
@@ -230,6 +234,53 @@ export class CryptoBacktestService {
       total: counts.total,
       deletableCount: counts.deletableCount,
       selectionCount: counts.selectionCount,
+    };
+  }
+
+  /** 동일 전략의 완료된 코인 백테스트 중 기준 실행과 유사도가 높은 상위 항목을 반환한다. */
+  findSimilar(
+    ownerId: string,
+    id: string,
+    limit = 4,
+  ): SimilarBacktestsResponse | null {
+    const anchor = this.detail(ownerId, id);
+    if (!anchor) return null;
+    const rows = this.db
+      .prepare(
+        `SELECT id, request_json, created_at_ms
+         FROM crypto_runs
+         WHERE owner_id = ? AND strategy_id = ? AND status = 'COMPLETED' AND id != ?
+         ORDER BY created_at_ms DESC, id DESC
+         LIMIT 2000`,
+      )
+      .all(ownerId, anchor.request.strategyId, id) as Array<{
+      id: string;
+      request_json: string;
+      created_at_ms: number;
+    }>;
+    const candidates: Array<{
+      id: string;
+      request: CryptoBacktestRequest;
+      createdAtMs: number;
+    }> = [];
+    for (const row of rows) {
+      const parsed = cryptoBacktestRequestSchema.safeParse(
+        JSON.parse(row.request_json),
+      );
+      if (!parsed.success) continue;
+      candidates.push({
+        id: row.id,
+        request: parsed.data,
+        createdAtMs: row.created_at_ms,
+      });
+    }
+    return {
+      anchorId: id,
+      items: rankSimilarCryptoBacktests(
+        { id, request: anchor.request },
+        candidates,
+        limit,
+      ),
     };
   }
 

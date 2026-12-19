@@ -15,6 +15,7 @@ import { backtestRefreshActionSchema, type BacktestRefreshJob } from "../../../.
 import { registerBenchmarkComparisonRoutes } from "./benchmark-comparison-routes.js";
 import { BenchmarkComparisonService } from "../application/benchmark-comparison-service.js";
 import { historyListBodySchema, historyQuerySchema } from "../../../../shared/schemas/backtest-history.js";
+import { rankSimilarDailyBacktests } from "../../../../shared/backtest-similarity.js";
 import { datasetIdentity } from "../../../../runtime/shared/db/database-layout.js";
 import { withDiagnostics, measureAsync } from "../../../../runtime/shared/diagnostics.js";
 import { MAX_BACKTEST_BARS } from "../domain/bar-estimate.js";
@@ -1004,6 +1005,43 @@ export function registerBacktestRoutes(
           job.universeScheduleJson,
           id,
           request.log,
+        ),
+      };
+    },
+  );
+
+  app.get(
+    "/backtests/:id/similar",
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const rawLimit = Number((request.query as { limit?: string } | undefined)?.limit ?? 4);
+      const limit = Number.isInteger(rawLimit) && rawLimit >= 1 && rawLimit <= 4 ? rawLimit : 4;
+      const job = queue.getJob(id);
+      if (!job) {
+        return reply.code(404).send({ error: "작업을 찾을 수 없습니다" });
+      }
+      const anchorRequest = JSON.parse(job.requestJson) as BacktestRequest;
+      const rows = queue.listCompletedRequestsByStrategy(job.strategyId);
+      const candidates: Array<{ id: string; request: BacktestRequest; createdAtMs: number }> = [];
+      for (const row of rows) {
+        if (row.id === id) continue;
+        try {
+          candidates.push({
+            id: row.id,
+            request: JSON.parse(row.requestJson) as BacktestRequest,
+            createdAtMs: row.createdAtMs,
+          });
+        } catch {
+          // 구형/손상 요청 레코드는 유사도 후보에서 건너뛴다.
+        }
+      }
+      return {
+        anchorId: id,
+        items: rankSimilarDailyBacktests(
+          { id, request: anchorRequest },
+          candidates,
+          limit,
         ),
       };
     },

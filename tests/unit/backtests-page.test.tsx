@@ -183,8 +183,20 @@ describe('백테스트 목록', () => {
     expect(partial.count).toBe(1);
     expect(partial.checked).toBe('indeterminate');
     expect(partial.pageChecked).toBe('indeterminate');
-    expect(partial.canCompare).toBe(false);
+    // 1건만 선택해도 기준 결과 기반 유사 비교로 진입할 수 있다.
+    expect(partial.canCompare).toBe(true);
+    expect(partial.compareIds).toEqual(['completed']);
     expect(partial.request()).toEqual({ ids: ['completed'] });
+
+    const noneSelected = resolveHistoryGroupSelection(
+      'range-breakout',
+      { editing: true, all: false, ids: new Set() },
+      ids,
+      12,
+      12,
+    );
+    expect(noneSelected.canCompare).toBe(false);
+    expect(noneSelected.compareIds).toBeNull();
 
     // 다른 페이지 항목만 선택된 경우 현재 페이지 체크 상태는 false여야 한다.
     const otherPageOnly = resolveHistoryGroupSelection(

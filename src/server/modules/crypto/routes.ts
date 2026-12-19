@@ -92,6 +92,18 @@ export function registerCryptoRoutes(
     return detail;
   });
 
+  app.get<{ Params: { id: string }; Querystring: { limit?: string } }>(
+    "/crypto/backtests/:id/similar",
+    auth,
+    async (request, reply) => {
+      const rawLimit = Number(request.query?.limit ?? 4);
+      const limit = Number.isInteger(rawLimit) && rawLimit >= 1 && rawLimit <= 4 ? rawLimit : 4;
+      const result = backtests.findSimilar(request.authUser!.id, request.params.id, limit);
+      if (!result) return reply.code(404).send({ error: "코인 백테스트를 찾을 수 없습니다." });
+      return result;
+    },
+  );
+
   app.post<{ Params: { id: string } }>("/crypto/backtests/:id/clone", auth, async (request, reply) => {
     return reply.code(202).send(backtests.clone(request.authUser!.id, request.params.id));
   });

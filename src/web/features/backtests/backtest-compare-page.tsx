@@ -1,8 +1,14 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
+import {
+  SIMILARITY_WEIGHTS,
+  type SimilarBacktestsResponse,
+  type SimilarityBreakdown,
+} from "@shared/backtest-similarity";
 import type { CryptoRunDetail, UpbitKrwMarket } from "@shared/crypto";
 import { CRYPTO_STRATEGIES } from "@shared/crypto-strategies";
+import { InfoHint } from "@/components/info-hint";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -19,17 +25,55 @@ import { formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useStrategies, type BacktestDetail } from "./api";
 import {
+  BacktestCompareVisualizations,
+  type CompareEquityInput,
+} from "./backtest-compare-charts";
+import {
   buildCryptoCompareModel,
   buildDailyCompareModel,
   compareListPath,
   parseCompareIds,
   type CompareMode,
+  type CompareSimilarityMap,
   type CompareTableModel,
 } from "./backtest-compare-model";
 import { MAX_COMPARE_COUNT, MIN_COMPARE_COUNT } from "./history-editing";
+import type { SeriesPoint } from "./types";
 
 function shortDateTime(tsMs: number): string {
   return formatDateTime(tsMs).replace(/^\d{2}/, "");
+}
+
+function breakdownTitle(breakdown: SimilarityBreakdown): string {
+  return `기간 ${Math.round(breakdown.period)}% · 파라미터 ${Math.round(breakdown.strategy)}% · 대상 ${Math.round(breakdown.target)}% · 체결 ${Math.round(breakdown.execution)}%`;
+}
+
+function SimilarityBasisHint() {
+  return (
+    <InfoHint label="유사도 측정 근거">
+      <p className="font-medium">동일 전략 유사도 산정 기준 (유사 기간 우선)</p>
+      <ul className="list-disc space-y-1 pl-4">
+        <li>
+          기간 겹침률(IoU): {Math.round(SIMILARITY_WEIGHTS.period * 100)}%
+        </li>
+        <li>
+          전략 파라미터: {Math.round(SIMILARITY_WEIGHTS.strategy * 100)}%
+        </li>
+        <li>
+          투자 대상·유니버스·봉 주기:{" "}
+          {Math.round(SIMILARITY_WEIGHTS.target * 100)}%
+        </li>
+        <li>
+          자금·리스크·체결 설정:{" "}
+          {Math.round(SIMILARITY_WEIGHTS.execution * 100)}%
+        </li>
+      </ul>
+      <p>
+        기간은 두 실행이 겹치는 일수 비율로, 수치형 설정은 전략 내 관측 범위와
+        기준 크기로 정규화해 계산합니다.
+      </p>
+    </InfoHint>
+  );
 }
 
 /** 가로 스크롤 시에도 테이블 섹션 제목이 왼쪽 가장자리에 고정되도록 colSpan 셀 내부에 sticky 래퍼를 둔다. */
@@ -62,13 +106,15 @@ function CompareSectionRow({
 
 function CompareTableView({
   model,
+  highlightedId,
   onRemove,
 }: {
   model: CompareTableModel;
+  highlightedId?: string | null;
   onRemove?: (id: string) => void;
 }) {
   const colSpan = model.columns.length + 1;
-  const removable = Boolean(onRemove) && model.columns.length > MIN_COMPARE_COUNT;
+  const removable = Boolean(onRemove) && model.columns.length > 2;
 
   return (
     <div className="rounded-lg border bg-card [&_[data-slot=table-container]]:[container-type:inline-size]">
@@ -81,33 +127,60 @@ function CompareTableView({
             <TableHead className="sticky left-0 z-10 border-r bg-card text-left text-muted-foreground">
               항목
             </TableHead>
-            {model.columns.map((column) => (
-              <TableHead key={column.id} className="text-right align-top">
-                <div className="inline-flex items-start justify-end gap-1">
-                  <div className="text-right leading-tight">
-                    <Link
-                      to={column.href}
-                      className="font-semibold text-foreground underline"
-                    >
-                      {shortDateTime(column.createdAtMs)}
-                    </Link>
-                    <div className="font-normal text-muted-foreground tabular-nums">
-                      {column.period}
+            {model.columns.map((column) => {
+              const isHighlighted = highlightedId === column.id;
+              return (
+                <TableHead
+                  key={column.id}
+                  className={cn(
+                    "text-right align-top transition-colors",
+                    isHighlighted && "bg-primary/10",
+                  )}
+                >
+                  <div className="inline-flex items-start justify-end gap-1">
+                    <div className="text-right leading-tight">
+                      <div className="inline-flex items-center justify-end gap-1">
+                        <Link
+                          to={column.href}
+                          className="font-semibold text-foreground underline"
+                        >
+                          {shortDateTime(column.createdAtMs)}
+                        </Link>
+                        {column.isAnchor ? (
+                          <span className="rounded-full bg-foreground px-1.5 py-0.5 text-[10px] font-semibold text-background">
+                            기준
+                          </span>
+                        ) : column.similarityPct !== undefined ? (
+                          <span
+                            title={
+                              column.breakdown
+                                ? breakdownTitle(column.breakdown)
+                                : undefined
+                            }
+                            className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-foreground tabular-nums"
+                          >
+                            유사 {Math.round(column.similarityPct)}%
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="font-normal text-muted-foreground tabular-nums">
+                        {column.period}
+                      </div>
                     </div>
+                    {removable && !column.isAnchor ? (
+                      <button
+                        type="button"
+                        aria-label={`${shortDateTime(column.createdAtMs)} 비교에서 제외`}
+                        onClick={() => onRemove?.(column.id)}
+                        className="leading-none text-muted-foreground hover:text-foreground"
+                      >
+                        ×
+                      </button>
+                    ) : null}
                   </div>
-                  {removable ? (
-                    <button
-                      type="button"
-                      aria-label={`${shortDateTime(column.createdAtMs)} 비교에서 제외`}
-                      onClick={() => onRemove?.(column.id)}
-                      className="leading-none text-muted-foreground hover:text-foreground"
-                    >
-                      ×
-                    </button>
-                  ) : null}
-                </div>
-              </TableHead>
-            ))}
+                </TableHead>
+              );
+            })}
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -136,14 +209,20 @@ function CompareTableView({
                 <TableCell className="sticky left-0 z-10 border-r bg-card font-semibold text-foreground">
                   {row.label}
                 </TableCell>
-                {row.values.map((value, index) => (
-                  <TableCell
-                    key={model.columns[index]?.id ?? index}
-                    className="text-right font-semibold tabular-nums"
-                  >
-                    {value}
-                  </TableCell>
-                ))}
+                {row.values.map((value, index) => {
+                  const colId = model.columns[index]?.id;
+                  return (
+                    <TableCell
+                      key={colId ?? index}
+                      className={cn(
+                        "text-right font-semibold tabular-nums transition-colors",
+                        highlightedId === colId && "bg-primary/10",
+                      )}
+                    >
+                      {value}
+                    </TableCell>
+                  );
+                })}
               </TableRow>
             ))
           )}
@@ -154,14 +233,21 @@ function CompareTableView({
               <TableCell className="sticky left-0 z-10 border-r bg-card font-medium text-muted-foreground">
                 {row.label}
               </TableCell>
-              {row.cells.map((cell, index) => (
-                <TableCell
-                  key={model.columns[index]?.id ?? index}
-                  className={cn("text-right tabular-nums", cell.className)}
-                >
-                  {cell.text}
-                </TableCell>
-              ))}
+              {row.cells.map((cell, index) => {
+                const colId = model.columns[index]?.id;
+                return (
+                  <TableCell
+                    key={colId ?? index}
+                    className={cn(
+                      "text-right tabular-nums transition-colors",
+                      cell.className,
+                      highlightedId === colId && "bg-primary/10",
+                    )}
+                  >
+                    {cell.text}
+                  </TableCell>
+                );
+              })}
             </TableRow>
           ))}
 
@@ -173,14 +259,20 @@ function CompareTableView({
               <TableCell className="sticky left-0 z-10 border-r bg-card text-muted-foreground">
                 {row.label}
               </TableCell>
-              {row.values.map((value, index) => (
-                <TableCell
-                  key={model.columns[index]?.id ?? index}
-                  className="text-right text-muted-foreground tabular-nums"
-                >
-                  {value}
-                </TableCell>
-              ))}
+              {row.values.map((value, index) => {
+                const colId = model.columns[index]?.id;
+                return (
+                  <TableCell
+                    key={colId ?? index}
+                    className={cn(
+                      "text-right text-muted-foreground tabular-nums transition-colors",
+                      highlightedId === colId && "bg-primary/10",
+                    )}
+                  >
+                    {value}
+                  </TableCell>
+                );
+              })}
             </TableRow>
           ))}
         </TableBody>
@@ -191,11 +283,16 @@ function CompareTableView({
 
 function DailyCompareContent({
   ids,
+  anchorId,
+  similarity,
   onRemove,
 }: {
   ids: readonly string[];
-  onRemove: (id: string) => void;
+  anchorId?: string;
+  similarity?: CompareSimilarityMap;
+  onRemove: (id: string, currentIds: readonly string[]) => void;
 }) {
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const strategies = useStrategies();
   const detailQueries = useQueries({
     queries: ids.map((id) => ({
@@ -211,6 +308,19 @@ function DailyCompareContent({
     .map((q) => q.data)
     .filter((item): item is BacktestDetail => item !== undefined);
 
+  const seriesQueries = useQueries({
+    queries: details.map((detail) => ({
+      queryKey: ["backtests", detail.job.id, "series"],
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        api<{ equity: SeriesPoint[] }>(
+          `/backtests/${encodeURIComponent(detail.job.id)}/series`,
+          { signal },
+        ),
+      enabled: detail.job.status === "COMPLETED",
+      staleTime: 60_000,
+    })),
+  });
+
   const strategyIds = new Set(details.map((item) => item.job.strategyId));
   const strategyId = strategyIds.size === 1 ? ([...strategyIds][0] ?? "") : "";
   const strategy = strategies.data?.strategies.find((s) => s.id === strategyId);
@@ -224,6 +334,17 @@ function DailyCompareContent({
     enabled: Boolean(strategyId),
     staleTime: 5 * 60_000,
   });
+
+  const equitySeries = useMemo<CompareEquityInput[]>(
+    () =>
+      details.map((detail, idx) => ({
+        id: detail.job.id,
+        initialCash: detail.metrics?.initialCash ?? detail.job.request.capital.initialCash,
+        points: seriesQueries[idx]?.data?.equity ?? [],
+      })),
+    [details, seriesQueries],
+  );
+  const seriesLoading = seriesQueries.some((q) => q.isLoading);
 
   if (failed) {
     return (
@@ -250,25 +371,60 @@ function DailyCompareContent({
   const model = buildDailyCompareModel(details, {
     schema: schemaQuery.data?.schema,
     supportsRandomSeed: strategy?.supportsRandomSeed,
+    similarity,
   });
 
   return (
-    <div className="space-y-2">
-      <h2 className="text-base font-semibold sm:text-lg">
-        {strategy?.name ?? strategyId} 파라미터 비교
-      </h2>
-      <CompareTableView model={model} onRemove={onRemove} />
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-base font-semibold sm:text-lg">
+          {strategy?.name ?? strategyId} 파라미터 비교
+        </h2>
+        {anchorId ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+            기준 1 + 유사 {Math.max(0, model.columns.length - 1)}
+            <SimilarityBasisHint />
+          </span>
+        ) : null}
+      </div>
+      {anchorId && model.columns.length === 1 ? (
+        <Alert>
+          <AlertDescription>
+            같은 전략의 다른 완료된 백테스트 결과가 없어 기준 결과만 표시합니다.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      {model.columns.length >= 2 ? (
+        <BacktestCompareVisualizations
+          model={model}
+          mode="daily"
+          equitySeries={equitySeries}
+          seriesLoading={seriesLoading}
+          highlightedId={highlightedId}
+          onHighlight={setHighlightedId}
+        />
+      ) : null}
+      <CompareTableView
+        model={model}
+        highlightedId={highlightedId}
+        onRemove={(targetId) => onRemove(targetId, ids)}
+      />
     </div>
   );
 }
 
 function CryptoCompareContent({
   ids,
+  anchorId,
+  similarity,
   onRemove,
 }: {
   ids: readonly string[];
-  onRemove: (id: string) => void;
+  anchorId?: string;
+  similarity?: CompareSimilarityMap;
+  onRemove: (id: string, currentIds: readonly string[]) => void;
 }) {
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const marketsQuery = useQuery({
     queryKey: ["crypto", "markets"],
     queryFn: ({ signal }) =>
@@ -295,6 +451,20 @@ function CryptoCompareContent({
   const runs = runQueries
     .map((q) => q.data)
     .filter((item): item is CryptoRunDetail => item !== undefined);
+
+  const equitySeries = useMemo<CompareEquityInput[]>(
+    () =>
+      runs.map((run) => ({
+        id: run.id,
+        initialCash: run.request.initialCash,
+        points:
+          run.result?.equityCurve.map((p) => ({
+            tsMs: p.tsMs,
+            value: p.equity,
+          })) ?? [],
+      })),
+    [runs],
+  );
 
   if (failed) {
     return (
@@ -324,32 +494,103 @@ function CryptoCompareContent({
   const strategy = CRYPTO_STRATEGIES.find((s) => s.id === strategyId);
   const model = buildCryptoCompareModel(runs, {
     marketNameOf: (market) => marketByCode.get(market)?.koreanName ?? null,
+    similarity,
   });
 
   return (
-    <div className="space-y-2">
-      <h2 className="text-base font-semibold sm:text-lg">
-        {strategy?.name ?? strategyId} 파라미터 비교
-      </h2>
-      <CompareTableView model={model} onRemove={onRemove} />
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-base font-semibold sm:text-lg">
+          {strategy?.name ?? strategyId} 파라미터 비교
+        </h2>
+        {anchorId ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+            기준 1 + 유사 {Math.max(0, model.columns.length - 1)}
+            <SimilarityBasisHint />
+          </span>
+        ) : null}
+      </div>
+      {anchorId && model.columns.length === 1 ? (
+        <Alert>
+          <AlertDescription>
+            같은 전략의 다른 완료된 코인 백테스트 결과가 없어 기준 결과만 표시합니다.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      {model.columns.length >= 2 ? (
+        <BacktestCompareVisualizations
+          model={model}
+          mode="crypto"
+          equitySeries={equitySeries}
+          highlightedId={highlightedId}
+          onHighlight={setHighlightedId}
+        />
+      ) : null}
+      <CompareTableView
+        model={model}
+        highlightedId={highlightedId}
+        onRemove={(targetId) => onRemove(targetId, ids)}
+      />
     </div>
   );
 }
 
-/** 동일 전략 백테스트 결과(2~5건)의 파라미터 차이를 단일 표로 비교하는 화면. */
+/** 동일 전략 백테스트 결과(1~5건)의 설정·성과를 시각화 차트와 표로 비교하는 화면. */
 export function BacktestComparePage({ mode = "daily" }: { mode?: CompareMode }) {
   const [searchParams, setSearchParams] = useSearchParams();
-  const ids = useMemo(
+  const rawAnchor = searchParams.get("anchor")?.trim() ?? "";
+  const parsedIds = useMemo(
     () => parseCompareIds(searchParams.get("ids")),
     [searchParams],
   );
+  // 1건만 ids로 넘어온 경우에도 기준 결과 기반 유사 자동 비교로 연결한다.
+  const anchorId = rawAnchor || (parsedIds.length === 1 ? parsedIds[0]! : "");
   const listHref = compareListPath(mode);
 
-  const handleRemove = (targetId: string) => {
-    const next = ids.filter((id) => id !== targetId);
-    if (next.length < MIN_COMPARE_COUNT) return;
+  const similarQuery = useQuery({
+    queryKey: [mode === "crypto" ? "crypto" : "backtests", anchorId, "similar"],
+    queryFn: ({ signal }) =>
+      api<SimilarBacktestsResponse>(
+        mode === "crypto"
+          ? `/crypto/backtests/${encodeURIComponent(anchorId)}/similar?limit=${MAX_COMPARE_COUNT - 1}`
+          : `/backtests/${encodeURIComponent(anchorId)}/similar?limit=${MAX_COMPARE_COUNT - 1}`,
+        { signal },
+      ),
+    enabled: Boolean(anchorId),
+  });
+
+  const similarity = useMemo<CompareSimilarityMap | undefined>(() => {
+    if (!anchorId || !similarQuery.data) return undefined;
+    return {
+      anchorId,
+      byId: new Map(
+        similarQuery.data.items.map((item) => [
+          item.id,
+          { similarityPct: item.similarityPct, breakdown: item.breakdown },
+        ]),
+      ),
+    };
+  }, [anchorId, similarQuery.data]);
+
+  const effectiveIds = useMemo(() => {
+    if (anchorId) {
+      return [
+        anchorId,
+        ...(similarQuery.data?.items.map((item) => item.id) ?? []),
+      ];
+    }
+    return parsedIds;
+  }, [anchorId, parsedIds, similarQuery.data]);
+
+  const handleRemove = (targetId: string, currentIds: readonly string[]) => {
+    const next = currentIds.filter((id) => id !== targetId);
+    if (next.length < 2) return;
     setSearchParams({ ids: next.join(",") }, { replace: true });
   };
+
+  const invalidCount =
+    !anchorId &&
+    (parsedIds.length < MIN_COMPARE_COUNT || parsedIds.length > MAX_COMPARE_COUNT);
 
   return (
     <div className="space-y-3">
@@ -359,17 +600,35 @@ export function BacktestComparePage({ mode = "daily" }: { mode?: CompareMode }) 
         </Button>
       </div>
 
-      {ids.length < MIN_COMPARE_COUNT || ids.length > MAX_COMPARE_COUNT ? (
+      {invalidCount ? (
         <Alert variant="destructive" role="alert">
           <AlertDescription>
             비교할 백테스트를 {MIN_COMPARE_COUNT}~{MAX_COMPARE_COUNT}개 선택해
             주세요.
           </AlertDescription>
         </Alert>
+      ) : anchorId && similarQuery.isError ? (
+        <Alert variant="destructive" role="alert">
+          <AlertDescription>
+            유사한 백테스트 결과를 불러오지 못했습니다.
+          </AlertDescription>
+        </Alert>
+      ) : anchorId && similarQuery.isLoading ? (
+        <Skeleton className="h-48 w-full" />
       ) : mode === "crypto" ? (
-        <CryptoCompareContent ids={ids} onRemove={handleRemove} />
+        <CryptoCompareContent
+          ids={effectiveIds}
+          anchorId={anchorId || undefined}
+          similarity={similarity}
+          onRemove={handleRemove}
+        />
       ) : (
-        <DailyCompareContent ids={ids} onRemove={handleRemove} />
+        <DailyCompareContent
+          ids={effectiveIds}
+          anchorId={anchorId || undefined}
+          similarity={similarity}
+          onRemove={handleRemove}
+        />
       )}
     </div>
   );

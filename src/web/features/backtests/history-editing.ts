@@ -4,7 +4,7 @@ export type StrategySelectionRequest =
   | { ids: string[] }
   | { all: true; strategyId: string; excludeIds: string[] };
 
-export const MIN_COMPARE_COUNT = 2;
+export const MIN_COMPARE_COUNT = 1;
 export const MAX_COMPARE_COUNT = 5;
 
 export interface HistoryEditState {

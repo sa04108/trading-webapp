@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import type { CryptoRunDetail } from '../../src/shared/crypto.js';
+import {
+  periodOverlapSimilarity,
+  rankSimilarCryptoBacktests,
+  rankSimilarDailyBacktests,
+} from '../../src/shared/backtest-similarity.js';
 import type { BacktestDetail } from '../../src/web/features/backtests/api.js';
 import {
   buildCryptoCompareModel,
   buildDailyCompareModel,
   comparePath,
   parseCompareIds,
+  similarComparePath,
 } from '../../src/web/features/backtests/backtest-compare-model.js';
 
 function dailyDetail(
@@ -164,6 +170,9 @@ describe('backtest-compare-model', () => {
   it('파라미터 ID 쿼리를 중복 제거해 파싱하고 모드별 경로를 만든다', () => {
     expect(parseCompareIds('a, b, a, , c')).toEqual(['a', 'b', 'c']);
     expect(parseCompareIds(null)).toEqual([]);
+    expect(comparePath('daily', ['a'])).toBe('/backtests/compare?anchor=a');
+    expect(comparePath('crypto', ['a'])).toBe('/backtests/crypto/compare?anchor=a');
+    expect(similarComparePath('daily', 'a')).toBe('/backtests/compare?anchor=a');
     expect(comparePath('daily', ['a', 'b'])).toBe('/backtests/compare?ids=a%2Cb');
     expect(comparePath('crypto', ['a', 'b'])).toBe('/backtests/crypto/compare?ids=a%2Cb');
   });
@@ -208,5 +217,57 @@ describe('backtest-compare-model', () => {
       '비트코인 (KRW-BTC)',
       '비트코인 (KRW-BTC)',
     ]);
+  });
+
+  it('유사 기간 우선 가중치로 동일 전략 유사 결과를 순위화하고 세부 근거를 계산한다', () => {
+    // 하루 차이 나는 거의 같은 기간은 높은 겹침률을 얻고, 겹치지 않는 기간은 0이다.
+    expect(periodOverlapSimilarity('2024-01-01', '2024-12-31', '2024-01-01', '2024-12-30')).toBeGreaterThan(0.99);
+    expect(periodOverlapSimilarity('2024-01-01', '2024-06-30', '2025-01-01', '2025-06-30')).toBe(0);
+
+    const anchor = dailyDetail('anchor', {
+      from: '2024-01-02',
+      to: '2025-12-30',
+      parameters: { formationDays: 126, topN: 15, absoluteMomentumFilter: true },
+    });
+    const nearPeriodCloseParam = dailyDetail('near-period', {
+      from: '2024-01-02',
+      to: '2025-12-29',
+      parameters: { formationDays: 140, topN: 15, absoluteMomentumFilter: true },
+    });
+    const disjointPeriodSameParam = dailyDetail('disjoint-period', {
+      from: '2020-01-02',
+      to: '2021-12-30',
+      parameters: { formationDays: 126, topN: 15, absoluteMomentumFilter: true },
+    });
+
+    const ranked = rankSimilarDailyBacktests(
+      { id: anchor.job.id, request: anchor.job.request },
+      [
+        { id: anchor.job.id, request: anchor.job.request, createdAtMs: 1 },
+        { id: disjointPeriodSameParam.job.id, request: disjointPeriodSameParam.job.request, createdAtMs: 2 },
+        { id: nearPeriodCloseParam.job.id, request: nearPeriodCloseParam.job.request, createdAtMs: 3 },
+      ],
+      4,
+    );
+
+    expect(ranked.map((r) => r.id)).toEqual(['near-period', 'disjoint-period']);
+    expect(ranked[0]!.similarityPct).toBeGreaterThan(95);
+    expect(ranked[0]!.breakdown.period).toBeGreaterThan(99);
+    expect(ranked[1]!.breakdown.period).toBe(0);
+    expect(ranked[1]!.similarityPct).toBeCloseTo(55, 0);
+
+    const cryptoAnchor = cryptoRun('c-anchor', { breakoutBars: 20, trailingStopPct: 0 });
+    const cryptoNear = cryptoRun('c-near', { breakoutBars: 22, trailingStopPct: 0 });
+    const cryptoFar = cryptoRun('c-far', { breakoutBars: 60, trailingStopPct: 5 });
+    const cryptoRanked = rankSimilarCryptoBacktests(
+      { id: cryptoAnchor.id, request: cryptoAnchor.request },
+      [
+        { id: cryptoFar.id, request: cryptoFar.request, createdAtMs: 2 },
+        { id: cryptoNear.id, request: cryptoNear.request, createdAtMs: 1 },
+      ],
+      4,
+    );
+    expect(cryptoRanked.map((r) => r.id)).toEqual(['c-near', 'c-far']);
+    expect(cryptoRanked[0]!.similarityPct).toBeGreaterThan(cryptoRanked[1]!.similarityPct);
   });
 });

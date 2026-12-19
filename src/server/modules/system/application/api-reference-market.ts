@@ -203,6 +203,10 @@ add('백테스트', 'CRYPTO', 'POST', '/crypto/backtests', '[코인] 백테스�
   errors: [400],
 });
 add('백테스트', 'CRYPTO', 'GET', '/crypto/backtests/:id', '[코인] 백테스트 상세', '수집·실행 상태, 성과 지표, 자산 곡선, 거래 내역 및 재현 정보를 반환합니다.');
+add('백테스트', 'CRYPTO', 'GET', '/crypto/backtests/:id/similar', '[코인] 유사 설정 결과 조회', '동일 전략의 완료된 코인 백테스트 중 유사 기간·설정 기준 상위 유사 결과(최대 4건)와 항목별 유사도를 반환합니다.', {
+  params: [query('limit', 'integer', '조회 개수 1~4 (기본 4).')],
+  errors: [404],
+});
 add('백테스트', 'CRYPTO', 'POST', '/crypto/backtests/:id/clone', '[코인] 백테스트 복제', '종료된 코인 백테스트의 요청 설정을 그대로 복제해 새 실행을 제출합니다.', { status: 202, errors: [404, 409] });
 add('백테스트', 'CRYPTO', 'GET', '/crypto/backtests/:id/export', '[코인] 결과 다운로드', '완료된 코인 백테스트 전체를 JSON 파일로 반환합니다.', { errors: [404, 409] });
 add('백테스트', 'CRYPTO', 'GET', '/crypto/backtests/:id/benchmarks', '[코인] 벤치마크 비교', '완료된 코인 결과의 benchmarkIds, comparisons, backfill을 반환합니다.', { errors: [404, 409] });

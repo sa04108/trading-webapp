@@ -835,6 +835,29 @@ export class JobQueue {
     return row?.value ?? 0;
   }
 
+  /** 동일 전략의 완료된 백테스트 요청만 경량 조회한다(유사 설정 탐색용). */
+  listCompletedRequestsByStrategy(
+    strategyId: string,
+    limit = 2_000,
+  ): Array<{ id: string; requestJson: string; createdAtMs: number }> {
+    return this.db
+      .select({
+        id: backtestJobs.id,
+        requestJson: backtestJobs.requestJson,
+        createdAtMs: backtestJobs.createdAtMs,
+      })
+      .from(backtestJobs)
+      .where(
+        and(
+          eq(backtestJobs.strategyId, strategyId),
+          eq(backtestJobs.status, "COMPLETED"),
+        ),
+      )
+      .orderBy(desc(backtestJobs.createdAtMs), desc(backtestJobs.id))
+      .limit(limit)
+      .all();
+  }
+
   isTerminal(status: string): boolean {
     return TERMINAL_STATUSES.includes(status as BacktestJobStatus);
   }
