@@ -10,7 +10,7 @@ const it = authenticatedTest.extend({ appOptions: { agentPreparation: true } });
 const MIB = 1024 ** 2;
 const request: BacktestRequest = {
   universeRule: { markets: ['KOSPI'], stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 32 }], rebalanceInterval: { unit: 'DAY', value: 1 } },
-  period: { from: '2026-01-05', to: '2026-01-06' }, strategyId: 'base-rebound-swing', parameters: {},
+  period: { from: '2026-01-05', to: '2026-01-06' }, strategyId: 'cross-sectional-momentum', parameters: { topN: 1 },
   capital: { initialCash: 1_000_000, currency: 'KRW' },
   execution: { fillTiming: 'NEXT_BAR_OPEN', commissionProfileId: 'zero-cost', slippageProfileId: 'zero-slippage' },
   risk: { maxPositions: 1 }, randomSeed: 1,

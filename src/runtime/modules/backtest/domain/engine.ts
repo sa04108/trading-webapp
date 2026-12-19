@@ -1,4 +1,4 @@
-import { ActionGapEntryGate, holdingActionGap, resetUnheldPriceState, type ActionGapPeriods } from "./action-gap.js";
+import { ActionGapEntryGate, holdingActionGap, type ActionGapPeriods } from "./action-gap.js";
 import { BUY_PRIORITY_SEED_SALT, adjustDailyOrderUnits, eligibleDailyOrders, evaluateDailyBar, DailyPositionSlots, markedEquity, membershipExits, prioritizeDailyOrders, priorVolumeCapacity, requiredDailyBars } from "../../strategy/domain/daily-decision.js";
 import type { MarketIndexPoint } from "../../market-data/domain/market-index.js";
 import type { Candle } from "../../market-data/domain/candle.js";
@@ -712,7 +712,6 @@ function* runBacktestSteps(
     }
     actionGapGate.advance(tsMs, bars, (symbol) => {
       if (positions.has(symbol)) return;
-      resetUnheldPriceState(state, symbol);
       counts.delete(symbol);
       historyBySymbol?.set(symbol, []);
       if (recentHistoryBySymbol && retainedHistoryBars !== undefined)

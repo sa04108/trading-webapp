@@ -1,4 +1,4 @@
-import { ActionGapEntryGate, type ActionGapPeriods, holdingActionGap, resetUnheldPriceState } from "../runtime/modules/backtest/domain/action-gap.js";
+import { ActionGapEntryGate, type ActionGapPeriods, holdingActionGap } from "../runtime/modules/backtest/domain/action-gap.js";
 import { corporateActionGapPeriods } from "../runtime/modules/backtest/application/backtest-corporate-action-gaps.js";
 import { blockingFinancialGapExamples } from "../runtime/modules/backtest/application/backtest-financial-coverage.js";
 import { BUY_PRIORITY_SEED_SALT, evaluateDailyBar, adjustDailyOrderUnits, eligibleDailyOrders, markedEquity, membershipExits, prioritizeDailyOrders, requiredDailyBars } from "../runtime/modules/strategy/domain/daily-decision.js";
@@ -364,9 +364,7 @@ export async function calculate(message: { input: Input; date: string; execution
     const isLast = ts === latest;
     const activePositions = checkpoint ? positions : new Map<string, Position>();
     const bars = barsAt(ts);
-    gate.advance(ts, bars, symbol => {
-      if (!activePositions.has(symbol)) resetUnheldPriceState(state, symbol);
-    });
+    gate.advance(ts, bars);
     for (const [symbol, bar] of bars) {
       lastSeen[symbol] = ts;
       counts.set(symbol, (counts.get(symbol) ?? 0) + 1);
@@ -460,9 +458,7 @@ export async function calculate(message: { input: Input; date: string; execution
     }
   }
   if (warmupOnly || (!checkpoint && held.length)) bundle.reconcileState(strategy.id, state, { interrupted: true, positions: held, symbols });
-  if (latest > first && !timeline.includes(latest)) gate.advance(latest, new Map(), symbol => {
-    if (!positions.has(symbol)) resetUnheldPriceState(state, symbol);
-  });
+  if (latest > first && !timeline.includes(latest)) gate.advance(latest, new Map());
   const blockedAtOpen = new Set([...nextOpenPeriods.keys()].filter(symbol => holdingActionGap(nextOpenPeriods, symbol, latest + 1, executionTs)));
   orders = eligibleDailyOrders(orders, blockedAtOpen);
   deferredBuys = eligibleDailyOrders(deferredBuys, new Set([...blockedAtOpen, ...gate.atClose]));

@@ -1,4 +1,3 @@
-import { UNFILTERED_BREAKOUT_CONTROLS } from '../helpers/swing-controls.js';
 import { UNFILTERED_RANK_CONTROLS } from '../helpers/rank-controls.js';
 import { readRuntimeVersions } from '../../src/runtime/shared/runtime-versions.js';
 import { readBacktestJobs } from '../helpers/backtest-jobs.js';
@@ -53,25 +52,13 @@ function buildDailyCandles(symbol = '005930'): Candle[] {
   while (cursor <= end) {
     const dayOfWeek = new Date(cursor).getUTCDay();
     if (dayOfWeek !== 0 && dayOfWeek !== 6) {
+      const cycle = Math.floor(index / 25);
+      const step = index % 25;
+      const close = cycle % 2 === 0 ? 50_000 + step * 1_000 : 75_000 - step * 1_000;
       const bar =
-        index === 120
-          ? { open: 70_000, high: 72_000, low: 69_000, close: 70_000 }
-          : index >= 121 && index <= 126
-            ? { open: 60_000, high: 60_200, low: 59_800, close: 60_000 }
-            : index === 127
-              ? { open: 60_000, high: 63_200, low: 59_800, close: 63_000 }
-              : index === 128
-                ? { open: 63_600, high: 63_900, low: 63_400, close: 63_700 }
-                : index === 129
-                  ? { open: 63_600, high: 64_100, low: 63_200, close: 63_900 }
-                  : (() => {
-                      const phase = index % 15;
-                      if (phase === 1) return { open: 70_000, high: 72_000, low: 69_000, close: 70_000 };
-                      if (phase >= 2 && phase <= 9) return { open: 60_000, high: 60_200, low: 59_800, close: 60_000 };
-                      if (phase === 10) return { open: 60_000, high: 63_200, low: 59_800, close: 63_000 };
-                      if (phase === 11) return { open: 63_000, high: 64_200, low: 62_800, close: 64_000 };
-                      return { open: 53_000, high: 53_200, low: 52_800, close: 53_000 };
-                    })();
+        index === 129
+          ? { open: 63_600, high: 64_100, low: 63_200, close: 63_900 }
+          : { open: close - 200, high: close + 500, low: close - 500, close };
       candles.push({
         symbol,
         market: 'KR',
@@ -103,10 +90,14 @@ function universeRule(topN: number): BacktestRequest['universeRule'] {
 
 function buildRequest(topN = 1): BacktestRequest {
   return {
-    strategyId: 'base-rebound-swing',
+    strategyId: 'cross-sectional-momentum',
     parameters: {
       // 유니버스·체결 검증에서 진입 필터의 영향을 분리한다.
-      ...UNFILTERED_BREAKOUT_CONTROLS,
+      ...UNFILTERED_RANK_CONTROLS,
+      formationDays: 20,
+      skipDays: 0,
+      topN,
+      absoluteMomentumFilter: true,
     },
     universeRule: universeRule(topN),
     period: { from: '2025-07-27', to: '2026-07-24' },
@@ -243,10 +234,10 @@ describe('유니버스 규칙 백테스트 실행 (D-024)', () => {
 
     const notification = findNotification();
     expect(notification?.title).toBe('백테스트가 완료되었습니다');
-    expect(notification?.body).toContain('바닥 다지기 반등 스윙');
+    expect(notification?.body).toContain('횡단면 모멘텀');
     expect(notification?.body).toContain('수익률');
     // kebab-case 식별자가 새면 안 된다
-    expect(notification?.body).not.toContain('base-rebound-swing');
+    expect(notification?.body).not.toContain('cross-sectional-momentum');
   });
 
   it('worker가 period 이전 KRX warm-up을 전략에 공급하되 결과는 period 첫 봉부터 기록한다', { timeout: 90_000 }, async ({ scenario }) => {
@@ -271,9 +262,9 @@ describe('유니버스 규칙 백테스트 실행 (D-024)', () => {
       ...buildRequest(1),
       period: { from: '2025-09-01', to: '2025-10-31' },
     };
-    // 10봉 워밍업의 보수적 달력 범위는 34일 전부터다.
+    // 20봉 워밍업의 보수적 달력 범위는 54일 전부터다.
     ctx.container.database.db.insert(symbolMasterCoverage).values({
-      startDate: '2025-07-25', endDate: '2025-10-31',
+      startDate: '2025-07-01', endDate: '2025-10-31',
       collectionVersion: readRuntimeVersions().collectionVersion, syncedAtMs: 0,
     }).run();
     await scenario.prepare(request);
@@ -306,9 +297,9 @@ describe('유니버스 규칙 백테스트 실행 (D-024)', () => {
     expect(full.equityPoints[0]?.tsMs).toBe(periodFromTsMs);
     expect(full.equityPoints).toHaveLength(expectedPeriodBars);
     // 기간 전 10거래일로 lookback이 정확히 채워지므로 Sep 1 종가 신호가
-    // 나고 다음 봉 시가인 Sep 2에 진입한다. 주말 행 4개를 warm-up으로 잘못
-    // 세면 실제 이력이 6봉에 그쳐 진입이 적어도 4거래일 늦어진다.
-    expect(full.trades[0]?.entryTsMs).toBe(Date.parse('2025-09-02T00:00:00Z'));
+    // 2봉 리밸런스 전략은 Sep 1에 목표를 예약하고 Sep 2에 매수 신호를 내어
+    // 다음 봉 시가인 Sep 3에 진입한다. 주말 행을 warm-up으로 잘못 세면 진입이 늦어진다.
+    expect(full.trades[0]?.entryTsMs).toBe(Date.parse('2025-09-03T00:00:00Z'));
   });
 
   it('확정 유니버스 중 기간 내 0봉 종목만 제외하고 나머지로 제출한다', async ({ scenario }) => {
@@ -701,7 +692,7 @@ describe('POST /backtests/:id/clone — 유니버스 자동 등록 (미리보기
           market: 'KOSPI',
           marketCapKrw: '500000000000000',
         },
-      ], [{ startDate: '2025-11-28', endDate: '2026-01-05' }]);
+      ], [{ startDate: '2025-11-01', endDate: '2026-01-05' }]);
 
       // 005930 은 예전에 미리보기를 거쳐 이미 등록·커버리지가 있다고 가정한다.
       registerSymbols(ctx.container, 'KR', ['005930']);
@@ -919,7 +910,10 @@ describe('상장폐지 종목 청산 (Task 10 워커 배선)', () => {
       ]);
       await seedCorporateActionCoverage(ctx.container, ['005930', '000660'], yearRange(2025, 2026));
 
-      const request = buildRequest(2);
+      const request = {
+        ...buildRequest(2),
+        parameters: { ...buildRequest(2).parameters, absoluteMomentumFilter: false },
+      };
       await prepare(request);
       const created = await ctx.app.inject({
         method: 'POST',
@@ -1039,7 +1033,10 @@ describe('상장폐지 종목 청산 (Task 10 워커 배선)', () => {
         )
         .run();
 
-      const request = buildRequest(2);
+      const request = {
+        ...buildRequest(2),
+        parameters: { ...buildRequest(2).parameters, absoluteMomentumFilter: false },
+      };
       await prepare(request);
       const created = await ctx.app.inject({
         method: 'POST',
@@ -1104,16 +1101,13 @@ describe('상장폐지 종목 청산 (Task 10 워커 배선)', () => {
       ]);
       await seedCorporateActionCoverage(ctx.container, ['005930', '000660'], yearRange(2025, 2026));
 
-      // 이 픽스처(range-breakout, topN=2, 두 종목 모두 buildDailyCandles 의 동일한
-      // 가격 패턴)에서 두 종목은 항상 2025-08-12 에 첫 진입한다 — 신호는 전날
-      // (2025-08-11, lookbackBars=10 을 처음 채우는 봉)에 나고 NEXT_BAR_OPEN 으로
-      // 다음 거래일 시가에 체결된다. 000660 의 신호일(08-11)만 거래불가로 막아
-      // 그 진입 하나만 지연되는지 본다 — 워커가 tsMs 를 하루라도 다르게 구성했다면
-      // (Candle.tsMs 와 다른 규칙을 썼다면) 이 필터가 08-11 이 아닌 다른 날에 걸려
-      // 000660 도 005930 과 함께 08-12 에 그대로 들어가 버린다.
+      // 이 픽스처(cross-sectional-momentum, topN=2, 두 종목 모두 buildDailyCandles 의 동일한
+      // 가격 패턴)에서 워밍업(20봉) 이후 첫 월간 리밸런스일(2025-08-27)에 목표를 예약하고
+      // 다음 거래일(2025-08-28)에 매수 신호를 내어 NEXT_BAR_OPEN(2025-08-29) 시가에 체결된다.
+      // 000660 의 매수 신호일(08-28)만 거래불가로 막아 그 진입 하나만 지연되는지 본다.
       ctx.container.database.db
         .insert(krxNonTradingDays)
-        .values({ date: '2025-08-11', shortCode: '000660', market: 'KOSPI', lastClose: 1 })
+        .values({ date: '2025-08-28', shortCode: '000660', market: 'KOSPI', lastClose: 1 })
         .run();
       ctx.container.database.db
         .insert(krxNonTradingCoverage)
@@ -1142,7 +1136,7 @@ describe('상장폐지 종목 청산 (Task 10 워커 배선)', () => {
       expect(job.status).toBe('COMPLETED');
 
       const { trades } = ctx.container.resultsService.getTrades(jobId, { limit: 1000, offset: 0 });
-      const blockedEntryTsMs = Date.UTC(2025, 7, 12); // 2025-08-12, 막지 않았다면 둘 다 여기서 들어간다
+      const blockedEntryTsMs = Date.UTC(2025, 7, 29); // 2025-08-29, 막지 않았다면 둘 다 여기서 들어간다
 
       // 대조군: 거래불가로 막지 않은 005930 은 예정대로 그날 들어간다.
       expect(trades.some((t) => t.symbol === '005930' && t.entryTsMs === blockedEntryTsMs)).toBe(

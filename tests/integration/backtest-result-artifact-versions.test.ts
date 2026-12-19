@@ -28,7 +28,7 @@ import { ResultsService } from '../../src/server/modules/backtest/application/re
 import type { BacktestRequest } from '../../src/shared/schemas/backtest-request.js';
 
 const request: BacktestRequest = {
-  strategyId: 'base-rebound-swing', parameters: {},
+  strategyId: 'cross-sectional-momentum', parameters: { topN: 1 },
   universeRule: { markets: ['KOSPI'], stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 1 }], rebalanceInterval: { unit: 'DAY', value: 1 } },
   period: { from: '2026-01-05', to: '2026-01-05' },
   capital: { initialCash: 1_000_000, currency: 'KRW' },

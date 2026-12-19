@@ -1,5 +1,4 @@
 import { UNFILTERED_RANK_CONTROLS } from '../helpers/rank-controls.js';
-import { UNFILTERED_BREAKOUT_CONTROLS } from '../helpers/swing-controls.js';
 import { readRuntimeVersions } from '../../src/runtime/shared/runtime-versions.js';
 import { randomUUID } from 'node:crypto';
 import { readBacktestJobs } from '../helpers/backtest-jobs.js';
@@ -43,7 +42,7 @@ import { preparedPreviewToResolved } from '../../src/server/modules/backtest/app
 
 const DAY = 86_400_000;
 
-const STRATEGY_ID = 'base-rebound-swing';
+const STRATEGY_ID = 'cross-sectional-momentum';
 /** range-breakout 은 rebalanceMonths 가 없다 — 리밸런스는 늘 period.from 하나뿐이다 */
 const MAIN_DATE = '2026-01-05';
 /** "봉이 전혀 없는 기간"의 기준일 — 종목 마스터에 이 날짜를 기록하되 가격 봉은 넣지 않는다. */
@@ -88,18 +87,16 @@ function seedMaster(container: TestApp['container'], dates: readonly string[]): 
  * 평일 일봉. 상승(돌파 진입) → 급락(손절 청산) → 재상승(재진입) 국면으로
  * 완결 거래가 반드시 둘 이상 생기도록 구성한다.
  */
-function buildTrendingDailyCandles(symbol = '005930', days = 43): Candle[] {
+function buildTrendingDailyCandles(symbol = '005930', days = 125): Candle[] {
   const candles: Candle[] = [];
   let tradingDays = 0;
   let dayCursor = Date.UTC(2026, 0, 5); // 2026-01-05 (월)
 
   const barForDay = (day: number): { open: number; high: number; low: number; close: number } => {
-    const phase = day % 15;
-    if (phase === 1) return { open: 150, high: 160, low: 145, close: 150 };
-    if (phase >= 2 && phase <= 9) return { open: 120, high: 121, low: 119, close: 120 };
-    if (phase === 10) return { open: 120, high: 132, low: 119, close: 130 };
-    if (phase === 11) return { open: 130, high: 133, low: 129, close: 132 };
-    return { open: 105, high: 106, low: 104, close: 105 };
+    const cycle = Math.floor(day / 21);
+    const step = day % 21;
+    const price = cycle % 2 === 0 ? 100 + step * 3 : 160 - step * 3;
+    return { open: price, high: price + 2, low: price - 2, close: price };
   };
 
   while (tradingDays < days) {
@@ -128,7 +125,11 @@ function buildRequest(): BacktestRequest {
   return {
     strategyId: STRATEGY_ID,
     parameters: {
-      ...UNFILTERED_BREAKOUT_CONTROLS,
+      ...UNFILTERED_RANK_CONTROLS,
+      formationDays: 20,
+      skipDays: 0,
+      topN: 1,
+      absoluteMomentumFilter: true,
     },
     universeRule: universeRule(1),
     period: { from: '2026-01-05', to: '2026-06-30' },
@@ -409,7 +410,7 @@ describe('backtest job queue (스펙 §10, §14)', () => {
       metrics: Record<string, unknown>;
     };
     expect(body.run.engineVersion).toBe(ENGINE_VERSION);
-    expect(body.run.strategyId).toBe('base-rebound-swing');
+    expect(body.run.strategyId).toBe('cross-sectional-momentum');
     expect(body.run.feeModelVersion).toBe('kr-equity-default@2.1.0');
     expect(body.run.randomSeed).toBe(42);
     expect(body.run.universeHash).not.toBe('unknown');
@@ -602,11 +603,11 @@ describe('backtest job queue (스펙 §10, §14)', () => {
     const { ctx, cookie } = scenario;
     const payload: BacktestRequest = {
       ...buildRequest(),
-      period: { from: MAIN_DATE, to: '2026-01-07' },
+      period: { from: MAIN_DATE, to: '2026-01-09' },
       universeRule: {
         markets: ['KOSPI'],
         stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 1 }],
-        rebalanceInterval: { value: 1, unit: 'DAY' },
+        rebalanceInterval: { value: 2, unit: 'DAY' },
       },
     };
     await scenario.prepare(payload);
@@ -624,8 +625,8 @@ describe('backtest job queue (스펙 §10, §14)', () => {
     }>;
     expect(schedule.map((entry) => entry.rebalanceDate)).toEqual([
       '2026-01-05',
-      '2026-01-06',
       '2026-01-07',
+      '2026-01-09',
     ]);
   });
 
@@ -950,7 +951,7 @@ describe('backtest job queue (스펙 §10, §14)', () => {
       cookies: { session: cookie },
       payload: {
         ...buildRequest(),
-        parameters: { dropLookbackBars: 9_999 },
+        parameters: { formationDays: 9_999 },
       },
     });
     expect(badParams.statusCode).toBe(400);

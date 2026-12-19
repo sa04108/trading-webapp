@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { backtestBatchBars, backtestMemoryPlan } from '../../src/runtime/modules/backtest/application/backtest-memory-plan.js';
 
 const MIB = 1024 ** 2;
-function payload(symbolCount = 377, strategyId = 'base-rebound-swing') {
+function payload(symbolCount = 377, strategyId = 'cross-sectional-momentum') {
   return {
     requestJson: JSON.stringify({
       universeRule: { markets: ['KOSPI'], stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 200 }], rebalanceInterval: { unit: 'MONTH', value: 1 } },
@@ -24,7 +24,7 @@ describe('로컬 백테스트 상주 메모리 계획', () => {
     expect(plan.minimumBatchBars).toBe(377);
     expect(backtestMemoryPlan({ ...input, estimatedBars: 2_000_000 }, () => 0)).toEqual(plan);
     expect(backtestMemoryPlan(payload(2000), () => 0).requiredBytes).toBeGreaterThan(plan.requiredBytes);
-    expect(backtestMemoryPlan(payload(377, 'cross-sectional-momentum'), () => 0).requiredBytes).toBeGreaterThan(plan.requiredBytes);
+    expect(plan.requiredBytes).toBeGreaterThan(backtestMemoryPlan(payload(377, 'low-per-high-roe-rank'), () => 0).requiredBytes);
   });
 
   it('시작 필요량 경계에서는 하루 전체 종목을 읽고 여유에 따라 묶음을 늘린다', () => {

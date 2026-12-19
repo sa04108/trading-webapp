@@ -1,5 +1,6 @@
 import { expect, vi } from "vitest";
 import { authenticatedTest as base } from "../helpers/test-fixtures.js";
+import { UNFILTERED_RANK_CONTROLS } from "../helpers/rank-controls.js";
 import { RestClient } from "../../src/server/shared/rest-client.js";
 import { installPreviewShapeStubs } from "../helpers/backtest-preparation-stubs.js";
 import { seedSymbolMasterUniverse } from "../helpers/symbol-master-seed.js";
@@ -8,7 +9,7 @@ import { waitForPreparationFixture } from "../helpers/test-app.js";
 const it = base.extend({ appOptions: { env: { DART_API_KEY: "fixture-key" } } });
 const input = {
   universeRule: { markets: ["KOSPI"], stages: [{ criterion: "MARKET_CAP", direction: "HIGH", limit: 1 }], rebalanceInterval: { unit: "DAY", value: 1 } },
-  period: { from: "2026-01-05", to: "2026-01-05" }, strategyId: "base-rebound-swing", parameters: {},
+  period: { from: "2026-01-05", to: "2026-01-05" }, strategyId: "cross-sectional-momentum", parameters: { ...UNFILTERED_RANK_CONTROLS, formationDays: 20, skipDays: 0, topN: 1 },
 };
 
 it("별도 외부 데이터 화면을 위한 조회·승인·수동 수집 API를 제공하지 않는다", async ({ ctx, cookie }) => {

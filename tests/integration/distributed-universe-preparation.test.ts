@@ -1,4 +1,4 @@
-import { UNFILTERED_BREAKOUT_CONTROLS } from '../helpers/swing-controls.js';
+import { UNFILTERED_RANK_CONTROLS } from '../helpers/rank-controls.js';
 import path from 'node:path';
 import { describe, expect, vi } from 'vitest';
 import { AgentClient } from '../../src/agent/client.js';
@@ -14,7 +14,7 @@ const input: PreparationInput = {
     markets: ['KOSPI'], stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 1 }],
     rebalanceInterval: { unit: 'MONTH', value: 1 },
   },
-  period: { from: '2024-01-01', to: '2025-01-01' }, strategyId: 'base-rebound-swing', parameters: UNFILTERED_BREAKOUT_CONTROLS,
+  period: { from: '2024-01-01', to: '2025-01-01' }, strategyId: 'cross-sectional-momentum', parameters: { ...UNFILTERED_RANK_CONTROLS, formationDays: 20, skipDays: 0, topN: 1 },
 };
 
 async function waitUntil(read: () => boolean, timeout = 60_000): Promise<void> {
@@ -29,7 +29,7 @@ const it = base.extend({ appOptions: { agentPreparation: true } });
 
 describe('분산 유니버스 준비', () => {
   it('두 에이전트가 실제 보조 프로세스를 거쳐 월별 결과를 합친다', { timeout: 120_000 }, async ({ ctx }) => {
-    const coverageFrom = '2023-11-08';
+    const coverageFrom = '2023-11-01';
     const dates: string[] = [];
     for (let ts = Date.parse(`${coverageFrom}T00:00:00Z`); ts <= Date.parse('2025-01-01T00:00:00Z'); ts += 86_400_000) {
       const date = new Date(ts);

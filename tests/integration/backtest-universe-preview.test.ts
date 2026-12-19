@@ -25,6 +25,7 @@ import {
   seedFinancialCoverage,
   yearRange,
 } from '../helpers/seed.js';
+import { UNFILTERED_RANK_CONTROLS } from '../helpers/rank-controls.js';
 import { seedSymbolMasterUniverse } from '../helpers/symbol-master-seed.js';
 import type { KrxFakeServer } from '../helpers/krx-fixtures.js';
 import { test as krxBase } from '../helpers/krx-test-fixtures.js';
@@ -67,8 +68,8 @@ async function injectPreparedPreview(
     ...options,
     payload: {
       ...options.payload,
-      strategyId: options.payload.strategyId ?? 'base-rebound-swing',
-      parameters: options.payload.parameters ?? {},
+      strategyId: options.payload.strategyId ?? 'cross-sectional-momentum',
+      parameters: options.payload.parameters ?? { ...UNFILTERED_RANK_CONTROLS, formationDays: 20, skipDays: 0, topN: 1 },
     },
   };
   const first = await ctx.app.inject(enriched);
@@ -515,7 +516,7 @@ describe('POST /backtests/universe-preview', () => {
     );
     // Availability is now computed by durable validation and persisted for HTTP reuse.
     const details = await ctx.container.backtestPreparationOrchestrator.getReadyPreviewDetails(
-      preparationInputSchema.parse({ ...payload, strategyId: 'base-rebound-swing', parameters: {} }),
+      preparationInputSchema.parse({ ...payload, strategyId: 'cross-sectional-momentum', parameters: { ...UNFILTERED_RANK_CONTROLS, formationDays: 20, skipDays: 0, topN: 1 } }),
     );
     expect(details?.fundamentalSymbols).toEqual([]);
     expect(availability).toHaveBeenCalledWith(new Map());
@@ -1055,8 +1056,8 @@ describe('POST /backtests/universe-preview — SymbolMasterNotCoveredError 매�
       payload: {
         universeRule: marketCapRule(),
         period: { from: date, to: date },
-        strategyId: 'base-rebound-swing',
-        parameters: {},
+        strategyId: 'cross-sectional-momentum',
+        parameters: { ...UNFILTERED_RANK_CONTROLS, formationDays: 20, skipDays: 0, topN: 1 },
       },
     });
 
@@ -1145,8 +1146,8 @@ describe('POST /backtests/universe-preview — 3단계 파이프라인 진단 (T
           rebalanceInterval: { unit: 'DAY', value: 1 },
         },
         period: { from: EFFECTIVE_DATE, to: EFFECTIVE_DATE },
-        strategyId: 'base-rebound-swing',
-        parameters: {},
+        strategyId: 'cross-sectional-momentum',
+        parameters: { ...UNFILTERED_RANK_CONTROLS, formationDays: 20, skipDays: 0, topN: 1 },
       },
     });
 
@@ -1197,8 +1198,8 @@ describe('POST /backtests/universe-preview — 3단계 파이프라인 진단 (T
             rebalanceInterval: { unit: 'DAY', value: 1 },
           },
           period: { from: EFFECTIVE_DATE, to: EFFECTIVE_DATE },
-          strategyId: 'base-rebound-swing',
-          parameters: {},
+          strategyId: 'cross-sectional-momentum',
+          parameters: { ...UNFILTERED_RANK_CONTROLS, formationDays: 20, skipDays: 0, topN: 1 },
         },
       });
       expect(res.statusCode).toBe(200);

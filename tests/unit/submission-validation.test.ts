@@ -1,5 +1,6 @@
 import { describe, expect, vi } from 'vitest';
 import type { BacktestRequest } from '../../src/shared/schemas/backtest-request.js';
+import { StrategyRegistry } from '../../src/runtime/modules/strategy/application/strategy-registry.js';
 import { createSubmissionValidator } from '../../src/server/modules/backtest/application/submission-validation.js';
 import type { BacktestUniversePreview } from '../../src/runtime/modules/backtest/application/backtest-preparation-orchestrator.js';
 import type { TestApp } from '../helpers/test-app.js';
@@ -12,12 +13,10 @@ import { seedSymbolMasterUniverse } from '../helpers/symbol-master-seed.js';
 
 const ts = (date: string): number => Date.parse(`${date}T00:00:00Z`);
 
-function request(strategyId = 'base-rebound-swing'): BacktestRequest {
+function request(strategyId = 'cross-sectional-momentum'): BacktestRequest {
   return {
     strategyId,
-    parameters: strategyId === 'cross-sectional-momentum'
-      ? { formationDays: 20, skipDays: 0, topN: 1, absoluteMomentumFilter: true }
-      : { lookbackBars: 2, atrPeriod: 2, stopAtrMultiplier: 2, trailAtrMultiplier: 2, riskPerTradePercent: 1, maxPositionWeightPercent: 20 },
+    parameters: { formationDays: 20, skipDays: 0, topN: 1, absoluteMomentumFilter: true },
     universeRule: {
       markets: ['KOSPI'],
       stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 1 }],
@@ -102,8 +101,24 @@ describe('createSubmissionValidator', () => {
     const getCoverage = vi.spyOn(coverage, 'getCoverage');
     const getCoverageBetween = vi.spyOn(coverage, 'getCoverageBetween');
     const getTimeline = vi.spyOn(coverage, 'getTimeline');
+    const gapZeroStrategy = {
+      ...prepared.strategyRegistry.get('cross-sectional-momentum')!,
+      requiredRebalanceGapBars: 0,
+    };
+    const gapZeroValidator = createSubmissionValidator({
+      database: prepared.database,
+      clock: prepared.clock,
+      strategies: new StrategyRegistry([gapZeroStrategy]),
+      symbolService: prepared.symbolService,
+      symbolMaster: prepared.symbolMasterService,
+      candleCoverage: prepared.candleCoverageService,
+      factCoverage: prepared.factCoverageStore,
+      financialFacts: prepared.financialFactAvailabilityService,
+      facts: prepared.factRepository,
+      maxBacktestBars: () => 2_000_000,
+    });
 
-    const result = await validator(prepared).validate(request(), preview(['2026-01-05']));
+    const result = await gapZeroValidator.validate(request(), preview(['2026-01-05']));
 
     expect(result).toMatchObject({ ok: true, estimatedBars: 2 });
     expect(getCoverage).toHaveBeenCalledTimes(1);

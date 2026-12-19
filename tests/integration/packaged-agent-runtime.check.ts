@@ -1,4 +1,4 @@
-import { UNFILTERED_BREAKOUT_CONTROLS } from '../helpers/swing-controls.js';
+import { UNFILTERED_RANK_CONTROLS } from '../helpers/rank-controls.js';
 import { fork, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -28,8 +28,8 @@ const input: PreparationInput = {
     rebalanceInterval: { unit: 'DAY', value: 1 },
   },
   period: { from: '2026-01-05', to: '2026-01-05' },
-  strategyId: 'base-rebound-swing',
-  parameters: UNFILTERED_BREAKOUT_CONTROLS,
+  strategyId: 'cross-sectional-momentum',
+  parameters: { ...UNFILTERED_RANK_CONTROLS, formationDays: 20, skipDays: 0, topN: 1 },
 };
 const request: BacktestRequest = {
   ...input,

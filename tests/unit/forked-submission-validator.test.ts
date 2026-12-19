@@ -13,7 +13,7 @@ import { withDiagnostics } from '../../src/runtime/shared/diagnostics.js';
 
 const input: SubmissionValidationInput = {
   body: {
-    strategyId: 'base-rebound-swing', parameters: { dropLookbackBars: 10, atrPeriod: 5 },
+    strategyId: 'cross-sectional-momentum', parameters: { formationDays: 20, skipDays: 0, topN: 1 },
     universeRule: { markets: ['KOSPI'], stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 1 }], rebalanceInterval: { value: 1, unit: 'MONTH' } },
     period: { from: '2026-01-05', to: '2026-01-06' }, capital: { initialCash: 10_000_000, currency: 'KRW' },
     execution: { fillTiming: 'NEXT_BAR_OPEN', commissionProfileId: 'kr-equity-default', slippageProfileId: 'fixed-5bps' }, risk: { maxPositions: 5 }, randomSeed: 42,

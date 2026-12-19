@@ -1,4 +1,4 @@
-import { UNFILTERED_BREAKOUT_CONTROLS } from '../helpers/swing-controls.js';
+import { UNFILTERED_RANK_CONTROLS } from '../helpers/rank-controls.js';
 import { describe, expect } from 'vitest';
 import type { Candle } from '../../src/runtime/modules/market-data/domain/candle.js';
 import { CORPORATE_ACTION_FIELD, type Fact } from '../../src/runtime/modules/facts/domain/fact.js';
@@ -28,8 +28,8 @@ const SYMBOL = 'SPLIT';
 const STANDARD_CODE = 'KR7000009000';
 const PERIOD_FROM = '2025-01-02';
 const PERIOD_TO = '2025-02-20';
-const START = Date.parse(`${PERIOD_FROM}T00:00:00Z`);
-const BARS = 45;
+const START = Date.parse('2024-12-08T00:00:00Z');
+const BARS = 70;
 
 /** DART 가 주는 분할 기준일 */
 const RECORD_DATE = '2025-01-24';
@@ -187,23 +187,14 @@ describe('액면분할 효력발생일 정렬 (워커 → 엔진)', () => {
   ): Promise<string> {
     const { ctx, cookie } = scenario;
     const payload: BacktestRequest = {
-      strategyId: 'base-rebound-swing',
-      // 손절·익절·보유 상한을 사실상 끄고 분할 구간까지 들고 가게 한다
+      strategyId: 'cross-sectional-momentum',
+      // 절대 모멘텀 필터를 끄고 워밍업 직후 첫 리밸런스에서 진입해 분할 구간까지 들고 가게 한다
       parameters: {
-        ...UNFILTERED_BREAKOUT_CONTROLS,
-        dropLookbackBars: 10,
-        minDropPercent: 3,
-        minBouncePercent: 0,
-        baseBars: 3,
-        maxBaseRangePercent: 30,
-        maxDailyMovePercent: 20,
-        maxBaseVolatilityRatio: 0,
-        maxBreakoutReturnPercent: 25,
-        atrPeriod: 2,
-        stopLossPercent: 20,
-        trailActivationPercent: 50,
-        maxHoldBars: 100,
-        maxPositionWeightPercent: 100,
+        ...UNFILTERED_RANK_CONTROLS,
+        formationDays: 20,
+        skipDays: 0,
+        topN: 1,
+        absoluteMomentumFilter: false,
       },
       universeRule: {
         markets: ['KOSPI'],
