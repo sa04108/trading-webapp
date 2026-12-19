@@ -1,6 +1,4 @@
 import { useMemo, useState } from "react";
-import { PageSizeInput, Pagination } from "@/components/pagination";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { parsePageSize } from "@/lib/page-size";
 import type {
   CryptoBacktestRequest,
@@ -9,6 +7,7 @@ import type {
 } from "@shared/crypto";
 import { cryptoReasonLabel } from "@shared/crypto-strategies";
 import { summarizeCryptoTrades, type CryptoRoundTripTrade } from "@shared/crypto-trades";
+import { ResultTradesCard } from "../backtests/result-trades-card";
 import { TradesTable } from "../backtests/trades-table";
 import {
   DEFAULT_TRADE_SORT,
@@ -74,59 +73,44 @@ export function CryptoTradesSection({
   const openRows = currentPage === 0 ? summary.openPositions : [];
 
   return (
-    <Card>
-      <CardHeader className="flex flex-row items-center justify-between gap-2">
-        <CardTitle className="shrink-0 whitespace-nowrap text-base">거래 내역</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <div className="mb-2 flex justify-end">
-          <PageSizeInput
-            value={pageSizeText}
-            label="거래 내역 페이지당 표시 수"
-            unit="건"
-            onChange={(value) => {
-              setPageSizeText(value);
-              setPage(0);
-            }}
-          />
-        </div>
-        <div data-pagination-content>
-          {trades.length || openRows.length ? (
-            <>
-              <TradesTable
-                trades={trades}
-                openRows={openRows}
-                sort={sort}
-                onSort={(key) => {
-                  setSort((current) => nextTradeSort(current, key));
-                  setPage(0);
-                }}
-                nameOf={(symbol) => (request.mode === "PORTFOLIO" ? null : symbol === request.market ? marketName ?? null : null)}
-                reasonLabel={(reason) =>
-                  reason ? cryptoReasonLabel(reason as CryptoSignalReason) : "-"
-                }
-                formatTimestamp={formatKst}
-                formatLastTimestamp={formatKst}
-                formatQuantity={formatCryptoQty}
-                formatPrice={formatCryptoPrice}
-              />
-              <p className="mt-2 text-xs text-muted-foreground">
-                {tradeSortSummary(sort)}으로 정렬했습니다.
-                {openRows.length > 0 ? " 미청산 행은 첫 페이지 맨 위에 고정됩니다." : ""}
-              </p>
-            </>
-          ) : (
-            <p className="py-4 text-center text-sm text-muted-foreground">거래가 없습니다.</p>
-          )}
-        </div>
-        <Pagination
-          className="mt-3"
-          ariaLabel="거래 내역 페이지 이동"
-          currentPage={currentPage}
-          pageCount={pageCount}
-          onPageChange={setPage}
-        />
-      </CardContent>
-    </Card>
+    <ResultTradesCard
+      pageSizeText={pageSizeText}
+      onPageSizeChange={(value) => {
+        setPageSizeText(value);
+        setPage(0);
+      }}
+      isEmpty={trades.length === 0 && openRows.length === 0}
+      currentPage={currentPage}
+      pageCount={pageCount}
+      onPageChange={setPage}
+    >
+      <TradesTable
+        trades={trades}
+        openRows={openRows}
+        sort={sort}
+        onSort={(key) => {
+          setSort((current) => nextTradeSort(current, key));
+          setPage(0);
+        }}
+        nameOf={(symbol) =>
+          request.mode === "PORTFOLIO"
+            ? null
+            : symbol === request.market
+              ? (marketName ?? null)
+              : null
+        }
+        reasonLabel={(reason) =>
+          reason ? cryptoReasonLabel(reason as CryptoSignalReason) : "-"
+        }
+        formatTimestamp={formatKst}
+        formatLastTimestamp={formatKst}
+        formatQuantity={formatCryptoQty}
+        formatPrice={formatCryptoPrice}
+      />
+      <p className="mt-2 text-xs text-muted-foreground">
+        {tradeSortSummary(sort)}으로 정렬했습니다.
+        {openRows.length > 0 ? " 미청산 행은 첫 페이지 맨 위에 고정됩니다." : ""}
+      </p>
+    </ResultTradesCard>
   );
 }

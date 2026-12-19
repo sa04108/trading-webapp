@@ -1,6 +1,9 @@
 import { BacktestDeleteDialog } from "./backtest-delete-dialog";
 import { isRefreshRequired, useBacktestRefresh } from "./backtest-refresh-dialog";
-import { ResultBenchmarkComparison } from "./result-benchmark-comparison";
+import { ResultEquityCard } from "./result-equity-card";
+import { ResultHeader } from "./result-header";
+import { ResultMetricCards } from "./result-metric-cards";
+import { ResultTradesCard } from "./result-trades-card";
 import { ExperimentSummary } from "./experiment-summary";
 import { BacktestBreadcrumbs } from "./backtest-breadcrumbs";
 import {
@@ -17,7 +20,6 @@ import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { PageSizeInput, Pagination } from "@/components/pagination";
 import { BacktestProgressCard } from "./backtest-progress-card";
 import {
   Select,
@@ -28,7 +30,6 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, ApiError, isUnavailableApiError } from "@/lib/api-client";
-import { cn } from "@/lib/utils";
 import { SymbolLabel } from "@/components/symbol-label";
 import { useStockNames } from "@/lib/use-stock-names";
 import {
@@ -56,7 +57,6 @@ import {
 } from "@/lib/format";
 import {
   DrawdownChart,
-  EquityChart,
   MonthlyReturnsChart,
 } from "./result-charts";
 import { resolveJobTimeframe } from "./job-timeframe";
@@ -98,73 +98,54 @@ function MetricCards({
   metrics: BacktestMetrics;
 }) {
   const cost = costSummary(metrics);
-  const cards: Array<{
-    label: string;
-    value: string;
-    className: string;
-    detail?: string;
-    cardClassName?: string;
-  }> = [
-    {
-      label: "누적 수익률",
-      value: formatSignedPct(metrics.totalReturnPct),
-      className: pnlClass(metrics.totalReturnPct),
-    },
-    {
-      label: "CAGR",
-      value: formatSignedPct(metrics.cagrPct),
-      className: pnlClass(metrics.cagrPct),
-    },
-    {
-      label: "MDD",
-      value: formatSignedPct(metrics.maxDrawdownPct),
-      className: pnlClass(metrics.maxDrawdownPct),
-    },
-    { label: "Sharpe", value: formatNumber(metrics.sharpe), className: sharpeClass(metrics.sharpe) },
-    {
-      label: "승률 (매도 체결 기준)",
-      value: metrics.winRate === null ? "-" : `${metrics.winRate.toFixed(1)}%`,
-      className: "",
-    },
-    {
-      label: "매도 체결 수 (부분청산 포함)",
-      value: `${metrics.tradeCount}건`,
-      className: "",
-    },
-    {
-      label: "총 비용",
-      value: cost.totalText,
-      className: "",
-      detail: cost.detailText,
-      cardClassName: "col-span-full",
-    },
-  ];
   return (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-      {cards.map((card) => (
-        <Card
-          key={card.label}
-          className={"cardClassName" in card ? card.cardClassName : undefined}
-        >
+    <ResultMetricCards
+      items={[
+        {
+          label: "누적 수익률",
+          value: formatSignedPct(metrics.totalReturnPct),
+          className: pnlClass(metrics.totalReturnPct),
+        },
+        {
+          label: "CAGR",
+          value: formatSignedPct(metrics.cagrPct),
+          className: pnlClass(metrics.cagrPct),
+        },
+        {
+          label: "MDD",
+          value: formatSignedPct(metrics.maxDrawdownPct),
+          className: pnlClass(metrics.maxDrawdownPct),
+        },
+        {
+          label: "Sharpe",
+          value: formatNumber(metrics.sharpe),
+          className: sharpeClass(metrics.sharpe),
+        },
+        {
+          label: "승률 (매도 체결 기준)",
+          value: metrics.winRate === null ? "-" : `${metrics.winRate.toFixed(1)}%`,
+        },
+        {
+          label: "매도 체결 수 (부분청산 포함)",
+          value: `${metrics.tradeCount}건`,
+        },
+      ]}
+      footer={
+        <Card className="col-span-full">
           <CardContent className="px-4 py-3">
-            <p className="text-xs text-muted-foreground">{card.label}</p>
-            <p
-              className={cn(
-                "text-lg font-semibold tabular-nums",
-                card.className,
-              )}
-            >
-              {card.value}
+            <p className="text-xs text-muted-foreground">총 비용</p>
+            <p className="break-words text-lg font-semibold tabular-nums">
+              {cost.totalText}
             </p>
-            {"detail" in card && card.detail ? (
+            {cost.detailText ? (
               <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-                {card.detail}
+                {cost.detailText}
               </p>
             ) : null}
           </CardContent>
         </Card>
-      ))}
-    </div>
+      }
+    />
   );
 }
 
@@ -218,9 +199,8 @@ function TradesSection({
   const periodEndMsForStale = periodEndTsMs(periodTo);
 
   return (
-    <Card>
-      <CardHeader className="flex flex-row items-center justify-between gap-2">
-        <CardTitle className="shrink-0 whitespace-nowrap text-base">거래 내역</CardTitle>
+    <ResultTradesCard
+      headerAction={
         <Select
           value={symbol}
           onValueChange={(value) => {
@@ -240,63 +220,49 @@ function TradesSection({
             ))}
           </SelectContent>
         </Select>
-      </CardHeader>
-      <CardContent>
-        <div className="mb-2 flex justify-end">
-          <PageSizeInput
-            value={pageSizeText}
-            label="거래 내역 페이지당 표시 수"
-            unit="건"
-            onChange={(nextValue) => {
-              setPageSizeText(nextValue);
-              setPage(0);
-            }}
-          />
-        </div>
-        <div data-pagination-content>
-        {isLoading ? (
-          <Skeleton className="h-32 w-full" />
-        ) : trades.length === 0 && openRows.length === 0 ? (
-          <p className="py-4 text-center text-sm text-muted-foreground">
-            거래가 없습니다.
-          </p>
-        ) : (
-          <TradesTable trades={trades} openRows={openRows} sort={sort} onSort={changeSort}
-            nameOf={nameOf} reasonLabel={exitReasonLabel} periodEndMs={periodEndMsForStale} />
-        )}
-        {trades.length > 0 || openRows.length > 0 ? (
-          <p className="mt-2 text-xs text-muted-foreground">
-            {tradeSortSummary(sort)}으로 정렬했습니다.
-            {openRows.length > 0
-              ? " 미청산 행은 첫 페이지 맨 위에 고정되고 같은 축으로 함께 정렬됩니다 — 매도 체결 행과 한 줄로 섞이지는 않습니다."
-              : ""}
-          </p>
-        ) : null}
-        {trades.length > 0 ? (
-          <p className="mt-1 text-xs text-muted-foreground">
-            매도 체결 행은 부분청산도 각각 한 건으로 집계합니다.
-            진입일·보유기간은 해당 포지션의 최초 진입 기준이고, 진입가는 매도
-            직전의 이동평균 매수가입니다.
-          </p>
-        ) : null}
-        {openRows.length > 0 ? (
-          <p className="mt-1 text-xs text-muted-foreground">
-            미청산 행의 손익은 기간 종료 시점 종가 기준 평가치입니다 (매도 비용
-            미반영). 누적 수익률·자산 곡선에는 포함되지만 승률·profit
-            factor·매도 체결 수에는 포함되지 않습니다.
-          </p>
-        ) : null}
-        </div>
-        <Pagination
-          className="mt-3"
-          ariaLabel="거래 내역 페이지 이동"
-          currentPage={page}
-          pending={isPlaceholderData}
-          pageCount={pageCount}
-          onPageChange={setPage}
-        />
-      </CardContent>
-    </Card>
+      }
+      pageSizeText={pageSizeText}
+      onPageSizeChange={(nextValue) => {
+        setPageSizeText(nextValue);
+        setPage(0);
+      }}
+      isLoading={isLoading}
+      isEmpty={trades.length === 0 && openRows.length === 0}
+      currentPage={page}
+      pageCount={pageCount}
+      pending={isPlaceholderData}
+      onPageChange={setPage}
+    >
+      <TradesTable
+        trades={trades}
+        openRows={openRows}
+        sort={sort}
+        onSort={changeSort}
+        nameOf={nameOf}
+        reasonLabel={exitReasonLabel}
+        periodEndMs={periodEndMsForStale}
+      />
+      <p className="mt-2 text-xs text-muted-foreground">
+        {tradeSortSummary(sort)}으로 정렬했습니다.
+        {openRows.length > 0
+          ? " 미청산 행은 첫 페이지 맨 위에 고정되고 같은 축으로 함께 정렬됩니다 — 매도 체결 행과 한 줄로 섞이지는 않습니다."
+          : ""}
+      </p>
+      {trades.length > 0 ? (
+        <p className="mt-1 text-xs text-muted-foreground">
+          매도 체결 행은 부분청산도 각각 한 건으로 집계합니다.
+          진입일·보유기간은 해당 포지션의 최초 진입 기준이고, 진입가는 매도
+          직전의 이동평균 매수가입니다.
+        </p>
+      ) : null}
+      {openRows.length > 0 ? (
+        <p className="mt-1 text-xs text-muted-foreground">
+          미청산 행의 손익은 기간 종료 시점 종가 기준 평가치입니다 (매도 비용
+          미반영). 누적 수익률·자산 곡선에는 포함되지만 승률·profit
+          factor·매도 체결 수에는 포함되지 않습니다.
+        </p>
+      ) : null}
+    </ResultTradesCard>
   );
 }
 
@@ -554,19 +520,27 @@ export function BacktestDetailPage() {
     <div className="space-y-4">
       {isError ? <Alert variant="destructive"><AlertDescription>결과를 새로 불러오지 못했습니다. <Button variant="outline" onClick={() => void queryClient.invalidateQueries({ queryKey: ["backtests", id] })}>다시 시도</Button></AlertDescription></Alert> : null}
       <BacktestBreadcrumbs jobId={id} />
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-lg font-semibold">
-          {strategyName ?? job.strategyId}
-        </h2>
-        <StatusBadge status={job.status} />
-        {completed ? <Button variant="outline" onClick={() => void navigate(`/trading?sourceJobId=${encodeURIComponent(id)}`, { state: { tradingRequestId: crypto.randomUUID() } })}>이 설정으로 매매 준비</Button> : null}
-        <div
-          className={cn(
-            "flex flex-wrap items-center gap-2",
-            running ? "ml-auto" : "w-full justify-end sm:ml-auto sm:w-auto",
-          )}
-        >
-          {running ? (
+      <ResultHeader
+        title={strategyName ?? job.strategyId}
+        status={<StatusBadge status={job.status} />}
+        running={running}
+        tradingAction={
+          completed ? (
+            <Button
+              variant="outline"
+              onClick={() =>
+                void navigate(
+                  `/trading?sourceJobId=${encodeURIComponent(id)}`,
+                  { state: { tradingRequestId: crypto.randomUUID() } },
+                )
+              }
+            >
+              이 설정으로 매매 준비
+            </Button>
+          ) : null
+        }
+        actions={
+          running ? (
             <Button
               variant="destructive"
               className="h-11"
@@ -585,15 +559,16 @@ export function BacktestDetailPage() {
               exportHref={completed ? `/api/v1/backtests/${id}/export` : undefined}
               onDelete={() => setDeleteOpen(true)}
             />
-          )}
-        </div>
-      </div>
-
-      <p className="text-sm text-muted-foreground">
-        {formatUniverseRuleSummary(job.request.universeRule)} ·{" "}
-        {job.request.period.from} ~ {job.request.period.to} · 생성{" "}
-        {formatDateTime(job.createdAtMs)}
-      </p>
+          )
+        }
+        meta={
+          <>
+            {formatUniverseRuleSummary(job.request.universeRule)} ·{" "}
+            {job.request.period.from} ~ {job.request.period.to} · 생성{" "}
+            {formatDateTime(job.createdAtMs)}
+          </>
+        }
+      />
 
       {running ? (
         <BacktestProgressCard percent={displayedProgress}>
@@ -613,20 +588,28 @@ export function BacktestDetailPage() {
           <MetricCards metrics={metrics} />
           <ExperimentSummary jobId={id} />
 
-          <ResultBenchmarkComparison key={id} jobId={id} period={job.request.period} strategy={series?.equity ?? []} strategyDownsampled={(series?.totalEquityPoints ?? 0) > (series?.equity.length ?? 0)} initialCash={metrics.initialCash} />
+          <ResultEquityCard
+            key={id}
+            jobId={id}
+            mode="daily"
+            period={job.request.period}
+            points={series?.equity ?? null}
+            comparisonStrategy={series?.equity ?? []}
+            strategyDownsampled={
+              (series?.totalEquityPoints ?? 0) > (series?.equity.length ?? 0)
+            }
+            initialCash={metrics.initialCash}
+            summary={`초기 ${formatKrw(metrics.initialCash)} → 최종 ${formatKrw(
+              metrics.finalEquity,
+            )} (${formatSignedPct(metrics.totalReturnPct)})${
+              series && series.totalEquityPoints > series.equity.length
+                ? ` · ${series.totalEquityPoints}포인트를 ${series.equity.length}포인트로 축약 표시`
+                : ""
+            }`}
+          />
 
           {series ? (
             <div className="space-y-4">
-              <EquityChart
-                points={series.equity}
-                summary={`초기 ${formatKrw(metrics.initialCash)} → 최종 ${formatKrw(
-                  metrics.finalEquity,
-                )} (${formatSignedPct(metrics.totalReturnPct)})${
-                  series.totalEquityPoints > series.equity.length
-                    ? ` · ${series.totalEquityPoints}포인트를 ${series.equity.length}포인트로 축약 표시`
-                    : ""
-                }`}
-              />
               <DrawdownChart
                 points={series.drawdown}
                 summary={`최대 낙폭 ${formatSignedPct(metrics.maxDrawdownPct)} · 낙폭 기간 ${formatDuration(
@@ -636,7 +619,7 @@ export function BacktestDetailPage() {
               <MonthlyReturnsChart monthly={series.monthly} />
             </div>
           ) : (
-            <Skeleton className="h-60 w-full" />
+            <Skeleton className="h-52 w-full" />
           )}
 
           <TradesSection
