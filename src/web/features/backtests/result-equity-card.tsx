@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -57,6 +57,10 @@ export function ResultEquityCard({
   const [pendingSelection, setPendingSelection] = useState<BenchmarkId[] | null>(
     null,
   );
+  // 동일 (지수, 기간) 조합의 자동 수집은 한 번만 시도해 실패·휴장 구간에서 무한 재요청을 막는다.
+  const attemptedBackfillsRef = useRef(new Set<string>());
+  const backfillKey = (benchmarkId: BenchmarkId) =>
+    `${benchmarkId}:${period.from}:${period.to}`;
   const encodedId = encodeURIComponent(jobId);
   const key =
     mode === "crypto"
@@ -147,6 +151,34 @@ export function ResultEquityCard({
     strategyForComparison.length > 0 &&
     initialCash > 0;
 
+  // 선택한 비교 지수 중 데이터가 부족한 항목이 있으면 수동 버튼 없이 자동으로 수집을 시작한다.
+  useEffect(() => {
+    if (!query.data || query.isFetching || saving || running || backfill.isPending) {
+      return;
+    }
+    const nextMissing = query.data.comparisons.find(
+      (item) =>
+        !item.available &&
+        !attemptedBackfillsRef.current.has(
+          `${item.benchmarkId}:${period.from}:${period.to}`,
+        ),
+    );
+    if (!nextMissing) return;
+    attemptedBackfillsRef.current.add(
+      `${nextMissing.benchmarkId}:${period.from}:${period.to}`,
+    );
+    backfill.reset();
+    backfill.mutate(nextMissing.benchmarkId);
+  }, [
+    backfill,
+    period.from,
+    period.to,
+    query.data,
+    query.isFetching,
+    running,
+    saving,
+  ]);
+
   return (
     <Card>
       <CardHeader>
@@ -199,6 +231,9 @@ export function ResultEquityCard({
                           ? [...selected, id]
                           : selected.filter((value) => value !== id);
                       // 체크 표시는 클릭과 함께 바꾸고 저장·재조회가 끝날 때까지 유지한다.
+                      if (checked === true) {
+                        attemptedBackfillsRef.current.delete(backfillKey(id));
+                      }
                       setPendingSelection(next);
                       backfill.reset();
                       selection.mutate(next);
@@ -259,57 +294,70 @@ export function ResultEquityCard({
 
         {query.data && query.data.comparisons.length > 0 ? (
           <div className="space-y-2">
-            {query.data.comparisons.map((item) => (
-              <section
-                key={item.benchmarkId}
-                aria-label={`${item.name} 비교`}
-                className="space-y-2 rounded border p-3 text-sm"
-              >
-                <h3 className="font-medium">{item.name}</h3>
-                {item.available ? (
-                  <p>
-                    수익률 {formatSignedPct(item.totalReturnPct)} · 최대 낙폭{" "}
-                    {formatSignedPct(item.maxDrawdownPct)} · 초과 수익률{" "}
-                    {formatSignedPct(item.excessReturnPct).replace(/%$/, "%p")}
-                  </p>
-                ) : (
-                  <>
-                    <p className="text-muted-foreground">
-                      {item.unavailableReason ?? "비교 데이터가 부족합니다."}
+            {query.data.comparisons.map((item) => {
+              const serverFailed =
+                query.data.backfill.benchmarkId === item.benchmarkId &&
+                query.data.backfill.from === period.from &&
+                query.data.backfill.to === period.to &&
+                query.data.backfill.state === "FAILED";
+              const requestFailed =
+                Boolean(backfill.error) &&
+                backfill.variables === item.benchmarkId;
+              const collectingThis =
+                running && query.data.backfill.benchmarkId === item.benchmarkId;
+              return (
+                <section
+                  key={item.benchmarkId}
+                  aria-label={`${item.name} 비교`}
+                  className="space-y-2 rounded border p-3 text-sm"
+                >
+                  <h3 className="font-medium">{item.name}</h3>
+                  {item.available ? (
+                    <p>
+                      수익률 {formatSignedPct(item.totalReturnPct)} · 최대 낙폭{" "}
+                      {formatSignedPct(item.maxDrawdownPct)} · 초과 수익률{" "}
+                      {formatSignedPct(item.excessReturnPct).replace(/%$/, "%p")}
                     </p>
-                    {query.data.backfill.benchmarkId === item.benchmarkId &&
-                    query.data.backfill.from === period.from &&
-                    query.data.backfill.to === period.to &&
-                    query.data.backfill.state === "FAILED" ? (
-                      <p role="alert" className="text-destructive">
-                        수집 실패:{" "}
-                        {query.data.backfill.error ?? "다시 시도해 주세요."}
+                  ) : (
+                    <>
+                      <p className="text-muted-foreground">
+                        {collectingThis
+                          ? "비교 데이터를 자동으로 수집하는 중입니다…"
+                          : (item.unavailableReason ??
+                            "비교 데이터가 부족합니다.")}
                       </p>
-                    ) : null}
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={running || backfill.isPending}
-                      onClick={() => {
-                        backfill.reset();
-                        backfill.mutate(item.benchmarkId);
-                      }}
-                    >
-                      비교 데이터 수집
-                    </Button>
-                    {backfill.error &&
-                    backfill.variables === item.benchmarkId ? (
-                      <p role="alert" className="text-destructive">
-                        수집을 시작하지 못했습니다:{" "}
-                        {backfill.error instanceof Error
-                          ? backfill.error.message
-                          : "요청에 실패했습니다."}
-                      </p>
-                    ) : null}
-                  </>
-                )}
-              </section>
-            ))}
+                      {serverFailed ? (
+                        <p role="alert" className="text-destructive">
+                          수집 실패:{" "}
+                          {query.data.backfill.error ?? "다시 시도해 주세요."}
+                        </p>
+                      ) : null}
+                      {requestFailed ? (
+                        <p role="alert" className="text-destructive">
+                          수집을 시작하지 못했습니다:{" "}
+                          {backfill.error instanceof Error
+                            ? backfill.error.message
+                            : "요청에 실패했습니다."}
+                        </p>
+                      ) : null}
+                      {serverFailed || requestFailed ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={running || backfill.isPending}
+                          onClick={() => {
+                            backfill.reset();
+                            backfill.mutate(item.benchmarkId);
+                          }}
+                        >
+                          다시 시도
+                        </Button>
+                      ) : null}
+                    </>
+                  )}
+                </section>
+              );
+            })}
           </div>
         ) : null}
       </CardContent>

@@ -70,7 +70,15 @@ test("완료 결과에서 여러 지수 선택을 저장하고 비교 실패를 
   await expect(page.getByRole("img", { name: "전략과 선택한 벤치마크 수익률 비교 차트" })).toBeVisible();
   await expect(page.getByRole("img", { name: /^자산 곡선 차트/ })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "코스피 비교" })).toContainText("초과 수익률 +6.00%p");
-  await expect(page.getByRole("region", { name: "S&P 500 비교" })).toContainText("기간 데이터가 없습니다");
+  const unavailable = page.getByRole("region", { name: "S&P 500 비교" });
+  await expect(unavailable).toContainText("기간 데이터가 없습니다");
+  // 수동 수집 버튼 없이 누락된 지수에 대해 자동으로 수집을 시도하고, 실패 시 다시 시도 버튼만 노출한다.
+  await expect(unavailable.getByRole("button", { name: "비교 데이터 수집" })).toHaveCount(0);
+  await expect.poll(() => attempts).toBe(1);
+  await expect(unavailable).toContainText("수집 실패");
+  await expect(page.getByText("누적 수익률", { exact: true })).toBeVisible();
+  await unavailable.getByRole("button", { name: "다시 시도" }).click();
+  await expect.poll(() => attempts).toBe(2);
   await page.reload();
   await expect(page.getByRole("checkbox", { name: "코스피", exact: true })).toBeChecked();
   await expect(page.getByRole("checkbox", { name: "S&P 500", exact: true })).toBeChecked();
@@ -80,12 +88,6 @@ test("완료 결과에서 여러 지수 선택을 저장하고 비교 실패를 
   await expect(page.getByText("선택 저장 실패")).toBeVisible();
   await expect(page.getByRole("checkbox", { name: "코스피", exact: true })).toBeChecked();
   expect(selected).toEqual(["KOSPI", "SP500"]);
-  const unavailable = page.getByRole("region", { name: "S&P 500 비교" });
-  await unavailable.getByRole("button", { name: "비교 데이터 수집" }).click();
-  await expect(unavailable).toContainText("수집 실패");
-  await expect(page.getByText("누적 수익률", { exact: true })).toBeVisible();
-  await unavailable.getByRole("button", { name: "비교 데이터 수집" }).click();
-  await expect.poll(() => attempts).toBe(2);
   await page.getByRole("checkbox", { name: "코스피", exact: true }).uncheck();
   await page.getByRole("checkbox", { name: "S&P 500", exact: true }).uncheck();
   await expect.poll(() => selected).toEqual([]);
@@ -94,6 +96,53 @@ test("완료 결과에서 여러 지수 선택을 저장하고 비교 실패를 
   // 비교 지수를 모두 해제하면 단일 자산 곡선 차트로 돌아간다.
   await expect(page.getByRole("img", { name: /^자산 곡선 차트/ })).toBeVisible();
   await expect(page.getByRole("img", { name: "전략과 선택한 벤치마크 수익률 비교 차트" })).toHaveCount(0);
+});
+
+test("데이터 벤치마크 화면 진입 시 누락된 기간 데이터를 수동 버튼 없이 자동으로 수집한다", async ({ page }) => {
+  await login(page);
+  let collected = false;
+  const backfillRequests: Array<{ benchmarkId: string; from: string; to: string }> = [];
+
+  await page.route(/\/api\/v1\/benchmarks\?/, (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const benchmarkId = query.get("benchmarkId") ?? "KOSPI";
+    const from = query.get("from") ?? "";
+    const to = query.get("to") ?? "";
+    return route.fulfill({
+      json: collected
+        ? {
+            benchmarkId,
+            points: [
+              { date: from, close: 2500 },
+              { date: to, close: 2625 },
+            ],
+            covered: true,
+            backfill: { benchmarkId, state: "IDLE", cursorDate: null, from, to, error: null },
+          }
+        : {
+            benchmarkId,
+            points: [],
+            covered: false,
+            backfill: { benchmarkId: null, state: "IDLE", cursorDate: null, from: null, to: null, error: null },
+          },
+    });
+  });
+
+  await page.route("**/api/v1/benchmarks/backfill", (route) => {
+    const body = route.request().postDataJSON() as { benchmarkId: string; from: string; to: string };
+    backfillRequests.push(body);
+    collected = true;
+    return route.fulfill({
+      status: 202,
+      json: { benchmarkId: body.benchmarkId, state: "RUNNING", cursorDate: body.from, from: body.from, to: body.to, error: null },
+    });
+  });
+
+  await page.goto("/datasets/benchmarks");
+  await expect(page.getByRole("button", { name: "기간 수집" })).toHaveCount(0);
+  await expect.poll(() => backfillRequests.length).toBe(1);
+  expect(backfillRequests[0]!.benchmarkId).toBe("KOSPI");
+  await expect(page.getByRole("img", { name: "코스피 종가 차트" })).toBeVisible();
 });
 
 // 단위 테스트는 Recharts 툴팁의 실제 호버/터치 렌더링을 검증하지 못한다.
