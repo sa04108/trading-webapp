@@ -38,8 +38,8 @@ function compactKrw(value: number): string {
   return String(Math.round(value));
 }
 
-/** 자산 곡선 — 단일 시리즈 라인 (범례 불필요, 제목이 시리즈를 명명) */
-export function EquityChart({
+/** 자산 곡선 — 단일 시리즈 라인 (카드 래퍼 없이 통합 자산 곡선 카드 내부에서 사용) */
+export function EquityLineChart({
   points,
   summary,
   formatTimestamp = formatDate,
@@ -51,64 +51,56 @@ export function EquityChart({
   formatTick?: (ts: number) => string;
 }) {
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">자산 곡선</CardTitle>
-        <CardDescription>{summary}</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <div
-          className="h-60 w-full"
-          role="img"
-          aria-label={`자산 곡선 차트. ${summary}`}
+    <div
+      className="h-60 w-full"
+      role="img"
+      aria-label={`자산 곡선 차트. ${summary}`}
+    >
+      <ResponsiveContainer>
+        <LineChart
+          data={points}
+          margin={{ top: 4, right: 8, bottom: 0, left: 4 }}
         >
-          <ResponsiveContainer>
-            <LineChart
-              data={points}
-              margin={{ top: 4, right: 8, bottom: 0, left: 4 }}
-            >
-              <CartesianGrid
-                stroke={GRID}
-                strokeDasharray="2 4"
-                vertical={false}
-              />
-              <XAxis
-                dataKey="tsMs"
-                type="number"
-                scale="time"
-                domain={["dataMin", "dataMax"]}
-                tickFormatter={formatTick}
-                tick={AXIS_TICK}
-                tickLine={false}
-                axisLine={{ stroke: GRID }}
-                minTickGap={48}
-              />
-              <YAxis
-                tickFormatter={compactKrw}
-                tick={AXIS_TICK}
-                tickLine={false}
-                axisLine={false}
-                width={52}
-                domain={["auto", "auto"]}
-              />
-              <Tooltip
-                {...chartTooltipProps}
-                labelFormatter={(ts) => formatTimestamp(Number(ts))}
-                formatter={(value) => [formatKrw(Number(value)), "평가금액"]}
-              />
-              <Line
-                type="monotone"
-                dataKey="value"
-                stroke="var(--primary)"
-                strokeWidth={2}
-                dot={false}
-                isAnimationActive={false}
-              />
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
-      </CardContent>
-    </Card>
+          <CartesianGrid
+            stroke={GRID}
+            strokeDasharray="2 4"
+            vertical={false}
+          />
+          <XAxis
+            dataKey="tsMs"
+            type="number"
+            scale="time"
+            domain={["dataMin", "dataMax"]}
+            tickFormatter={formatTick}
+            tick={AXIS_TICK}
+            tickLine={false}
+            axisLine={{ stroke: GRID }}
+            minTickGap={48}
+          />
+          <YAxis
+            tickFormatter={compactKrw}
+            tick={AXIS_TICK}
+            tickLine={false}
+            axisLine={false}
+            width={52}
+            domain={["auto", "auto"]}
+          />
+          <Tooltip
+            {...chartTooltipProps}
+            labelFormatter={(ts) => formatTimestamp(Number(ts))}
+            formatter={(value) => [formatKrw(Number(value)), "평가금액"]}
+          />
+          <Line
+            type="monotone"
+            dataKey="value"
+            stroke="var(--primary)"
+            strokeWidth={2}
+            dot={false}
+            isAnimationActive={false}
+          />
+        </LineChart>
+      </ResponsiveContainer>
+    </div>
   );
 }
 

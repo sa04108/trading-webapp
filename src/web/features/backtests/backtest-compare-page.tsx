@@ -32,6 +32,34 @@ function shortDateTime(tsMs: number): string {
   return formatDateTime(tsMs).replace(/^\d{2}/, "");
 }
 
+/** 가로 스크롤 시에도 테이블 섹션 제목이 왼쪽 가장자리에 고정되도록 colSpan 셀 내부에 sticky 래퍼를 둔다. */
+function CompareSectionRow({
+  colSpan,
+  tone = "muted",
+  children,
+}: {
+  colSpan: number;
+  tone?: "foreground" | "muted";
+  children: React.ReactNode;
+}) {
+  return (
+    <TableRow className="bg-muted/40 hover:bg-muted/40">
+      <TableCell
+        colSpan={colSpan}
+        data-section-cell="true"
+        className={cn(
+          "p-0 font-semibold",
+          tone === "foreground" ? "text-foreground" : "text-muted-foreground",
+        )}
+      >
+        <div className="sticky left-0 inline-block max-w-[100cqw] px-1 py-1.5 sm:px-2">
+          {children}
+        </div>
+      </TableCell>
+    </TableRow>
+  );
+}
+
 function CompareTableView({
   model,
   onRemove,
@@ -43,10 +71,10 @@ function CompareTableView({
   const removable = Boolean(onRemove) && model.columns.length > MIN_COMPARE_COUNT;
 
   return (
-    <div className="rounded-lg border bg-card">
+    <div className="rounded-lg border bg-card [&_[data-slot=table-container]]:[container-type:inline-size]">
       <Table
         aria-label="백테스트 파라미터 비교"
-        className="w-max min-w-full text-xs [&_td]:px-1 [&_td]:py-1.5 [&_th]:h-auto [&_th]:px-1 [&_th]:py-1.5 sm:[&_td]:px-2 sm:[&_th]:px-2"
+        className="w-max min-w-full text-xs [&_td:not([data-section-cell])]:px-1 [&_td:not([data-section-cell])]:py-1.5 [&_th]:h-auto [&_th]:px-1 [&_th]:py-1.5 sm:[&_td:not([data-section-cell])]:px-2 sm:[&_th]:px-2"
       >
         <TableHeader>
           <TableRow className="bg-muted/40 hover:bg-muted/40">
@@ -83,21 +111,19 @@ function CompareTableView({
           </TableRow>
         </TableHeader>
         <TableBody>
-          <TableRow className="bg-muted/40 hover:bg-muted/40">
-            <TableCell
-              colSpan={colSpan}
-              className="font-semibold text-foreground"
-            >
-              차이 항목 ({model.diffRows.length})
-            </TableCell>
-          </TableRow>
+          <CompareSectionRow colSpan={colSpan} tone="foreground">
+            차이 항목 ({model.diffRows.length})
+          </CompareSectionRow>
           {model.diffRows.length === 0 ? (
             <TableRow className="hover:bg-transparent">
               <TableCell
                 colSpan={colSpan}
-                className="py-3 text-center text-muted-foreground"
+                data-section-cell="true"
+                className="p-0 text-muted-foreground"
               >
-                선택한 실행들의 모든 설정이 동일합니다.
+                <div className="sticky left-0 w-[100cqw] px-1 py-3 text-center whitespace-normal sm:px-2">
+                  선택한 실행들의 모든 설정이 동일합니다.
+                </div>
               </TableCell>
             </TableRow>
           ) : (
@@ -122,14 +148,7 @@ function CompareTableView({
             ))
           )}
 
-          <TableRow className="bg-muted/40 hover:bg-muted/40">
-            <TableCell
-              colSpan={colSpan}
-              className="font-semibold text-muted-foreground"
-            >
-              성과
-            </TableCell>
-          </TableRow>
+          <CompareSectionRow colSpan={colSpan}>성과</CompareSectionRow>
           {model.metricRows.map((row) => (
             <TableRow key={row.key}>
               <TableCell className="sticky left-0 z-10 border-r bg-card font-medium text-muted-foreground">
@@ -146,14 +165,9 @@ function CompareTableView({
             </TableRow>
           ))}
 
-          <TableRow className="bg-muted/40 hover:bg-muted/40">
-            <TableCell
-              colSpan={colSpan}
-              className="font-semibold text-muted-foreground"
-            >
-              동일 항목 ({model.sameRows.length})
-            </TableCell>
-          </TableRow>
+          <CompareSectionRow colSpan={colSpan}>
+            동일 항목 ({model.sameRows.length})
+          </CompareSectionRow>
           {model.sameRows.map((row) => (
             <TableRow key={row.key}>
               <TableCell className="sticky left-0 z-10 border-r bg-card text-muted-foreground">

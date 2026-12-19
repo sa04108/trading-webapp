@@ -8,6 +8,7 @@ import {
   dailySelectionMetrics,
   symbolFactsState,
 } from '../../src/runtime/shared/db/schema.js';
+import { UNFILTERED_RANK_CONTROLS } from '../helpers/rank-controls.js';
 import { createTestAdmin, type TestApp } from '../helpers/test-app.js';
 import { authenticatedTest as it, test } from '../helpers/test-fixtures.js';
 import {
@@ -31,8 +32,8 @@ const previewInput = (criterion: 'MARKET_CAP' | 'PER' = 'MARKET_CAP'): Preparati
     rebalanceInterval: { unit: 'DAY', value: 1 },
   },
   period: { from: '2026-01-05', to: '2026-01-05' },
-  strategyId: 'base-rebound-swing',
-  parameters: {},
+  strategyId: 'cross-sectional-momentum',
+  parameters: { ...UNFILTERED_RANK_CONTROLS, formationDays: 20, skipDays: 0, topN: 1 },
 });
 
 async function waitFor<T>(read: () => T, predicate: (value: T) => boolean): Promise<T> {
@@ -449,14 +450,14 @@ describe('backtest preparation HTTP/SSE', () => {
     expect(response.json<{ error: string }>().error).toMatch(/DART/);
   });
 
-  for (const strategyId of ['base-rebound-swing', 'low-per-high-roe-rank']) {
+  for (const strategyId of ['cross-sectional-momentum', 'low-per-high-roe-rank']) {
     it(`DART key가 없고 ${strategyId} 실전 전략의 final-union sync가 실제 필요하면 503이다`, async ({ ctx, cookie }) => {
       await seedReadyUniverse(ctx, undefined, false);
 
       const response = await ctx.app.inject({
         method: 'POST', url: '/api/v1/backtests/universe-preview',
         cookies: { session: cookie },
-        payload: { ...previewInput(), strategyId },
+        payload: { ...previewInput(), strategyId, parameters: strategyId === 'cross-sectional-momentum' ? { ...UNFILTERED_RANK_CONTROLS, formationDays: 20, skipDays: 0, topN: 1 } : {} },
       });
 
       expect(response.statusCode).toBe(503);
@@ -577,7 +578,7 @@ describe('backtest preparation HTTP/SSE', () => {
     expect(response.statusCode).toBe(503);
   });
 
-  for (const strategyId of ['base-rebound-swing', 'low-per-high-roe-rank']) {
+  for (const strategyId of ['cross-sectional-momentum', 'low-per-high-roe-rank']) {
     it(`DART key가 없어도 ${strategyId} 실전 전략의 필요한 연도를 모두 시도했으면 503이 아니다`, async ({ ctx, cookie }) => {
       await seedReadyUniverse(ctx);
       registerSymbols(ctx.container, 'KR', ['005930']);
@@ -587,7 +588,7 @@ describe('backtest preparation HTTP/SSE', () => {
       const response = await ctx.app.inject({
         method: 'POST', url: '/api/v1/backtests/universe-preview',
         cookies: { session: cookie },
-        payload: { ...previewInput(), strategyId },
+        payload: { ...previewInput(), strategyId, parameters: strategyId === 'cross-sectional-momentum' ? { ...UNFILTERED_RANK_CONTROLS, formationDays: 20, skipDays: 0, topN: 1 } : {} },
       });
 
       expect(response.statusCode).toBe(202);

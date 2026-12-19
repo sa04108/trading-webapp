@@ -559,7 +559,7 @@ describe('연결과 리스 수명 분리', () => {
 });
 
 const request: BacktestRequest = {
-  strategyId: 'base-rebound-swing', parameters: {},
+  strategyId: 'cross-sectional-momentum', parameters: { topN: 1 },
   universeRule: { markets: ['KOSPI'], stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 1 }], rebalanceInterval: { unit: 'DAY', value: 1 } },
   period: { from: '2026-01-05', to: '2026-01-05' },
   capital: { initialCash: 1_000_000, currency: 'KRW' },

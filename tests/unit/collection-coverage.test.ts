@@ -158,4 +158,26 @@ describe('수집 버전과 KRX coverage', () => {
       expect(source.fetchDailyTrades).not.toHaveBeenCalled();
     } finally { database.close(); }
   });
+
+  it('선정 지표 값이 모두 있으면 외부 재조회 없이 누락된 완료 표식을 기록한다', async () => {
+    const { database, source, service } = setupMarket();
+    try {
+      const current = service(currentVersion);
+      await current.ingestDate('2026-01-05');
+      database.db.delete(dailySelectionMetricCoverage).run();
+      const metrics = new SelectionMetricRepository(database.db, { collectionVersion: currentVersion });
+      expect(metrics.findMissingTradingValueDates(['2026-01-05'])).toEqual(['2026-01-05']);
+      vi.mocked(source.fetchDailyTrades).mockClear();
+
+      await current.ensureSelectionMetrics(['2026-01-05']);
+
+      expect(source.fetchDailyTrades).not.toHaveBeenCalled();
+      expect(metrics.findMissingTradingValueDates(['2026-01-05'])).toEqual([]);
+      expect(database.db.select().from(dailySelectionMetricCoverage).all()).toEqual([{
+        date: '2026-01-05',
+        syncedAtMs: nowMs,
+        collectionVersion: currentVersion,
+      }]);
+    } finally { database.close(); }
+  });
 });

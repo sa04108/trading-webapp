@@ -10,11 +10,11 @@ import { prepareActionRawFixture } from './dart-fixture';
 
 const CLONE_DRAFT_FIXTURE = {
   request: {
-    strategyId: 'base-rebound-swing',
+    strategyId: 'cross-sectional-momentum',
     parameters: {
-      dropLookbackBars: 10,
-      atrPeriod: 5,
-      maxPositionWeightPercent: 20,
+      formationDays: 20,
+      skipDays: 0,
+      topN: 1,
     },
     universeRule: {
       markets: ['KOSPI'],
@@ -44,7 +44,7 @@ test('위저드 단계마다 URL 이 있고 뒤로가기가 직전 단계로 돌
   await page.goto('/backtests/new');
   await expect(page).toHaveURL(/\/backtests\/new\/strategy\?wizard=/);
 
-  const strategy = page.getByRole('button', { name: /바닥 다지기 반등 스윙/ });
+  const strategy = page.getByRole('button', { name: /횡단면 모멘텀/ });
   await strategy.click();
   await expect(strategy).toHaveAttribute('aria-pressed', 'true');
 
@@ -55,7 +55,7 @@ test('위저드 단계마다 URL 이 있고 뒤로가기가 직전 단계로 돌
   await expect(page).toHaveURL(/\/backtests\/new\/strategy\?wizard=/);
   // 이 단언이 이 설계의 핵심 전제다 — 같은 라우트에서 param 만 바뀌면 위저드가
   // 재마운트되지 않으므로 폼 값이 살아 있다. 재마운트되면 선택이 풀려 여기서 깨진다.
-  await expect(page.getByRole('button', { name: /바닥 다지기 반등 스윙/ })).toHaveAttribute(
+  await expect(page.getByRole('button', { name: /횡단면 모멘텀/ })).toHaveAttribute(
     'aria-pressed',
     'true',
   );
@@ -66,7 +66,7 @@ test('위저드 단계마다 URL 이 있고 뒤로가기가 직전 단계로 돌
 test('두 위저드는 독립적으로 저장되고 작업 목록에서 선택해 이어간다', async ({ page }) => {
   await login(page);
   await page.goto('/backtests/new');
-  await page.getByRole('button', { name: /바닥 다지기 반등 스윙/ }).click();
+  await page.getByRole('button', { name: /횡단면 모멘텀/ }).click();
   await page.getByRole('button', { name: '다음' }).click();
   const firstId = new URL(page.url()).searchParams.get('wizard')!;
   await page.getByLabel('시작일').fill('2026-01-05');
@@ -91,7 +91,7 @@ test('두 위저드는 독립적으로 저장되고 작업 목록에서 선택�
   await expect(page.getByLabel('시작일')).toHaveValue('2026-01-05');
   await expect(page.getByLabel('종료일')).toHaveValue('2026-03-31');
   await page.goto('/backtests/new');
-  await expect(page.getByRole('button', { name: /바닥 다지기 반등 스윙/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /횡단면 모멘텀/ })).toBeVisible();
   const secondId = new URL(page.url()).searchParams.get('wizard')!;
   expect(secondId).not.toBe(firstId);
   await page.goto('/jobs');
@@ -106,8 +106,8 @@ test('새로고침 뒤에도 현재 단계와 단계별 입력·미리보기를 
   await login(page);
 
   await page.goto('/backtests/new');
-  await page.getByRole('button', { name: /바닥 다지기 반등 스윙/ }).click();
-  await page.getByLabel('하락·바닥 탐색 봉 수', { exact: true }).fill('17');
+  await page.getByRole('button', { name: /횡단면 모멘텀/ }).click();
+  await page.getByLabel('수익률 측정 기간 (봉 수)', { exact: true }).fill('25');
   await page.getByRole('button', { name: '다음' }).click();
   await page.getByLabel('시작일').fill('2026-01-05');
   await page.getByLabel('종료일').fill('2026-03-31');
@@ -210,7 +210,7 @@ test('제출 거절 사유를 실행 화면에 남기고 사용자가 선택한 
       : route.fulfill({ status: 201, json: { job: { id: 'bt_revalidated' } } });
   });
   await page.goto('/backtests/new');
-  await page.getByRole('button', { name: /바닥 다지기 반등 스윙/ }).click();
+  await page.getByRole('button', { name: /횡단면 모멘텀/ }).click();
   await page.getByRole('button', { name: '다음', exact: true }).click();
   await page.getByLabel('시작일').fill('2026-01-05');
   await page.getByLabel('종료일').fill('2026-03-31');
@@ -258,7 +258,7 @@ test('유효한 기간은 벤치마크 조회 없이 유니버스 단계를 연�
     if (new URL(request.url()).pathname.startsWith('/api/v1/benchmarks')) benchmarkRequests.push(request.url());
   });
   await page.goto('/backtests/new');
-  await page.getByRole('button', { name: /바닥 다지기 반등 스윙/ }).click();
+  await page.getByRole('button', { name: /횡단면 모멘텀/ }).click();
   await page.getByRole('button', { name: '다음' }).click();
   await page.getByLabel('시작일').fill('2026-01-09');
   await page.getByLabel('종료일').fill('2026-01-05');
@@ -316,7 +316,7 @@ test('재설정 및 복제의 전략 단계는 종목과 비용 프로필을 미
   await page.goto('/backtests/new/strategy?wizard=clone-fixture');
   await expect(page.getByRole('heading', { name: '재설정 및 복제' })).toBeVisible();
   await expect(page.getByRole('status').filter({ hasText: '버전 변경 재준비 완료 · 사용자 입력 대기' })).toBeVisible();
-  await expect(page.getByRole('button', { name: /바닥 다지기 반등 스윙/ })).toHaveAttribute(
+  await expect(page.getByRole('button', { name: /횡단면 모멘텀/ })).toHaveAttribute(
     'aria-pressed',
     'true',
   );
@@ -325,7 +325,7 @@ test('재설정 및 복제의 전략 단계는 종목과 비용 프로필을 미
 
   expect(apiRequests).toContain('/api/v1/backtests/bt_clone_fixture/clone-draft');
   expect(apiRequests).toContain('/api/v1/strategies');
-  expect(apiRequests).toContain('/api/v1/strategies/base-rebound-swing/schema');
+  expect(apiRequests).toContain('/api/v1/strategies/cross-sectional-momentum/schema');
   expect(apiRequests).not.toContain('/api/v1/backtests/universe-preview');
   expect(apiRequests).not.toContain('/api/v1/symbols');
   expect(apiRequests).not.toContain('/api/v1/backtests/profiles');

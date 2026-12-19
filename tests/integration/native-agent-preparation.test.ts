@@ -5,13 +5,14 @@ import { describe, expect, vi } from 'vitest';
 import type { AgentLease } from '../../src/shared/agent-protocol.js';
 import type { TestApp } from '../helpers/test-app.js';
 import { test as base } from '../helpers/test-fixtures.js';
+import { UNFILTERED_RANK_CONTROLS } from '../helpers/rank-controls.js';
 import { seedSymbolMasterUniverse } from '../helpers/symbol-master-seed.js';
 import { registerSymbols, seedCorporateActionCoverage, seedDailyBars } from '../helpers/seed.js';
 import type { PreparationInput } from '../../src/runtime/modules/backtest/application/backtest-preparation-orchestrator.js';
 
 const input: PreparationInput = {
   universeRule: { markets: ['KOSPI'], stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 1 }], rebalanceInterval: { unit: 'DAY', value: 1 } },
-  period: { from: '2026-01-05', to: '2026-01-05' }, strategyId: 'base-rebound-swing', parameters: {},
+  period: { from: '2026-01-05', to: '2026-01-05' }, strategyId: 'cross-sectional-momentum', parameters: { ...UNFILTERED_RANK_CONTROLS, formationDays: 20, skipDays: 0, topN: 1 },
 };
 async function waitUntil(read: () => boolean, timeout = 60_000): Promise<void> {
   const start = Date.now(); while (!read()) { if (Date.now() - start > timeout) throw new Error('에이전트 작업 대기 시간 초과'); await new Promise((resolve) => setTimeout(resolve, 50)); }

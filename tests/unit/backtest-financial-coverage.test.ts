@@ -73,14 +73,14 @@ describe('findFinancialCoverageGap', () => {
   it('재무를 요구하지 않는 전략은 coverage가 없어도 통과한다', () => {
     expect(findFinancialCoverageGap({
       request,
-      strategy: registry.get('base-rebound-swing')!,
+      strategy: registry.get('cross-sectional-momentum')!,
       symbols: ['005930'],
       coverage: coverage({}),
     })).toBeNull();
   });
 
   it('재무 전략이 lookback을 생략하면 요청 기간 연도만 요구한다', () => {
-    const base = registry.get('base-rebound-swing')!;
+    const base = registry.get('cross-sectional-momentum')!;
     expect(findFinancialCoverageGap({
       request,
       strategy: { ...base, requiresFundamentals: true },
@@ -95,7 +95,7 @@ describe('findFinancialCoverageGap', () => {
   });
 
   it('lookback만 선언한 미래 전략도 preparation plan과 같이 coverage를 요구한다', () => {
-    const base = registry.get('base-rebound-swing')!;
+    const base = registry.get('cross-sectional-momentum')!;
     expect(findFinancialCoverageGap({
       request,
       strategy: {
@@ -116,7 +116,7 @@ describe('findFinancialCoverageGap', () => {
   });
 
   it('재무 전략의 PER/ROE 유니버스 lookback도 준비 plan과 같은 범위로 검증한다', () => {
-    const base = registry.get('base-rebound-swing')!;
+    const base = registry.get('cross-sectional-momentum')!;
     expect(findFinancialCoverageGap({
       request: {
         period,

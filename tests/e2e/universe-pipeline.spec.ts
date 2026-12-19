@@ -54,7 +54,7 @@ test('새 전략 목록에 이익 가속·저PER·고ROE 순위가 있고 기본
 test('시장은 코스피+코스닥이 기본이며 세 선택을 저장하고 다시 불러온다', async ({ page }) => {
   await login(page);
   await page.goto('/backtests/new');
-  await page.getByRole('button', { name: /바닥 다지기 반등 스윙/ }).click();
+  await page.getByRole('button', { name: /횡단면 모멘텀/ }).click();
   await page.getByRole('button', { name: '다음', exact: true }).click();
   await page.getByLabel('시작일').fill('2026-01-01');
   await page.getByLabel('종료일').fill('2026-12-31');
@@ -84,9 +84,9 @@ test('리밸런스 주기 입력은 편집 중 임시값을 허용하고 blur에
 }) => {
   await login(page);
   await page.goto('/backtests/new');
-  await page.getByRole('button', { name: /바닥 다지기 반등 스윙/ }).click();
-  await page.getByLabel('하락·바닥 탐색 봉 수', { exact: true }).fill('10');
-  await page.getByLabel('변동성(ATR) 계산 기간', { exact: true }).fill('5');
+  await page.getByRole('button', { name: /횡단면 모멘텀/ }).click();
+  await page.getByLabel('수익률 측정 기간 (봉 수)', { exact: true }).fill('20');
+  await page.getByLabel('최근 제외 기간 (봉 수)', { exact: true }).fill('0');
   await page.getByRole('button', { name: '다음' }).click();
 
   await page.getByLabel('시작일').fill('2026-01-01');
@@ -122,9 +122,9 @@ test('단계별 N 입력은 편집 중 임시값을 허용하고 blur에서 복�
 }) => {
   await login(page);
   await page.goto('/backtests/new');
-  await page.getByRole('button', { name: /바닥 다지기 반등 스윙/ }).click();
-  await page.getByLabel('하락·바닥 탐색 봉 수', { exact: true }).fill('10');
-  await page.getByLabel('변동성(ATR) 계산 기간', { exact: true }).fill('5');
+  await page.getByRole('button', { name: /횡단면 모멘텀/ }).click();
+  await page.getByLabel('수익률 측정 기간 (봉 수)', { exact: true }).fill('20');
+  await page.getByLabel('최근 제외 기간 (봉 수)', { exact: true }).fill('0');
   await page.getByRole('button', { name: '다음' }).click();
   await page.getByLabel('시작일').fill('2026-01-01');
   await page.getByLabel('종료일').fill('2026-12-31');
@@ -166,9 +166,9 @@ test('단계별 N 입력은 편집 중 임시값을 허용하고 blur에서 복�
 test('유니버스 정렬 방향을 기준별 문구로 명시해 고른다', async ({ page }) => {
   await login(page);
   await page.goto('/backtests/new');
-  await page.getByRole('button', { name: /바닥 다지기 반등 스윙/ }).click();
-  await page.getByLabel('하락·바닥 탐색 봉 수', { exact: true }).fill('10');
-  await page.getByLabel('변동성(ATR) 계산 기간', { exact: true }).fill('5');
+  await page.getByRole('button', { name: /횡단면 모멘텀/ }).click();
+  await page.getByLabel('수익률 측정 기간 (봉 수)', { exact: true }).fill('20');
+  await page.getByLabel('최근 제외 기간 (봉 수)', { exact: true }).fill('0');
   await page.getByRole('button', { name: '다음' }).click();
   await page.getByLabel('시작일').fill('2026-01-01');
   await page.getByLabel('종료일').fill('2026-12-31');
@@ -230,9 +230,9 @@ test('단계 추가·N 기본 복사·cascade 안내·순서 변경·주기 초�
   await prepareActionRawFixture(page, ['005930', '035720', '900010'], [2024, 2025, 2026]);
   await login(page);
   await page.goto('/backtests/new');
-  await page.getByRole('button', { name: /바닥 다지기 반등 스윙/ }).click();
-  await page.getByLabel('하락·바닥 탐색 봉 수', { exact: true }).fill('10');
-  await page.getByLabel('변동성(ATR) 계산 기간', { exact: true }).fill('5');
+  await page.getByRole('button', { name: /횡단면 모멘텀/ }).click();
+  await page.getByLabel('수익률 측정 기간 (봉 수)', { exact: true }).fill('20');
+  await page.getByLabel('최근 제외 기간 (봉 수)', { exact: true }).fill('0');
   await page.getByRole('button', { name: '다음' }).click(); // 전략 → 기간
 
   await page.getByLabel('시작일').fill(period.from);

@@ -3,18 +3,18 @@ import { createTestAdmin, type TestApp } from '../helpers/test-app.js';
 import { authenticatedTest as base } from '../helpers/test-fixtures.js';
 import { installEmptyDartSyncStub } from '../helpers/backtest-preparation-stubs.js';
 import { registerSymbols, seedCorporateActionCoverage, seedDailyBars } from '../helpers/seed.js';
+import { UNFILTERED_RANK_CONTROLS } from '../helpers/rank-controls.js';
 import { seedSymbolMasterUniverse } from '../helpers/symbol-master-seed.js';
 import { PreparationReferenceService } from '../../src/server/modules/backtest/application/preparation-reference-service.js';
 import type { BacktestRequest } from '../../src/shared/schemas/backtest-request.js';
 
 const request: BacktestRequest = {
-  strategyId: 'base-rebound-swing',
+  strategyId: 'cross-sectional-momentum',
   parameters: {
-    lookbackBars: 2,
-    atrPeriod: 2,
-    stopAtrMultiplier: 2,
-    takeProfitAtrMultiplier: 3,
-    riskPerTradePercent: 2,
+    ...UNFILTERED_RANK_CONTROLS,
+    formationDays: 20,
+    skipDays: 0,
+    topN: 1,
   },
   universeRule: {
     markets: ['KOSPI'],

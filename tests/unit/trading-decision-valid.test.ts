@@ -5,7 +5,6 @@ import { z } from "zod";
 import { deserialize, serialize } from "node:v8";
 import { createOfficialKrxTradingCalendar } from "../../src/server/modules/market-data/infrastructure/krx/krx-trading-calendar.js";
 import { crossSectionalMomentumStrategy } from "../../src/runtime/modules/strategy/strategies/cross-sectional-momentum.js";
-import { baseReboundSwingStrategy } from "../../src/runtime/modules/strategy/strategies/base-rebound-swing.js";
 import { reconcileState } from "../../src/server/modules/trading/infrastructure/strategy-lifecycle.js";
 import { calculate } from "../../src/workers/trading-decision-child.js";
 
@@ -270,21 +269,6 @@ describe("daily decision", () => {
       need: { priceRange: { to: date }, actions: null, financial: null },
     });
   });
-  it("clears suppressed exit intents on missed bars for an actual held position", async () => {
-    const shortWarmupSwing = { ...baseReboundSwingStrategy, dataRequirements: { priceWarmupBars: () => 2 } };
-    const actualDeployment = { ...deployment, strategyId: baseReboundSwingStrategy.id, version: baseReboundSwingStrategy.version, budgetKrw: 80, parameters: { atrPeriod: 2, stopLossPercent: 1, maxHoldBars: 1, trendSmaBars: 0, minAverageTradingValueKrw: 0 } };
-    const actualBundle = { ...bundle, getStrategy: () => shortWarmupSwing, reconcileState };
-    const actualRun = (checkpoint: string | null, warmupOnly: boolean, day: string, portfolio: unknown) => calculate({ input: { deployment: actualDeployment, cashKrw: 0, portfolio, checkpoint, warmupOnly }, date: day, bundlePath: "" } as never, {} as never, actualBundle as never, runtime as never);
-    const warm = await actualRun(null, true, date, { "005930": { quantity: 1, cost: 100, enteredAtMs: ts - 1000 } });
-    expect(warm.orders).toEqual([]);
-    bars.push({ ...bars.at(-1)!, tsMs: ts + 86_400_000, open: 90, high: 95, low: 85, close: 90 });
-    bars.push({ ...bars.at(-1)!, tsMs: ts + 2 * 86_400_000 });
-    try {
-      const result = await actualRun(warm.checkpoint, false, "2026-11-15", { "005930": { quantity: 1, cost: 100, enteredAtMs: ts - 1000 } });
-      expect(result.orders).toMatchObject([{ symbol: "005930", side: "SELL" }]);
-    } finally { bars.splice(-2); }
-  });
-
   it("replays the entire interval after a long interruption and rejects a missing session", async () => {
     const calendar = createOfficialKrxTradingCalendar();
     const firstDate = "2026-09-01", finalDate = "2026-11-13";

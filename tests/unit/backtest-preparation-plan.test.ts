@@ -73,12 +73,6 @@ describe('buildBacktestPreparationPlan', () => {
       actions: { symbols: ['000660', '005930'], fromYear: 2024, toYear: 2026 },
       price: { symbols: ['000660', '005930'], from: '2025-02-26', to: '2026-03-31' },
     },
-    {
-      strategyId: 'base-rebound-swing',
-      financial: { symbols: [], fromYear: 2026, toYear: 2026 },
-      actions: { symbols: ['000660', '005930'], fromYear: 2025, toYear: 2026 },
-      price: { symbols: ['000660', '005930'], from: '2025-09-28', to: '2026-03-31' },
-    },
   ])('$strategyId 실전 기본값의 final-union 데이터 요구를 계획한다', ({
     strategyId,
     financial,

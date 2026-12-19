@@ -56,6 +56,8 @@ test("완료 결과에서 여러 지수 선택을 저장하고 비교 실패를 
   await expect(page.getByText("Sharpe", { exact: true }).locator("..").locator("p").nth(1)).toHaveClass(/text-gain/);
   await expect(page.getByText("비교 조회 실패")).toBeVisible();
   await expect(page.getByText("과거 벤치마크")).toHaveCount(0);
+  // 벤치마크 조회가 실패해도 자산 곡선 차트 자체는 정상 표시되어야 한다.
+  await expect(page.getByRole("img", { name: /^자산 곡선 차트/ })).toBeVisible();
   failLoad = false;
   await page.getByRole("button", { name: "다시 시도" }).click();
   await expect(page.getByRole("checkbox", { name: "코스피", exact: true })).not.toBeChecked();
@@ -64,6 +66,9 @@ test("완료 결과에서 여러 지수 선택을 저장하고 비교 실패를 
   await expect(page.getByRole("checkbox", { name: "코스피", exact: true })).toBeChecked();
   await page.getByRole("checkbox", { name: "S&P 500", exact: true }).check();
   await expect.poll(() => selected).toEqual(["KOSPI", "SP500"]);
+  // 벤치마크 비교 활성 시 별도 차트를 띄우지 않고 자산 곡선 차트 자리에 비교 차트 1개만 표시한다.
+  await expect(page.getByRole("img", { name: "전략과 선택한 벤치마크 수익률 비교 차트" })).toBeVisible();
+  await expect(page.getByRole("img", { name: /^자산 곡선 차트/ })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "코스피 비교" })).toContainText("초과 수익률 +6.00%p");
   await expect(page.getByRole("region", { name: "S&P 500 비교" })).toContainText("기간 데이터가 없습니다");
   await page.reload();
@@ -86,6 +91,9 @@ test("완료 결과에서 여러 지수 선택을 저장하고 비교 실패를 
   await expect.poll(() => selected).toEqual([]);
   await page.reload();
   await expect(page.getByText("선택한 비교 지수가 없습니다.")).toBeVisible();
+  // 비교 지수를 모두 해제하면 단일 자산 곡선 차트로 돌아간다.
+  await expect(page.getByRole("img", { name: /^자산 곡선 차트/ })).toBeVisible();
+  await expect(page.getByRole("img", { name: "전략과 선택한 벤치마크 수익률 비교 차트" })).toHaveCount(0);
 });
 
 // 단위 테스트는 Recharts 툴팁의 실제 호버/터치 렌더링을 검증하지 못한다.

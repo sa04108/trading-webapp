@@ -61,9 +61,9 @@ async function openPreparedUniverse(page: Page): Promise<void> {
   }));
 
   await page.goto('/backtests/new');
-  await page.getByRole('button', { name: /바닥 다지기 반등 스윙/ }).click();
-  await page.getByLabel('하락·바닥 탐색 봉 수', { exact: true }).fill('10');
-  await page.getByLabel('변동성(ATR) 계산 기간', { exact: true }).fill('5');
+  await page.getByRole('button', { name: /횡단면 모멘텀/ }).click();
+  await page.getByLabel('수익률 측정 기간 (봉 수)', { exact: true }).fill('20');
+  await page.getByLabel('최근 제외 기간 (봉 수)', { exact: true }).fill('0');
   await page.getByRole('button', { name: '다음', exact: true }).click();
   await page.getByLabel('시작일').fill('2026-01-05');
   await page.getByLabel('종료일').fill('2026-03-31');

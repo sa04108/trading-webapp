@@ -1,6 +1,6 @@
 import { describe, expect, vi } from 'vitest';
+import { UNFILTERED_RANK_CONTROLS } from '../helpers/rank-controls.js';
 import { authenticatedTest } from '../helpers/test-fixtures.js';
-import { UNFILTERED_BREAKOUT_CONTROLS } from '../helpers/swing-controls.js';
 import { BacktestWizardRecoveryService } from '../../src/server/modules/backtest/application/backtest-wizard-recovery-service.js';
 import type { TestApp } from '../helpers/test-app.js';
 import type { PreparationInput } from '../../src/shared/schemas/backtest-preparation.js';
@@ -10,7 +10,7 @@ import { preparationRuntimeVersions, preparationRuntimeVersionsJson } from '../.
 
 const it = authenticatedTest.extend({ appOptions: { agentPreparation: true } });
 const input: PreparationInput = {
-  strategyId: 'base-rebound-swing', parameters: UNFILTERED_BREAKOUT_CONTROLS,
+  strategyId: 'cross-sectional-momentum', parameters: { ...UNFILTERED_RANK_CONTROLS, formationDays: 20, skipDays: 0, topN: 1 },
   period: { from: '2024-01-01', to: '2025-01-01' },
   universeRule: { markets: ['KOSPI'], stages: [{ criterion: 'MARKET_CAP', direction: 'HIGH', limit: 1 }], rebalanceInterval: { unit: 'MONTH', value: 1 } },
 };
