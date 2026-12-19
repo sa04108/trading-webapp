@@ -66,7 +66,7 @@ import {
   useHistoryControls,
 } from "../backtests/history-controls";
 import { useHistoryEditing, type StrategySelectionRequest } from "../backtests/history-editing";
-import { comparePath } from "../backtests/backtest-compare-model";
+import { comparePath, similarComparePath } from "../backtests/backtest-compare-model";
 import { HistoryResultCard, HistoryResultDetails } from "../backtests/history-result-card";
 import { HistoryLayout, HistoryMetricCells, HistoryTable } from "../backtests/history-table";
 import { useHistoryTablePreferences } from "../backtests/history-table-preferences";
@@ -396,7 +396,20 @@ export function CryptoBacktestsPage() {
                   })}
                 </div>
               ) : (
-                <HistoryTable columns={columns} busy={query?.isPlaceholderData}>
+                <HistoryTable
+                  columns={columns}
+                  busy={query?.isPlaceholderData}
+                  editing={editing}
+                  pageChecked={groupSelection.pageChecked}
+                  pageSelectionDisabled={
+                    deletion !== null ||
+                    Boolean(query?.isPlaceholderData) ||
+                    deletableIds.length === 0
+                  }
+                  onTogglePage={(checked) =>
+                    historyEditing.togglePage(group.strategyId, deletableIds, checked)
+                  }
+                >
                   {query?.data?.runs.map((run) => {
                     const marketInfo = byMarket.get(run.request.market);
                     const pctMetrics =
@@ -1123,14 +1136,19 @@ function CryptoBacktestDetail({ id }: { id: string }) {
             running={isActiveRun(run.status)}
             tradingAction={
               completed && result ? (
-                <Button
-                  variant="outline"
-                  onClick={() =>
-                    void navigate(`/trading/crypto?source=${encodeURIComponent(run.id)}`)
-                  }
-                >
-                  이 설정으로 매매 준비
-                </Button>
+                <>
+                  <Button
+                    variant="outline"
+                    onClick={() =>
+                      void navigate(`/trading/crypto?source=${encodeURIComponent(run.id)}`)
+                    }
+                  >
+                    이 설정으로 매매 준비
+                  </Button>
+                  <Button variant="outline" asChild>
+                    <Link to={similarComparePath("crypto", run.id)}>유사 결과 비교</Link>
+                  </Button>
+                </>
               ) : null
             }
             actions={

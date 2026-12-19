@@ -1,5 +1,6 @@
 import type { CryptoRunDetail } from "@shared/crypto";
 import { CRYPTO_RISK_FIELDS, getCryptoStrategy } from "@shared/crypto-strategies";
+import type { SimilarityBreakdown } from "@shared/backtest-similarity";
 import {
   formatKrw,
   formatNumber,
@@ -15,18 +16,31 @@ import { formatUniverseRuleSummary } from "./universe-summary";
 
 export type CompareMode = "daily" | "crypto";
 
+export interface CompareColumnMetrics {
+  totalReturnPct: number | null;
+  cagrPct: number | null;
+  maxDrawdownPct: number | null;
+  sharpe: number | null;
+  winRate: number | null;
+}
+
 export interface CompareColumn {
   id: string;
   href: string;
   period: string;
   createdAtMs: number;
   strategyId: string;
+  isAnchor?: boolean;
+  similarityPct?: number;
+  breakdown?: SimilarityBreakdown;
+  metrics: CompareColumnMetrics;
 }
 
 export interface CompareSettingRow {
   key: string;
   label: string;
   values: string[];
+  rawValues: unknown[];
   different: boolean;
 }
 
@@ -49,10 +63,21 @@ export interface CompareTableModel {
   sameRows: CompareSettingRow[];
 }
 
-/** 모드별 비교 페이지 경로를 만든다. */
+/** 모드별 비교 페이지 경로를 만든다. 1건 선택 시 유사 설정 자동 비교(`anchor`)로 연결한다. */
 export function comparePath(mode: CompareMode, ids: readonly string[]): string {
   const base = mode === "crypto" ? "/backtests/crypto/compare" : "/backtests/compare";
+  if (ids.length === 1) {
+    const params = new URLSearchParams({ anchor: ids[0]! });
+    return `${base}?${params}`;
+  }
   const params = new URLSearchParams({ ids: ids.join(",") });
+  return `${base}?${params}`;
+}
+
+/** 기준 실행 1건으로 유사 설정 자동 비교 페이지 경로를 만든다. */
+export function similarComparePath(mode: CompareMode, anchorId: string): string {
+  const base = mode === "crypto" ? "/backtests/crypto/compare" : "/backtests/compare";
+  const params = new URLSearchParams({ anchor: anchorId });
   return `${base}?${params}`;
 }
 
@@ -107,6 +132,7 @@ function partitionSettingRows(drafts: readonly SettingDraft[]): {
       key: draft.key,
       label: draft.label,
       values: draft.displayValues,
+      rawValues: draft.rawValues,
       different,
     };
     if (different) diffRows.push(row);
@@ -149,19 +175,41 @@ function collectOrderedKeys(
   return ordered;
 }
 
+export interface CompareSimilarityMap {
+  anchorId?: string;
+  byId?: ReadonlyMap<string, { similarityPct: number; breakdown: SimilarityBreakdown }>;
+}
+
 /** 일봉 백테스트 상세 목록으로 단일 비교 표 모델을 구성한다. */
 export function buildDailyCompareModel(
   details: readonly BacktestDetail[],
-  options: { schema?: Record<string, unknown>; supportsRandomSeed?: boolean } = {},
+  options: {
+    schema?: Record<string, unknown>;
+    supportsRandomSeed?: boolean;
+    similarity?: CompareSimilarityMap;
+  } = {},
 ): CompareTableModel {
   const strategyId = details[0]?.job.strategyId ?? "";
-  const columns: CompareColumn[] = details.map(({ job }) => ({
-    id: job.id,
-    href: `/backtests/${encodeURIComponent(job.id)}`,
-    period: historyPeriod(job.request.period.from, job.request.period.to),
-    createdAtMs: job.createdAtMs,
-    strategyId: job.strategyId,
-  }));
+  const columns: CompareColumn[] = details.map(({ job, metrics }) => {
+    const sim = options.similarity?.byId?.get(job.id);
+    return {
+      id: job.id,
+      href: `/backtests/${encodeURIComponent(job.id)}`,
+      period: historyPeriod(job.request.period.from, job.request.period.to),
+      createdAtMs: job.createdAtMs,
+      strategyId: job.strategyId,
+      isAnchor: options.similarity?.anchorId === job.id,
+      similarityPct: sim?.similarityPct,
+      breakdown: sim?.breakdown,
+      metrics: {
+        totalReturnPct: metrics?.totalReturnPct ?? null,
+        cagrPct: metrics?.cagrPct ?? null,
+        maxDrawdownPct: metrics?.maxDrawdownPct ?? null,
+        sharpe: metrics?.sharpe ?? null,
+        winRate: metrics?.winRate ?? null,
+      },
+    };
+  });
 
   const schemaProps = (options.schema?.properties ?? {}) as Record<string, Record<string, unknown>>;
   const paramKeys = collectOrderedKeys(
@@ -347,18 +395,39 @@ function formatCryptoParam(
 /** 코인 백테스트 상세 목록으로 단일 비교 표 모델을 구성한다. */
 export function buildCryptoCompareModel(
   runs: readonly CryptoRunDetail[],
-  options: { marketNameOf?: (market: string) => string | null } = {},
+  options: {
+    marketNameOf?: (market: string) => string | null;
+    similarity?: CompareSimilarityMap;
+  } = {},
 ): CompareTableModel {
   const strategyId = runs[0]?.request.strategyId ?? "";
   const strategy = runs[0] ? getCryptoStrategy(runs[0].request.strategyId) : null;
   const fields = strategy ? [...strategy.fields, ...CRYPTO_RISK_FIELDS] : [...CRYPTO_RISK_FIELDS];
-  const columns: CompareColumn[] = runs.map((run) => ({
-    id: run.id,
-    href: `/backtests/crypto/${encodeURIComponent(run.id)}`,
-    period: historyPeriod(run.request.startDate, run.request.endDate),
-    createdAtMs: run.createdAtMs,
-    strategyId: run.request.strategyId,
-  }));
+  const columns: CompareColumn[] = runs.map((run) => {
+    const sim = options.similarity?.byId?.get(run.id);
+    const mddPct = run.result
+      ? run.result.maxDrawdown > 0
+        ? -run.result.maxDrawdown * 100
+        : 0
+      : null;
+    return {
+      id: run.id,
+      href: `/backtests/crypto/${encodeURIComponent(run.id)}`,
+      period: historyPeriod(run.request.startDate, run.request.endDate),
+      createdAtMs: run.createdAtMs,
+      strategyId: run.request.strategyId,
+      isAnchor: options.similarity?.anchorId === run.id,
+      similarityPct: sim?.similarityPct,
+      breakdown: sim?.breakdown,
+      metrics: {
+        totalReturnPct: run.result ? run.result.totalReturn * 100 : null,
+        cagrPct: null,
+        maxDrawdownPct: mddPct,
+        sharpe: run.result?.sharpe ?? null,
+        winRate: run.result ? run.result.winRate * 100 : null,
+      },
+    };
+  });
 
   const paramKeys = collectOrderedKeys(
     fields.map((f) => f.key),

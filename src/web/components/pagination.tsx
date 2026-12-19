@@ -5,14 +5,9 @@ import {
   ChevronsLeft,
   ChevronsRight,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  pageNumberLimitForContainerWidth,
-  pageNumberLimitForWidth,
-  visiblePageNumbers,
-} from "@/lib/pagination";
+import { selectablePageNumbers } from "@/lib/pagination";
 import { cn } from "@/lib/utils";
 
 export interface PaginationProps {
@@ -21,70 +16,24 @@ export interface PaginationProps {
   readonly onPageChange: (nextPage: number) => void;
   readonly ariaLabel: string;
   readonly total?: { readonly count: number; readonly unit: string };
-  /**
-   * 페이지 번호 버튼 개수 상한 — 좁은 구획(사이드바)에서 쓴다. 화면 폭으로 정한
-   * 자동값과 작은 쪽을 택한다. 자동값은 `window.innerWidth` 를 보는 탓에 넓은
-   * 화면의 320px 사이드바에서도 9개를 내밀어 카드 밖으로 삐져나온다.
-   */
-  readonly maxPageNumbers?: number;
   readonly className?: string;
   readonly pending?: boolean;
 }
 
-function useContainerPageNumberLimit(
-  navRef: React.RefObject<HTMLElement | null>,
-): number {
-  const [limit, setLimit] = useState<number>(() =>
-    typeof window !== "undefined" ? pageNumberLimitForWidth(window.innerWidth) : 5,
-  );
-
-  useEffect(() => {
-    const element = navRef.current;
-    const updateFromWidth = (width: number): void => {
-      if (width > 0) {
-        setLimit(pageNumberLimitForContainerWidth(width));
-      } else if (typeof window !== "undefined") {
-        setLimit(pageNumberLimitForWidth(window.innerWidth));
-      }
-    };
-
-    if (element && typeof ResizeObserver !== "undefined") {
-      updateFromWidth(element.clientWidth);
-      const observer = new ResizeObserver((entries) => {
-        const width = entries[0]?.contentRect.width ?? element.clientWidth;
-        updateFromWidth(width);
-      });
-      observer.observe(element);
-      return () => observer.disconnect();
-    }
-
-    const onResize = (): void =>
-      setLimit(pageNumberLimitForWidth(window.innerWidth));
-    onResize();
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, [navRef]);
-
-  return limit;
-}
-
+/**
+ * 모바일·PC 공통 네이티브 `<select>` 기반 페이지네이션.
+ * 화면 폭 계산 없이 OS 기본 선택기(모바일)와 드롭다운(PC)으로 원하는 페이지에 바로 이동한다.
+ */
 export function Pagination({
   currentPage,
   pageCount,
   onPageChange,
   ariaLabel,
   total,
-  maxPageNumbers,
   className,
   pending = false,
 }: PaginationProps) {
-  const navRef = useRef<HTMLElement | null>(null);
   const preservePosition = usePaginationPosition(currentPage, pending);
-  const widthLimit = useContainerPageNumberLimit(navRef);
-  const maxVisible = Math.max(
-    1,
-    Math.min(widthLimit, maxPageNumbers ?? widthLimit),
-  );
   const safePageCount = Math.max(1, Math.trunc(pageCount));
   const safeCurrentPage = Math.min(
     Math.max(0, Math.trunc(currentPage)),
@@ -93,21 +42,22 @@ export function Pagination({
 
   if (safePageCount <= 1) return null;
 
-  const pageNumbers = visiblePageNumbers(
-    safeCurrentPage,
-    safePageCount,
-    maxVisible,
-  );
-  const changePage = (nextPage: number, button: HTMLButtonElement): void => {
+  const pageNumbers = selectablePageNumbers(safeCurrentPage, safePageCount);
+  const changePage = (nextPage: number, control: HTMLElement): void => {
     const target = Math.min(Math.max(0, nextPage), safePageCount - 1);
     if (pending || target === safeCurrentPage) return;
-    preservePosition(button);
+    preservePosition(control);
     onPageChange(target);
   };
 
   return (
-    <nav ref={navRef} data-pagination-controls aria-busy={pending} aria-label={ariaLabel} className={cn("w-full space-y-1.5", className)}>
-      <div className="flex items-center justify-center gap-1">
+    <nav
+      data-pagination-controls
+      aria-busy={pending}
+      aria-label={ariaLabel}
+      className={cn("w-full space-y-1.5", className)}
+    >
+      <div className="flex items-center justify-center gap-1.5">
         <Button
           type="button"
           variant="outline"
@@ -126,34 +76,28 @@ export function Pagination({
           className="shrink-0"
           aria-label="이전 페이지"
           disabled={pending || safeCurrentPage === 0}
-          onClick={(event) => changePage(safeCurrentPage - 1, event.currentTarget)}
+          onClick={(event) =>
+            changePage(safeCurrentPage - 1, event.currentTarget)
+          }
         >
           <ChevronLeft aria-hidden />
         </Button>
 
-        {pageNumbers.map((pageNumber) => {
-          const pageIndex = pageNumber - 1;
-          const isCurrent = pageIndex === safeCurrentPage;
-          return (
-            <Button
-              key={pageNumber}
-              type="button"
-              variant={isCurrent ? "secondary" : "ghost"}
-              size="icon"
-              aria-label={
-                isCurrent
-                  ? `현재 ${pageNumber}페이지`
-                  : `${pageNumber}페이지로 이동`
-              }
-              disabled={pending}
-              aria-current={isCurrent ? "page" : undefined}
-              className={cn("shrink-0 text-xs tabular-nums", isCurrent && "font-bold")}
-              onClick={(event) => changePage(pageIndex, event.currentTarget)}
-            >
-              {pageNumber}
-            </Button>
-          );
-        })}
+        <select
+          aria-label="페이지 선택"
+          value={safeCurrentPage}
+          disabled={pending}
+          onChange={(event) =>
+            changePage(Number(event.currentTarget.value), event.currentTarget)
+          }
+          className="h-9 min-w-[5.5rem] rounded-md border border-input bg-background px-2.5 text-center text-xs font-medium tabular-nums text-foreground shadow-xs transition-[color,box-shadow] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {pageNumbers.map((pageNumber) => (
+            <option key={pageNumber} value={pageNumber - 1}>
+              {pageNumber} / {safePageCount}
+            </option>
+          ))}
+        </select>
 
         <Button
           type="button"
@@ -162,7 +106,9 @@ export function Pagination({
           className="shrink-0"
           aria-label="다음 페이지"
           disabled={pending || safeCurrentPage === safePageCount - 1}
-          onClick={(event) => changePage(safeCurrentPage + 1, event.currentTarget)}
+          onClick={(event) =>
+            changePage(safeCurrentPage + 1, event.currentTarget)
+          }
         >
           <ChevronRight aria-hidden />
         </Button>
@@ -173,7 +119,9 @@ export function Pagination({
           className="shrink-0"
           aria-label="마지막 페이지"
           disabled={pending || safeCurrentPage === safePageCount - 1}
-          onClick={(event) => changePage(safePageCount - 1, event.currentTarget)}
+          onClick={(event) =>
+            changePage(safePageCount - 1, event.currentTarget)
+          }
         >
           <ChevronsRight aria-hidden />
         </Button>

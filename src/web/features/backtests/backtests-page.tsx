@@ -280,7 +280,20 @@ export function BacktestsPage() {
                   })}
                 </div>
               ) : (
-                <HistoryTable columns={columns} busy={query?.isPlaceholderData}>
+                <HistoryTable
+                  columns={columns}
+                  busy={query?.isPlaceholderData}
+                  editing={editing}
+                  pageChecked={groupSelection.pageChecked}
+                  pageSelectionDisabled={
+                    deletion !== null ||
+                    selectionDisabled ||
+                    groupDeletableIds.length === 0
+                  }
+                  onTogglePage={(checked) =>
+                    edit.togglePage(group.strategyId, groupDeletableIds, checked)
+                  }
+                >
                     {query?.data?.jobs.map((job) => {
                       const jobDeletable = deletableIds.includes(job.id);
                       const jobSelected = jobDeletable && groupSelection.isSelected(job.id);

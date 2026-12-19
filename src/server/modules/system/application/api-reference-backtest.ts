@@ -163,6 +163,10 @@ add('POST', '/backtests/refresh-jobs/:id/retry', '[주식 일봉] 갱신 작업 
 
 // 주식 일봉 벤치마크 비교
 add('GET', '/backtests/:id/benchmarks', '[주식 일봉] 벤치마크 비교', '완료된 일봉 결과의 benchmarkIds, comparisons, backfill을 반환합니다.', { errors: [404, 409] });
+add('GET', '/backtests/:id/similar', '[주식 일봉] 유사 설정 결과 조회', '동일 전략의 완료된 일봉 백테스트 중 유사 기간·설정 기준 상위 유사 결과(최대 4건)와 항목별 유사도를 반환합니다.', {
+  params: [query('limit', 'integer', '조회 개수 1~4 (기본 4).')],
+  errors: [404],
+});
 add('PATCH', '/backtests/:id/benchmarks', '[주식 일봉] 벤치마크 선택 저장', '일봉 백테스트의 중복 없는 benchmarkIds를 저장하고 선택값을 반환합니다.', {
   input: body('선택할 benchmarkIds. KOSPI, KOSDAQ, SP500, NASDAQCOM, NASDAQ100, DJIA, BTC, ETH 중 중복 없이 최대 8개.', schema(benchmarkSelectionSchema)),
   errors: [400, 404, 409],

@@ -4,6 +4,7 @@ import { ResultEquityCard } from "./result-equity-card";
 import { ResultHeader } from "./result-header";
 import { ResultMetricCards } from "./result-metric-cards";
 import { ResultTradesCard } from "./result-trades-card";
+import { similarComparePath } from "./backtest-compare-model";
 import { ExperimentSummary } from "./experiment-summary";
 import { BacktestBreadcrumbs } from "./backtest-breadcrumbs";
 import {
@@ -526,17 +527,22 @@ export function BacktestDetailPage() {
         running={running}
         tradingAction={
           completed ? (
-            <Button
-              variant="outline"
-              onClick={() =>
-                void navigate(
-                  `/trading?sourceJobId=${encodeURIComponent(id)}`,
-                  { state: { tradingRequestId: crypto.randomUUID() } },
-                )
-              }
-            >
-              이 설정으로 매매 준비
-            </Button>
+            <>
+              <Button
+                variant="outline"
+                onClick={() =>
+                  void navigate(
+                    `/trading?sourceJobId=${encodeURIComponent(id)}`,
+                    { state: { tradingRequestId: crypto.randomUUID() } },
+                  )
+                }
+              >
+                이 설정으로 매매 준비
+              </Button>
+              <Button variant="outline" asChild>
+                <Link to={similarComparePath("daily", id)}>유사 결과 비교</Link>
+              </Button>
+            </>
           ) : null
         }
         actions={

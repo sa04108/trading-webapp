@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   CartesianGrid,
   Line,
@@ -9,7 +9,6 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { toast } from "sonner";
 import { chartTooltipProps } from "@/components/chart-tooltip";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -35,6 +34,8 @@ interface BenchmarkBackfillStatus {
   benchmarkId: BenchmarkId | null;
   state: "IDLE" | "RUNNING" | "FAILED";
   cursorDate: string | null;
+  from: string | null;
+  to: string | null;
   error: string | null;
 }
 
@@ -59,6 +60,8 @@ export function BenchmarkPanel() {
   const [benchmarkId, setBenchmarkId] = useState<BenchmarkId>("KOSPI");
   const [from, setFrom] = useState(yearAgoIso);
   const [to, setTo] = useState(todayIso);
+  // 동일 (지수, 기간) 조합의 자동 수집은 한 번만 시도해 실패·미게시 구간에서 무한 재요청을 막는다.
+  const attemptedBackfillsRef = useRef(new Set<string>());
   const validPeriod = from !== "" && to !== "" && from <= to;
   const params = new URLSearchParams({ benchmarkId, from, to });
   const query = useQuery({
@@ -74,14 +77,10 @@ export function BenchmarkPanel() {
     { benchmarkId: BenchmarkId; from: string; to: string }
   >({
     mutationFn: (request) => postJson("/benchmarks/backfill", request),
-    onSuccess: () => {
-      toast.success("벤치마크 기간 수집을 시작했습니다");
-      void queryClient.invalidateQueries({ queryKey: ["benchmarks"] });
+    retry: false,
+    onSettled: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["benchmarks"] });
     },
-    onError: (error: unknown) =>
-      toast.error(
-        error instanceof Error ? error.message : "수집 시작에 실패했습니다",
-      ),
   });
 
   const points = query.data?.points ?? [];
@@ -89,6 +88,45 @@ export function BenchmarkPanel() {
     query.isFetching && backfill.data?.state === "RUNNING"
       ? backfill.data
       : (query.data?.backfill ?? backfill.data);
+  const running = backfillStatus?.state === "RUNNING";
+  const serverFailed =
+    backfillStatus?.state === "FAILED" &&
+    backfillStatus.benchmarkId === benchmarkId &&
+    backfillStatus.from === from &&
+    backfillStatus.to === to;
+  const requestFailed =
+    backfill.isError &&
+    backfill.variables?.benchmarkId === benchmarkId &&
+    backfill.variables?.from === from &&
+    backfill.variables?.to === to;
+
+  // 조회한 지수·기간에 누락 데이터가 있으면 수동 수집 버튼 없이 자동으로 수집을 시작한다.
+  useEffect(() => {
+    if (
+      !validPeriod ||
+      !query.data ||
+      query.data.covered ||
+      query.isFetching ||
+      running ||
+      backfill.isPending
+    ) {
+      return;
+    }
+    const key = `${benchmarkId}:${from}:${to}`;
+    if (attemptedBackfillsRef.current.has(key)) return;
+    attemptedBackfillsRef.current.add(key);
+    backfill.reset();
+    backfill.mutate({ benchmarkId, from, to });
+  }, [
+    backfill,
+    benchmarkId,
+    from,
+    query.data,
+    query.isFetching,
+    running,
+    to,
+    validPeriod,
+  ]);
   const first = points[0];
   const last = points.at(-1);
   const returnPct = first && last ? (last.close / first.close - 1) * 100 : null;
@@ -136,19 +174,6 @@ export function BenchmarkPanel() {
               onChange={(event) => setTo(event.target.value)}
             />
           </div>
-          <div className="sm:col-span-3">
-            <Button
-              type="button"
-              disabled={
-                !validPeriod ||
-                backfill.isPending ||
-                backfillStatus?.state === "RUNNING"
-              }
-              onClick={() => backfill.mutate({ benchmarkId, from, to })}
-            >
-              기간 수집
-            </Button>
-          </div>
           {BENCHMARK_SOURCES[benchmarkId] === "FRED_API" ? (
             <p className="text-xs text-muted-foreground sm:col-span-3">
               This product uses the FRED® API but is not endorsed or certified
@@ -170,20 +195,39 @@ export function BenchmarkPanel() {
         </CardContent>
       </Card>
 
-      {backfillStatus?.state === "RUNNING" ? (
+      {running ? (
         <Alert>
           <AlertDescription>
-            {backfillStatus.benchmarkId === null
+            {backfillStatus?.benchmarkId == null
               ? "벤치마크"
               : BENCHMARK_NAMES[backfillStatus.benchmarkId]}{" "}
-            수집 중 — {backfillStatus.cursorDate ?? "준비 중"}
+            수집 중 — {backfillStatus?.cursorDate ?? "준비 중"}
           </AlertDescription>
         </Alert>
       ) : null}
-      {backfillStatus?.state === "FAILED" ? (
+      {serverFailed || requestFailed ? (
         <Alert variant="destructive" className="min-w-0">
-          <AlertDescription className="min-w-0 whitespace-pre-wrap wrap-anywhere">
-            수집 실패 — {backfillStatus.error}
+          <AlertDescription className="flex flex-wrap items-center gap-2 min-w-0 whitespace-pre-wrap wrap-anywhere">
+            <span>
+              수집 실패 —{" "}
+              {serverFailed
+                ? backfillStatus?.error
+                : backfill.error instanceof Error
+                  ? backfill.error.message
+                  : "요청에 실패했습니다."}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!validPeriod || running || backfill.isPending}
+              onClick={() => {
+                backfill.reset();
+                backfill.mutate({ benchmarkId, from, to });
+              }}
+            >
+              다시 시도
+            </Button>
           </AlertDescription>
         </Alert>
       ) : null}
@@ -196,7 +240,7 @@ export function BenchmarkPanel() {
           </AlertDescription>
         </Alert>
       ) : null}
-      {query.data && !query.data.covered ? (
+      {query.data && !query.data.covered && !running && !backfill.isPending ? (
         <Alert>
           <AlertDescription>벤치마크 데이터가 부족합니다.</AlertDescription>
         </Alert>

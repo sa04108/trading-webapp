@@ -150,6 +150,7 @@ describe('백테스트 목록', () => {
     );
     expect(allSelected.count).toBe(12);
     expect(allSelected.checked).toBe(true);
+    expect(allSelected.pageChecked).toBe(true);
     expect(allSelected.isSelected('completed')).toBe(true);
     expect(allSelected.isSelected('page-2-job')).toBe(true);
     expect(allSelected.request()).toEqual({ all: true, strategyId: 'range-breakout', excludeIds: [] });
@@ -163,6 +164,7 @@ describe('백테스트 목록', () => {
     );
     expect(withExclude.count).toBe(11);
     expect(withExclude.checked).toBe('indeterminate');
+    expect(withExclude.pageChecked).toBe('indeterminate');
     expect(withExclude.isSelected('completed')).toBe(false);
     expect(withExclude.isSelected('failed')).toBe(true);
     expect(withExclude.request()).toEqual({
@@ -180,8 +182,43 @@ describe('백테스트 목록', () => {
     );
     expect(partial.count).toBe(1);
     expect(partial.checked).toBe('indeterminate');
-    expect(partial.canCompare).toBe(false);
+    expect(partial.pageChecked).toBe('indeterminate');
+    // 1건만 선택해도 기준 결과 기반 유사 비교로 진입할 수 있다.
+    expect(partial.canCompare).toBe(true);
+    expect(partial.compareIds).toEqual(['completed']);
     expect(partial.request()).toEqual({ ids: ['completed'] });
+
+    const noneSelected = resolveHistoryGroupSelection(
+      'range-breakout',
+      { editing: true, all: false, ids: new Set() },
+      ids,
+      12,
+      12,
+    );
+    expect(noneSelected.canCompare).toBe(false);
+    expect(noneSelected.compareIds).toBeNull();
+
+    // 다른 페이지 항목만 선택된 경우 현재 페이지 체크 상태는 false여야 한다.
+    const otherPageOnly = resolveHistoryGroupSelection(
+      'range-breakout',
+      { editing: true, all: false, ids: new Set(['page-2-job']) },
+      ids,
+      12,
+      12,
+    );
+    expect(otherPageOnly.checked).toBe('indeterminate');
+    expect(otherPageOnly.pageChecked).toBe(false);
+
+    // 현재 페이지의 선택 가능 항목을 모두 선택한 경우 pageChecked는 true다.
+    const currentPageAll = resolveHistoryGroupSelection(
+      'range-breakout',
+      { editing: true, all: false, ids: new Set(ids) },
+      ids,
+      12,
+      12,
+    );
+    expect(currentPageAll.checked).toBe('indeterminate');
+    expect(currentPageAll.pageChecked).toBe(true);
 
     // 다른 페이지에서 체크한 항목도 유지되며 2~5개일 때만 비교가 가능하다.
     const crossPage = resolveHistoryGroupSelection(

@@ -214,7 +214,10 @@ test("전략별 전체 이력에서 정렬·보기·페이지를 전환하고 �
 
   await expect(other.locator("tbody > tr")).toHaveCount(1);
   await expectAlignedHistoryColumns(page);
-  await group.getByRole("button", { name: "다음 페이지", exact: true }).click();
+  const pageSelect = group.getByRole("combobox", { name: "페이지 선택", exact: true });
+  await expect(pageSelect).toHaveValue("0");
+  await pageSelect.selectOption("1");
+  await expect(pageSelect).toHaveValue("1");
   await expect(group.locator("tbody > tr")).toHaveCount(2);
   await expect(other.locator("tbody > tr")).toHaveCount(1);
   await expectAlignedHistoryColumns(page);
@@ -612,3 +615,50 @@ for (const view of ["table", "cards"] as const) {
     await expect(second.getByRole("button", { name: "삭제 (1)", exact: true })).toBeEnabled();
   });
 }
+
+test("표 보기 편집 시 기간 헤더 왼쪽 토글로 해당 전략의 현재 페이지만 전체 선택·해제한다", async ({ page }) => {
+  await login(page);
+  await historyFixture(page);
+  await page.goto("/backtests?view=table");
+  const first = strategyGroup(page, "전략 A");
+  const second = strategyGroup(page, "전략 B");
+
+  // 편집 전에는 기간 헤더에 페이지 전체 선택 토글이 없다.
+  await expect(first.getByRole("checkbox", { name: "현재 페이지 모두 선택", exact: true })).toHaveCount(0);
+
+  await first.getByRole("button", { name: "편집", exact: true }).click();
+  const pageToggle = first.getByRole("checkbox", { name: "현재 페이지 모두 선택", exact: true });
+  await expect(pageToggle).toBeVisible();
+  await expect(second.getByRole("checkbox", { name: "현재 페이지 모두 선택", exact: true })).toHaveCount(0);
+
+  // 토글이 '기간' 텍스트 왼쪽에 배치되는지 확인한다.
+  const toggleBox = await pageToggle.boundingBox();
+  const labelBox = await first.getByRole("columnheader", { name: "기간" }).locator("span", { hasText: "기간" }).boundingBox();
+  expect(toggleBox).not.toBeNull();
+  expect(labelBox).not.toBeNull();
+  expect(toggleBox!.x + toggleBox!.width).toBeLessThanOrEqual(labelBox!.x);
+
+  // 1페이지(10건) 전체 선택 시 해당 전략의 1페이지만 선택되고 2페이지·다른 전략에는 영향이 없다.
+  await pageToggle.check();
+  await expect(first.getByRole("button", { name: "삭제 (10)", exact: true })).toBeEnabled();
+  await expect(first.getByRole("checkbox", { name: "전체 선택", exact: true })).toHaveAttribute("data-state", "indeterminate");
+
+  // 2페이지(2건)로 이동하면 2페이지 토글은 미체크 상태이고 1페이지 선택(10건)은 유지된다.
+  await first.getByRole("button", { name: "다음 페이지", exact: true }).click();
+  await expect(first.locator("tbody > tr")).toHaveCount(2);
+  await expect(pageToggle).not.toBeChecked();
+  await expect(first.getByRole("button", { name: "삭제 (10)", exact: true })).toBeEnabled();
+
+  // 2페이지 토글 체크 시 2건 추가(총 12건), 해제 시 2건만 해제(10건 유지).
+  await pageToggle.check();
+  await expect(first.getByRole("button", { name: "삭제 (12)", exact: true })).toBeEnabled();
+  await pageToggle.uncheck();
+  await expect(first.getByRole("button", { name: "삭제 (10)", exact: true })).toBeEnabled();
+
+  // 1페이지로 돌아가 해제하면 전체 선택 수가 0건이 된다.
+  await first.getByRole("button", { name: "이전 페이지", exact: true }).click();
+  await expect(first.locator("tbody > tr")).toHaveCount(10);
+  await expect(pageToggle).toBeChecked();
+  await pageToggle.uncheck();
+  await expect(first.getByRole("button", { name: "삭제 (0)", exact: true })).toBeDisabled();
+});
