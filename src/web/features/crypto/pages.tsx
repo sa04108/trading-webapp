@@ -396,7 +396,20 @@ export function CryptoBacktestsPage() {
                   })}
                 </div>
               ) : (
-                <HistoryTable columns={columns} busy={query?.isPlaceholderData}>
+                <HistoryTable
+                  columns={columns}
+                  busy={query?.isPlaceholderData}
+                  editing={editing}
+                  pageChecked={groupSelection.pageChecked}
+                  pageSelectionDisabled={
+                    deletion !== null ||
+                    Boolean(query?.isPlaceholderData) ||
+                    deletableIds.length === 0
+                  }
+                  onTogglePage={(checked) =>
+                    historyEditing.togglePage(group.strategyId, deletableIds, checked)
+                  }
+                >
                   {query?.data?.runs.map((run) => {
                     const marketInfo = byMarket.get(run.request.market);
                     const pctMetrics =

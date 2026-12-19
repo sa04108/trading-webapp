@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { InfoHint } from "@/components/info-hint";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatDateTime, formatSignedPct, pnlClass, sharpeClass } from "@/lib/format";
 import type { HistoryView } from "./history-controls";
@@ -24,16 +25,40 @@ export function HistoryLayout({ columns, view, children }: {
   );
 }
 
-export function HistoryTable({ columns, busy, children }: {
+export function HistoryTable({
+  columns,
+  busy,
+  editing = false,
+  pageChecked = false,
+  pageSelectionDisabled = false,
+  onTogglePage,
+  children,
+}: {
   columns: readonly HistoryColumnId[];
   busy?: boolean;
+  editing?: boolean;
+  pageChecked?: boolean | "indeterminate";
+  pageSelectionDisabled?: boolean;
+  onTogglePage?: (checked: boolean | "indeterminate") => void;
   children: ReactNode;
 }) {
   return (
     <Table data-pagination-content aria-busy={busy} className="text-xs [&_td]:px-1 [&_th]:px-1">
       <TableHeader>
         <TableRow className="bg-muted/50">
-          <TableHead className="sticky left-0 z-10 bg-background text-muted-foreground">기간</TableHead>
+          <TableHead className="sticky left-0 z-10 bg-background text-muted-foreground">
+            <div className="flex items-center gap-1 whitespace-nowrap">
+              {editing ? (
+                <Checkbox
+                  checked={pageChecked}
+                  disabled={pageSelectionDisabled}
+                  onCheckedChange={(checked) => onTogglePage?.(checked)}
+                  aria-label="현재 페이지 모두 선택"
+                />
+              ) : null}
+              <span>기간</span>
+            </div>
+          </TableHead>
           {columns.map((id) => (
             <TableHead key={id} className="text-right text-muted-foreground">
               {HISTORY_TABLE_COLUMNS.find((column) => column.id === id)!.label}

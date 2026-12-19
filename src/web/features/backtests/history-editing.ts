@@ -43,14 +43,23 @@ export function resolveHistoryGroupSelection(
       }
     }
   }
+  const isSelected = (id: string) => state.all !== state.ids.has(id);
+  const pageSelectedCount = pageDeletableIds.filter(isSelected).length;
+  const pageChecked =
+    pageDeletableIds.length > 0 && pageSelectedCount === pageDeletableIds.length
+      ? true
+      : pageSelectedCount > 0
+        ? ("indeterminate" as const)
+        : false;
   return {
     editing: state.editing,
     all: state.all,
     count,
     checked,
+    pageChecked,
     compareIds,
     canCompare: compareIds !== null,
-    isSelected: (id: string) => state.all !== state.ids.has(id),
+    isSelected,
     request: (): StrategySelectionRequest =>
       state.all
         ? { all: true, strategyId: groupId, excludeIds: [...state.ids] }
@@ -96,5 +105,20 @@ export function useHistoryEditing() {
     }),
     toggleAll: (id: string, checked: boolean | "indeterminate") =>
       update(id, (state) => ({ ...state, all: checked === true, ids: new Set() })),
+    /** 해당 전략의 현재 페이지에 표시된 선택 가능 항목만 일괄 선택·해제한다(다른 페이지 선택은 유지). */
+    togglePage: (
+      groupId: string,
+      pageIds: readonly string[],
+      checked: boolean | "indeterminate",
+    ) =>
+      update(groupId, (state) => {
+        const ids = new Set(state.ids);
+        const select = checked === true;
+        for (const id of pageIds) {
+          if (state.all === select) ids.delete(id);
+          else ids.add(id);
+        }
+        return { ...state, ids };
+      }),
   };
 }
