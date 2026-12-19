@@ -133,7 +133,7 @@ function CompareTableView({
                 <TableHead
                   key={column.id}
                   className={cn(
-                    "text-right align-top transition-colors",
+                    "text-right align-top",
                     isHighlighted && "bg-primary/10",
                   )}
                 >
@@ -204,19 +204,22 @@ function CompareTableView({
               <TableRow
                 key={row.key}
                 data-diff-row="true"
-                className="bg-amber-500/10 hover:bg-amber-500/15 dark:bg-amber-400/10 dark:hover:bg-amber-400/15"
+                className="hover:bg-amber-500/15 dark:hover:bg-amber-400/15"
               >
                 <TableCell className="sticky left-0 z-10 border-r bg-card font-semibold text-foreground">
                   {row.label}
                 </TableCell>
                 {row.values.map((value, index) => {
                   const colId = model.columns[index]?.id;
+                  const isColHighlighted = highlightedId === colId;
                   return (
                     <TableCell
                       key={colId ?? index}
                       className={cn(
-                        "text-right font-semibold tabular-nums transition-colors",
-                        highlightedId === colId && "bg-primary/10",
+                        "text-right font-semibold tabular-nums",
+                        isColHighlighted
+                          ? "bg-primary/10"
+                          : "bg-amber-500/10 dark:bg-amber-400/10",
                       )}
                     >
                       {value}
@@ -239,7 +242,7 @@ function CompareTableView({
                   <TableCell
                     key={colId ?? index}
                     className={cn(
-                      "text-right tabular-nums transition-colors",
+                      "text-right tabular-nums",
                       cell.className,
                       highlightedId === colId && "bg-primary/10",
                     )}
@@ -265,7 +268,7 @@ function CompareTableView({
                   <TableCell
                     key={colId ?? index}
                     className={cn(
-                      "text-right text-muted-foreground tabular-nums transition-colors",
+                      "text-right text-muted-foreground tabular-nums",
                       highlightedId === colId && "bg-primary/10",
                     )}
                   >

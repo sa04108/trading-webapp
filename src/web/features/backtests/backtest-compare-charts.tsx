@@ -3,20 +3,11 @@ import {
   CartesianGrid,
   Line,
   LineChart,
-  PolarAngleAxis,
-  PolarGrid,
-  PolarRadiusAxis,
-  Radar,
-  RadarChart,
   ResponsiveContainer,
-  Scatter,
-  ScatterChart,
   Tooltip,
   XAxis,
   YAxis,
-  ZAxis,
 } from "recharts";
-import { chartTooltipProps } from "@/components/chart-tooltip";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -140,7 +131,7 @@ function buildFlowAxes(model: CompareTableModel): FlowAxis[] {
     },
     {
       key: "metric:mdd",
-      label: "MDD 방어",
+      label: "MDD",
       pick: (c) => c.metrics.maxDrawdownPct,
       fmt: (v) => formatSignedPct(v),
     },
@@ -234,6 +225,7 @@ function ParallelFlowChart({
           role="img"
           aria-label="설정에서 성과로 이어지는 평행 좌표 플로우 차트"
           className="block h-auto w-full min-w-[520px]"
+          onMouseLeave={() => onHighlight(null)}
         >
           {settingAxes.length > 0 ? (
             <>
@@ -420,12 +412,12 @@ function ParallelFlowChart({
 
       {activeColumn && activeColumnIndex >= 0 ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs">
-          <span className="font-semibold">
+          <span className="inline-flex items-center gap-1.5 font-semibold">
             <span
-              className="mr-1.5 inline-block size-2.5 rounded-full align-middle"
+              className="inline-block size-2.5 rounded-full"
               style={{ backgroundColor: columnColor(activeColumnIndex) }}
             />
-            {shortDateTime(activeColumn.createdAtMs)} ({columnTag(activeColumn)})
+            {columnTag(activeColumn)}
           </span>
           <span className="tabular-nums text-muted-foreground">
             {axes
@@ -444,19 +436,20 @@ function ParallelFlowChart({
 
 function normalizeToRadar(values: Array<number | null>): Array<number> {
   const finite = values.filter((v): v is number => v !== null && Number.isFinite(v));
-  if (finite.length === 0) return values.map(() => 50);
+  if (finite.length === 0) return values.map(() => 0.5);
   const min = Math.min(...finite);
   const max = Math.max(...finite);
   const span = max - min;
   return values.map((v) => {
-    if (v === null || !Number.isFinite(v)) return 20;
-    if (span === 0) return 75;
-    // 최소값도 도형 윤곽이 보이도록 20~100 범위로 정규화한다.
-    return Math.round(20 + ((v - min) / span) * 80);
+    if (v === null || !Number.isFinite(v)) return 0.2;
+    if (span === 0) return 0.75;
+    // 최소값도 도형 윤곽이 보이도록 0.2~1.0 비율로 정규화한다.
+    return 0.2 + ((v - min) / span) * 0.8;
   });
 }
 
-function PerformanceShapeCharts({
+/** ResizeObserver 없이 브라우저 네이티브 SVG viewBox로 렌더링하는 성과 균형 레이더 도형. */
+function NativeRadarChart({
   model,
   mode,
   highlightedId,
@@ -467,8 +460,10 @@ function PerformanceShapeCharts({
   highlightedId: string | null;
   onHighlight: (id: string | null) => void;
 }) {
-  const radarData = useMemo(() => {
-    const specs: Array<{
+  const [hoveredAxis, setHoveredAxis] = useState<number | null>(null);
+
+  const specs = useMemo(() => {
+    const list: Array<{
       label: string;
       pick: (c: CompareColumn) => number | null;
       fmt: (v: number | null) => string;
@@ -488,7 +483,7 @@ function PerformanceShapeCharts({
           ]
         : []),
       {
-        label: "MDD 방어력",
+        label: "MDD",
         pick: (c) => c.metrics.maxDrawdownPct,
         fmt: (v) => formatSignedPct(v),
       },
@@ -503,20 +498,195 @@ function PerformanceShapeCharts({
         fmt: (v) => (v === null ? "—" : `${v.toFixed(1)}%`),
       },
     ];
-
-    return specs.map((spec) => {
+    return list.map((spec) => {
       const raw = model.columns.map(spec.pick);
-      const norm = normalizeToRadar(raw);
-      const row: Record<string, string | number> = { metric: spec.label };
-      model.columns.forEach((col, index) => {
-        row[col.id] = norm[index]!;
-        row[`raw:${col.id}`] = spec.fmt(raw[index] ?? null);
-      });
-      return row;
+      return {
+        label: spec.label,
+        ratios: normalizeToRadar(raw),
+        formatted: raw.map(spec.fmt),
+      };
     });
   }, [model.columns, mode]);
 
-  const scatterSeries = useMemo(
+  const cx = 190;
+  const cy = 132;
+  const R = 92;
+  const angles = specs.map((_, i) => (-90 + (i * 360) / specs.length) * (Math.PI / 180));
+  const pt = (angle: number, ratio: number): [number, number] => [
+    cx + Math.cos(angle) * R * ratio,
+    cy + Math.sin(angle) * R * ratio,
+  ];
+
+  const activeAxisSpec = hoveredAxis !== null ? specs[hoveredAxis] : null;
+  const highlightedIdx = highlightedId
+    ? model.columns.findIndex((c) => c.id === highlightedId)
+    : -1;
+
+  return (
+    <div
+      className="relative rounded-lg border bg-muted/20 p-3"
+      onMouseLeave={() => {
+        setHoveredAxis(null);
+        onHighlight(null);
+      }}
+    >
+      <p className="mb-1 text-xs font-semibold text-muted-foreground">
+        성과 균형 프로파일 (상대 위치)
+      </p>
+      <svg
+        viewBox="0 0 380 264"
+        role="img"
+        aria-label="성과 균형 레이더 도형 차트"
+        className="mx-auto block h-60 w-full max-w-[380px]"
+      >
+        {[0.25, 0.5, 0.75, 1].map((r) => (
+          <polygon
+            key={r}
+            points={angles.map((a) => pt(a, r).join(",")).join(" ")}
+            fill="none"
+            stroke={GRID}
+            strokeWidth={1}
+          />
+        ))}
+        {angles.map((a, i) => {
+          const [x2, y2] = pt(a, 1);
+          const [lx, ly] = pt(a, 1.2);
+          const isAxisHovered = hoveredAxis === i;
+          return (
+            <g
+              key={specs[i]!.label}
+              className="cursor-pointer"
+              onMouseEnter={() => setHoveredAxis(i)}
+            >
+              <line x1={cx} y1={cy} x2={x2} y2={y2} stroke={GRID} strokeWidth={1} />
+              <line
+                x1={cx}
+                y1={cy}
+                x2={x2}
+                y2={y2}
+                stroke="transparent"
+                strokeWidth={16}
+              />
+              <text
+                x={lx}
+                y={ly + 4}
+                textAnchor="middle"
+                fontSize={11}
+                fontWeight={isAxisHovered ? 700 : 600}
+                fill={isAxisHovered ? "var(--primary)" : "var(--foreground)"}
+              >
+                {specs[i]!.label}
+              </text>
+            </g>
+          );
+        })}
+
+        {model.columns.map((col, colIndex) => {
+          const color = columnColor(colIndex);
+          const isHighlighted = highlightedId === col.id;
+          const isDimmed = highlightedId !== null && !isHighlighted;
+          const polygonPoints = angles
+            .map((a, axisIndex) => pt(a, specs[axisIndex]!.ratios[colIndex]!).join(","))
+            .join(" ");
+          return (
+            <g
+              key={col.id}
+              className="cursor-pointer"
+              onMouseEnter={() => onHighlight(col.id)}
+              onMouseLeave={() => onHighlight(null)}
+            >
+              <polygon
+                points={polygonPoints}
+                fill={color}
+                fillOpacity={isHighlighted ? 0.24 : isDimmed ? 0.04 : 0.12}
+                stroke={color}
+                strokeWidth={isHighlighted ? 2.8 : col.isAnchor ? 2.2 : 1.7}
+                strokeOpacity={isDimmed ? 0.35 : 0.95}
+              />
+              {angles.map((a, axisIndex) => {
+                const [px, py] = pt(a, specs[axisIndex]!.ratios[colIndex]!);
+                return (
+                  <circle
+                    key={axisIndex}
+                    cx={px}
+                    cy={py}
+                    r={isHighlighted ? 3.8 : 2.6}
+                    fill={color}
+                    fillOpacity={isDimmed ? 0.35 : 1}
+                    onMouseEnter={() => {
+                      setHoveredAxis(axisIndex);
+                      onHighlight(col.id);
+                    }}
+                  />
+                );
+              })}
+            </g>
+          );
+        })}
+      </svg>
+
+      {activeAxisSpec ? (
+        <div
+          role="status"
+          className="pointer-events-none absolute top-9 right-3 rounded-md border bg-popover/95 px-2.5 py-2 text-xs shadow-md"
+        >
+          <p className="mb-1 font-semibold text-foreground">
+            {activeAxisSpec.label}
+          </p>
+          <ul className="space-y-1">
+            {model.columns.map((col, index) => (
+              <li key={col.id} className="flex items-center justify-between gap-3">
+                <span
+                  aria-label={columnTag(col)}
+                  className="inline-block size-2.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: columnColor(index) }}
+                />
+                <span className="tabular-nums font-medium text-foreground">
+                  {activeAxisSpec.formatted[index]}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : highlightedIdx >= 0 ? (
+        <div
+          role="status"
+          className="pointer-events-none absolute top-9 right-3 rounded-md border bg-popover/95 px-2.5 py-2 text-xs shadow-md"
+        >
+          <div className="mb-1 flex items-center gap-1.5 font-semibold">
+            <span
+              className="inline-block size-2.5 rounded-full"
+              style={{ backgroundColor: columnColor(highlightedIdx) }}
+            />
+            <span>{columnTag(model.columns[highlightedIdx]!)}</span>
+          </div>
+          <ul className="space-y-0.5 tabular-nums text-muted-foreground">
+            {specs.map((spec) => (
+              <li key={spec.label} className="flex justify-between gap-3">
+                <span>{spec.label}</span>
+                <span className="font-medium text-foreground">
+                  {spec.formatted[highlightedIdx]}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** ResizeObserver·가짜 ZAxis 없이 네이티브 SVG로 렌더링하는 수익률 vs MDD 산점도. */
+function NativeReturnMddScatter({
+  model,
+  highlightedId,
+  onHighlight,
+}: {
+  model: CompareTableModel;
+  highlightedId: string | null;
+  onHighlight: (id: string | null) => void;
+}) {
+  const points = useMemo(
     () =>
       model.columns
         .map((col, index) => {
@@ -530,21 +700,214 @@ function PerformanceShapeCharts({
             col,
             index,
             color: columnColor(index),
-            data: [
-              {
-                name: `${shortDateTime(col.createdAtMs)} (${columnTag(col)})`,
-                mdd: col.metrics.maxDrawdownPct,
-                ret: col.metrics.totalReturnPct,
-                sharpeSize: Math.max(0.3, (col.metrics.sharpe ?? 0.5) + 1),
-                sharpe: col.metrics.sharpe,
-              },
-            ],
+            mdd: col.metrics.maxDrawdownPct,
+            ret: col.metrics.totalReturnPct,
+            sharpe: col.metrics.sharpe,
           };
         })
         .filter((item): item is NonNullable<typeof item> => item !== null),
     [model.columns],
   );
 
+  const W = 400;
+  const H = 264;
+  const padL = 52;
+  const padR = 20;
+  const padT = 22;
+  const padB = 36;
+
+  const mdds = points.map((p) => p.mdd);
+  const rets = points.map((p) => p.ret);
+  const minMdd = mdds.length ? Math.min(...mdds) : -20;
+  const maxMdd = mdds.length ? Math.max(...mdds) : 0;
+  const mddPad = Math.max(2, (maxMdd - minMdd) * 0.2);
+  const xMin = minMdd - mddPad;
+  const xMax = Math.min(0, maxMdd + mddPad);
+  const xSpan = Math.max(1, xMax - xMin);
+
+  const minRet = rets.length ? Math.min(...rets) : 0;
+  const maxRet = rets.length ? Math.max(...rets) : 20;
+  const retPad = Math.max(3, (maxRet - minRet) * 0.2);
+  const yMin = minRet - retPad;
+  const yMax = maxRet + retPad;
+  const ySpan = Math.max(1, yMax - yMin);
+
+  const xOf = (mdd: number) => padL + ((mdd - xMin) / xSpan) * (W - padL - padR);
+  const yOf = (ret: number) => H - padB - ((ret - yMin) / ySpan) * (H - padT - padB);
+  const rOf = (sharpe: number | null) => {
+    if (sharpe === null || !Number.isFinite(sharpe)) return 7;
+    return Math.max(5.5, Math.min(13, 6.5 + sharpe * 2.5));
+  };
+
+  const xTicks = [0, 0.33, 0.67, 1].map((t) => xMin + t * xSpan);
+  const yTicks = [0, 0.33, 0.67, 1].map((t) => yMin + t * ySpan);
+  const hoveredPoint = highlightedId
+    ? points.find((p) => p.col.id === highlightedId) ?? null
+    : null;
+
+  return (
+    <div
+      className="relative rounded-lg border bg-muted/20 p-3"
+      onMouseLeave={() => onHighlight(null)}
+    >
+      <p className="mb-1 text-xs font-semibold text-muted-foreground">
+        수익률 vs MDD (우상단일수록 고수익·저낙폭 · 원 크기 = Sharpe)
+      </p>
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        role="img"
+        aria-label="수익률 대 MDD 산점도 차트"
+        className="block h-60 w-full"
+        onMouseLeave={() => onHighlight(null)}
+      >
+        {yTicks.map((v, idx) => (
+          <g key={idx}>
+            <line
+              x1={padL}
+              y1={yOf(v)}
+              x2={W - padR}
+              y2={yOf(v)}
+              stroke={GRID}
+              strokeDasharray="2 4"
+            />
+            <text
+              x={padL - 8}
+              y={yOf(v) + 4}
+              textAnchor="end"
+              fontSize={10.5}
+              fill={INK}
+            >
+              {`${v.toFixed(0)}%`}
+            </text>
+          </g>
+        ))}
+        {xTicks.map((v, idx) => (
+          <g key={idx}>
+            <line
+              x1={xOf(v)}
+              y1={padT}
+              x2={xOf(v)}
+              y2={H - padB}
+              stroke={GRID}
+              strokeOpacity={0.5}
+            />
+            <text
+              x={xOf(v)}
+              y={H - padB + 15}
+              textAnchor="middle"
+              fontSize={10.5}
+              fill={INK}
+            >
+              {`${v.toFixed(0)}%`}
+            </text>
+          </g>
+        ))}
+        <line
+          x1={padL}
+          y1={H - padB}
+          x2={W - padR}
+          y2={H - padB}
+          stroke={GRID}
+        />
+        <text
+          x={(padL + W - padR) / 2}
+          y={H - 5}
+          textAnchor="middle"
+          fontSize={10.5}
+          fontWeight={600}
+          fill={INK}
+        >
+          MDD
+        </text>
+
+        {points.map((p) => {
+          const cx = xOf(p.mdd);
+          const cy = yOf(p.ret);
+          const r = rOf(p.sharpe);
+          const isHighlighted = highlightedId === p.col.id;
+          const isDimmed = highlightedId !== null && !isHighlighted;
+          return (
+            <g
+              key={p.col.id}
+              className="cursor-pointer"
+              onMouseEnter={() => onHighlight(p.col.id)}
+              onMouseLeave={() => onHighlight(null)}
+              onClick={() =>
+                onHighlight(highlightedId === p.col.id ? null : p.col.id)
+              }
+            >
+              <circle cx={cx} cy={cy} r={Math.max(r + 6, 14)} fill="transparent" />
+              <circle
+                cx={cx}
+                cy={cy}
+                r={isHighlighted ? r + 1.5 : r}
+                fill={p.color}
+                fillOpacity={isHighlighted ? 0.34 : isDimmed ? 0.08 : 0.22}
+                stroke={p.color}
+                strokeWidth={isHighlighted ? 2.8 : p.col.isAnchor ? 2.2 : 1.8}
+                strokeOpacity={isDimmed ? 0.35 : 1}
+              />
+              <circle
+                cx={cx}
+                cy={cy}
+                r={3}
+                fill={p.color}
+                fillOpacity={isDimmed ? 0.35 : 1}
+              />
+            </g>
+          );
+        })}
+      </svg>
+
+      {hoveredPoint ? (
+        <div
+          role="status"
+          className="pointer-events-none absolute top-9 right-3 rounded-md border bg-popover/95 px-2.5 py-2 text-xs shadow-md"
+        >
+          <div className="mb-1 flex items-center gap-1.5 font-semibold">
+            <span
+              className="inline-block size-2.5 rounded-full"
+              style={{ backgroundColor: hoveredPoint.color }}
+            />
+            <span>{columnTag(hoveredPoint.col)}</span>
+          </div>
+          <ul className="space-y-0.5 tabular-nums text-muted-foreground">
+            <li className="flex justify-between gap-3">
+              <span>수익률</span>
+              <span className="font-medium text-foreground">
+                {formatSignedPct(hoveredPoint.ret)}
+              </span>
+            </li>
+            <li className="flex justify-between gap-3">
+              <span>MDD</span>
+              <span className="font-medium text-foreground">
+                {formatSignedPct(hoveredPoint.mdd)}
+              </span>
+            </li>
+            <li className="flex justify-between gap-3">
+              <span>Sharpe</span>
+              <span className="font-medium text-foreground">
+                {formatNumber(hoveredPoint.sharpe)}
+              </span>
+            </li>
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function PerformanceShapeCharts({
+  model,
+  mode,
+  highlightedId,
+  onHighlight,
+}: {
+  model: CompareTableModel;
+  mode: CompareMode;
+  highlightedId: string | null;
+  onHighlight: (id: string | null) => void;
+}) {
   const bestSharpe = useMemo(() => {
     let best: { col: CompareColumn; index: number } | null = null;
     model.columns.forEach((col, index) => {
@@ -587,127 +950,29 @@ function PerformanceShapeCharts({
   return (
     <div className="space-y-4">
       <div className="grid gap-4 lg:grid-cols-2">
-        <div className="rounded-lg border bg-muted/20 p-3">
-          <p className="mb-1 text-xs font-semibold text-muted-foreground">
-            성과 균형 프로파일 (상대 점수 20~100)
-          </p>
-          <div className="h-64 w-full" role="img" aria-label="성과 균형 레이더 도형 차트">
-            <ResponsiveContainer>
-              <RadarChart data={radarData} outerRadius="72%">
-                <PolarGrid stroke={GRID} />
-                <PolarAngleAxis
-                  dataKey="metric"
-                  tick={{ fontSize: 11, fill: "var(--foreground)" }}
-                />
-                <PolarRadiusAxis
-                  domain={[0, 100]}
-                  tick={false}
-                  axisLine={false}
-                />
-                <Tooltip
-                  {...chartTooltipProps}
-                  formatter={(_value, name, props) => {
-                    const colId = String(props?.dataKey ?? "");
-                    const payload = props?.payload as
-                      | Record<string, string | number>
-                      | undefined;
-                    return [String(payload?.[`raw:${colId}`] ?? "—"), String(name)];
-                  }}
-                />
-                {model.columns.map((col, index) => {
-                  const color = columnColor(index);
-                  const isHighlighted = highlightedId === col.id;
-                  const isDimmed = highlightedId !== null && !isHighlighted;
-                  return (
-                    <Radar
-                      key={col.id}
-                      name={`${shortDateTime(col.createdAtMs)} (${columnTag(col)})`}
-                      dataKey={col.id}
-                      stroke={color}
-                      strokeWidth={isHighlighted ? 3 : col.isAnchor ? 2.4 : 1.8}
-                      fill={color}
-                      fillOpacity={isHighlighted ? 0.26 : isDimmed ? 0.04 : 0.14}
-                      isAnimationActive={false}
-                    />
-                  );
-                })}
-              </RadarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        <div className="rounded-lg border bg-muted/20 p-3">
-          <p className="mb-1 text-xs font-semibold text-muted-foreground">
-            수익률 vs 최대 낙폭 (우상단일수록 고수익·저낙폭)
-          </p>
-          <div
-            className="h-64 w-full"
-            role="img"
-            aria-label="수익률 대 최대 낙폭 산점도 차트"
-          >
-            <ResponsiveContainer>
-              <ScatterChart margin={{ top: 12, right: 16, bottom: 8, left: 4 }}>
-                <CartesianGrid stroke={GRID} strokeDasharray="2 4" />
-                <XAxis
-                  type="number"
-                  dataKey="mdd"
-                  name="MDD"
-                  tickFormatter={(v: number) => `${v.toFixed(0)}%`}
-                  tick={AXIS_TICK}
-                  tickLine={false}
-                  axisLine={{ stroke: GRID }}
-                  domain={["auto", "auto"]}
-                />
-                <YAxis
-                  type="number"
-                  dataKey="ret"
-                  name="수익률"
-                  tickFormatter={(v: number) => `${v.toFixed(0)}%`}
-                  tick={AXIS_TICK}
-                  tickLine={false}
-                  axisLine={false}
-                  width={48}
-                  domain={["auto", "auto"]}
-                />
-                <ZAxis type="number" dataKey="sharpeSize" range={[90, 320]} />
-                <Tooltip
-                  {...chartTooltipProps}
-                  cursor={{ strokeDasharray: "3 3" }}
-                  formatter={(value, name) => {
-                    if (name === "MDD") return [formatSignedPct(Number(value)), "MDD"];
-                    if (name === "수익률")
-                      return [formatSignedPct(Number(value)), "수익률"];
-                    return [String(value), String(name)];
-                  }}
-                />
-                {scatterSeries.map((entry) => {
-                  const isHighlighted = highlightedId === entry.col.id;
-                  const isDimmed = highlightedId !== null && !isHighlighted;
-                  return (
-                    <Scatter
-                      key={entry.col.id}
-                      name={`${shortDateTime(entry.col.createdAtMs)} (${columnTag(entry.col)})`}
-                      data={entry.data}
-                      fill={entry.color}
-                      fillOpacity={isHighlighted ? 1 : isDimmed ? 0.25 : 0.85}
-                      isAnimationActive={false}
-                      onMouseEnter={() => onHighlight(entry.col.id)}
-                      onMouseLeave={() => onHighlight(null)}
-                    />
-                  );
-                })}
-              </ScatterChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
+        <NativeRadarChart
+          model={model}
+          mode={mode}
+          highlightedId={highlightedId}
+          onHighlight={onHighlight}
+        />
+        <NativeReturnMddScatter
+          model={model}
+          highlightedId={highlightedId}
+          onHighlight={onHighlight}
+        />
       </div>
 
       <div className="grid gap-2.5 sm:grid-cols-3">
         {bestSharpe ? (
           <div className="rounded-lg border bg-muted/20 px-3 py-2 text-xs">
             <p className="text-muted-foreground">최고 위험조정 성과 (Sharpe)</p>
-            <p className="mt-0.5 font-semibold">
-              {shortDateTime(bestSharpe.col.createdAtMs)} · {columnTag(bestSharpe.col)}
+            <p className="mt-0.5 flex items-center gap-1.5 font-semibold">
+              <span
+                className="inline-block size-2.5 rounded-full"
+                style={{ backgroundColor: columnColor(bestSharpe.index) }}
+              />
+              {columnTag(bestSharpe.col)}
             </p>
             <p className="mt-0.5 tabular-nums text-muted-foreground">
               Sharpe {formatNumber(bestSharpe.col.metrics.sharpe)} · 수익{" "}
@@ -719,8 +984,12 @@ function PerformanceShapeCharts({
         {bestReturn ? (
           <div className="rounded-lg border bg-muted/20 px-3 py-2 text-xs">
             <p className="text-muted-foreground">최고 누적 수익률</p>
-            <p className="mt-0.5 font-semibold">
-              {shortDateTime(bestReturn.col.createdAtMs)} · {columnTag(bestReturn.col)}
+            <p className="mt-0.5 flex items-center gap-1.5 font-semibold">
+              <span
+                className="inline-block size-2.5 rounded-full"
+                style={{ backgroundColor: columnColor(bestReturn.index) }}
+              />
+              {columnTag(bestReturn.col)}
             </p>
             <p className="mt-0.5 tabular-nums text-muted-foreground">
               수익 {formatSignedPct(bestReturn.col.metrics.totalReturnPct)} · MDD{" "}
@@ -730,9 +999,13 @@ function PerformanceShapeCharts({
         ) : null}
         {bestMdd ? (
           <div className="rounded-lg border bg-muted/20 px-3 py-2 text-xs">
-            <p className="text-muted-foreground">최저 최대 낙폭 (방어력)</p>
-            <p className="mt-0.5 font-semibold">
-              {shortDateTime(bestMdd.col.createdAtMs)} · {columnTag(bestMdd.col)}
+            <p className="text-muted-foreground">최저 MDD</p>
+            <p className="mt-0.5 flex items-center gap-1.5 font-semibold">
+              <span
+                className="inline-block size-2.5 rounded-full"
+                style={{ backgroundColor: columnColor(bestMdd.index) }}
+              />
+              {columnTag(bestMdd.col)}
             </p>
             <p className="mt-0.5 tabular-nums text-muted-foreground">
               MDD {formatSignedPct(bestMdd.col.metrics.maxDrawdownPct)} · 수익{" "}
@@ -829,6 +1102,58 @@ function buildCompareEquityRows(
   return sampled;
 }
 
+/** 자산 곡선 오버레이 툴팁 — 긴 실행 날짜 대신 색깔 아이콘과 수익률만 간결하게 표시한다. */
+function EquitySwatchTooltip({
+  active,
+  label,
+  payload,
+  axisMode,
+}: {
+  active?: boolean;
+  label?: string | number;
+  payload?: ReadonlyArray<{
+    dataKey?: unknown;
+    value?: unknown;
+    color?: string;
+  }>;
+  axisMode: "date" | "elapsed";
+}) {
+  if (!active || !payload || payload.length === 0) return null;
+  const sorted = [...payload]
+    .filter(
+      (item): item is { dataKey?: unknown; value: number; color?: string } =>
+        typeof item.value === "number" && Number.isFinite(item.value),
+    )
+    .sort((a, b) => b.value - a.value);
+  if (sorted.length === 0) return null;
+
+  return (
+    <div className="rounded-md border bg-popover px-2.5 py-2 text-xs text-popover-foreground shadow-md">
+      <p className="mb-1 font-semibold tabular-nums">
+        {axisMode === "date"
+          ? formatDate(Number(label))
+          : `경과 ${Math.round(Number(label))}일`}
+      </p>
+      <ul className="space-y-1">
+        {sorted.map((item) => (
+          <li
+            key={String(item.dataKey)}
+            className="flex items-center justify-between gap-3"
+          >
+            <span
+              className="inline-block size-2.5 shrink-0 rounded-full"
+              style={{ backgroundColor: item.color ?? "var(--foreground)" }}
+            />
+            <span className="tabular-nums font-medium">
+              {formatSignedPct(item.value)}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function EquityOverlayChart({
   model,
   equitySeries,
@@ -922,22 +1247,14 @@ function EquityOverlayChart({
               domain={["auto", "auto"]}
             />
             <Tooltip
-              {...chartTooltipProps}
-              separator=": "
-              labelFormatter={(v) =>
-                axisMode === "date"
-                  ? formatDate(Number(v))
-                  : `경과 ${Math.round(Number(v))}일`
-              }
-              itemSorter={(item) =>
-                typeof item.value === "number" && Number.isFinite(item.value)
-                  ? -item.value
-                  : Infinity
-              }
-              formatter={(value, name) => [
-                formatSignedPct(Number(value)),
-                String(name),
-              ]}
+              content={({ active, label, payload }) => (
+                <EquitySwatchTooltip
+                  active={active}
+                  label={label}
+                  payload={payload}
+                  axisMode={axisMode}
+                />
+              )}
             />
             {model.columns.map((col, index) => {
               const color = columnColor(index);
@@ -948,7 +1265,6 @@ function EquityOverlayChart({
                   key={col.id}
                   type="monotone"
                   dataKey={col.id}
-                  name={`${shortDateTime(col.createdAtMs)} (${columnTag(col)})`}
                   stroke={color}
                   strokeWidth={isHighlighted ? 3 : col.isAnchor ? 2.4 : 1.8}
                   strokeOpacity={isHighlighted ? 1 : isDimmed ? 0.25 : 0.9}
@@ -982,8 +1298,8 @@ export function BacktestCompareVisualizations({
   onHighlight: (id: string | null) => void;
 }) {
   return (
-    <Card>
-      <Tabs defaultValue="flow">
+    <Card onMouseLeave={() => onHighlight(null)}>
+      <Tabs defaultValue="flow" onValueChange={() => onHighlight(null)}>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <CardTitle className="text-base">비교 시각화</CardTitle>
@@ -1004,7 +1320,11 @@ export function BacktestCompareVisualizations({
           </TabsList>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="flex flex-wrap gap-2" aria-label="비교 실행 범례">
+          <div
+            className="flex flex-wrap gap-2"
+            aria-label="비교 실행 범례"
+            onMouseLeave={() => onHighlight(null)}
+          >
             {model.columns.map((col, index) => {
               const color = columnColor(index);
               const isHighlighted = highlightedId === col.id;
@@ -1019,7 +1339,7 @@ export function BacktestCompareVisualizations({
                     onHighlight(highlightedId === col.id ? null : col.id)
                   }
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-opacity",
+                    "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs",
                     col.isAnchor
                       ? "border-foreground bg-muted/60 font-semibold"
                       : "bg-card hover:bg-muted/40",
