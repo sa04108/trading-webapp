@@ -236,15 +236,26 @@ test("기준 결과 1건으로 진입하면 유사 결과를 불러오고 플로
   await expect(page.getByRole("button", { name: "유사도 측정 근거" })).toBeVisible();
   await expect(page.getByRole("img", { name: "설정에서 성과로 이어지는 평행 좌표 플로우 차트" })).toBeVisible();
 
-  // 범례 호버 시 차이 항목 열이 강조되고, 마우스를 떼면 즉시 노란색 배경으로 복귀해야 한다.
+  // 범례 칩·플로우 선 호버/클릭 시 하단 비교 표의 Y 위치가 움직이지 않고, 해제 시 즉시 노란색 배경으로 복귀해야 한다.
+  const table = page.getByRole("table", { name: "백테스트 파라미터 비교" });
+  const beforeTableY = (await table.boundingBox())!.y;
   const diffCell = page.locator('tr[data-diff-row="true"] td').nth(2);
   await expect(diffCell).toHaveClass(/bg-amber-500\/10/);
   const simChip = page.getByRole("button", { name: /유사 94%/ });
   await simChip.hover();
   await expect(diffCell).toHaveClass(/bg-primary\/10/);
+  expect(Math.abs((await table.boundingBox())!.y - beforeTableY)).toBeLessThanOrEqual(1);
   await page.mouse.move(1, 1);
   await expect(diffCell).toHaveClass(/bg-amber-500\/10/);
   await expect(diffCell).not.toHaveClass(/bg-primary\/10/);
+  expect(Math.abs((await table.boundingBox())!.y - beforeTableY)).toBeLessThanOrEqual(1);
+
+  // 클릭 토글(모바일 터치 포함) 시에도 하단 비교 표가 흔들리지 않는다.
+  await simChip.click();
+  await expect(diffCell).toHaveClass(/bg-primary\/10/);
+  expect(Math.abs((await table.boundingBox())!.y - beforeTableY)).toBeLessThanOrEqual(1);
+  await simChip.click();
+  await expect(diffCell).toHaveClass(/bg-amber-500\/10/);
 
   await page.getByRole("tab", { name: "성과 도형" }).click();
   await expect(page.getByRole("img", { name: "성과 균형 레이더 도형 차트" })).toBeVisible();

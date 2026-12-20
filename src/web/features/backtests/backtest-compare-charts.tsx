@@ -171,11 +171,13 @@ function buildFlowAxes(model: CompareTableModel): FlowAxis[] {
 function ParallelFlowChart({
   model,
   highlightedId,
-  onHighlight,
+  onHover,
+  onTogglePin,
 }: {
   model: CompareTableModel;
   highlightedId: string | null;
-  onHighlight: (id: string | null) => void;
+  onHover: (id: string | null) => void;
+  onTogglePin: (id: string) => void;
 }) {
   const axes = useMemo(() => buildFlowAxes(model), [model]);
   const settingAxes = axes.filter((a) => a.group === "setting");
@@ -225,7 +227,7 @@ function ParallelFlowChart({
           role="img"
           aria-label="설정에서 성과로 이어지는 평행 좌표 플로우 차트"
           className="block h-auto w-full min-w-[520px]"
-          onMouseLeave={() => onHighlight(null)}
+          onMouseLeave={() => onHover(null)}
         >
           {settingAxes.length > 0 ? (
             <>
@@ -377,11 +379,13 @@ function ParallelFlowChart({
               <g
                 key={column.id}
                 className="cursor-pointer"
-                onMouseEnter={() => onHighlight(column.id)}
-                onMouseLeave={() => onHighlight(null)}
-                onClick={() =>
-                  onHighlight(highlightedId === column.id ? null : column.id)
-                }
+                onPointerEnter={(event) => {
+                  if (event.pointerType === "mouse") onHover(column.id);
+                }}
+                onPointerLeave={(event) => {
+                  if (event.pointerType === "mouse") onHover(null);
+                }}
+                onClick={() => onTogglePin(column.id)}
               >
                 <path d={d} fill="none" stroke="transparent" strokeWidth={14} />
                 <path
@@ -410,26 +414,29 @@ function ParallelFlowChart({
         </svg>
       </div>
 
-      {activeColumn && activeColumnIndex >= 0 ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs">
-          <span className="inline-flex items-center gap-1.5 font-semibold">
-            <span
-              className="inline-block size-2.5 rounded-full"
-              style={{ backgroundColor: columnColor(activeColumnIndex) }}
-            />
-            {columnTag(activeColumn)}
+      {/* 호버·클릭 여부에 관계없이 높이를 고정해 하단 비교 표가 위아래로 흔들리지 않게 한다. */}
+      <div className="flex h-9 items-center justify-between gap-3 overflow-x-auto whitespace-nowrap rounded-md border bg-muted/40 px-3 text-xs">
+        {activeColumn && activeColumnIndex >= 0 ? (
+          <>
+            <span className="inline-flex shrink-0 items-center gap-1.5 font-semibold">
+              <span
+                className="inline-block size-2.5 rounded-full"
+                style={{ backgroundColor: columnColor(activeColumnIndex) }}
+              />
+              {columnTag(activeColumn)}
+            </span>
+            <span className="tabular-nums text-muted-foreground">
+              {axes
+                .map((ax) => `${ax.label} ${ax.displayValues[activeColumnIndex] ?? "—"}`)
+                .join(" · ")}
+            </span>
+          </>
+        ) : (
+          <span className="text-muted-foreground">
+            선이나 상단 실행 칩을 가리키거나 누르면 해당 경로와 아래 표 열이 강조됩니다.
           </span>
-          <span className="tabular-nums text-muted-foreground">
-            {axes
-              .map((ax) => `${ax.label} ${ax.displayValues[activeColumnIndex] ?? "—"}`)
-              .join(" · ")}
-          </span>
-        </div>
-      ) : (
-        <p className="text-xs text-muted-foreground">
-          선이나 상단 실행 칩을 가리키거나 누르면 해당 경로와 아래 표의 열이 함께 강조됩니다.
-        </p>
-      )}
+        )}
+      </div>
     </div>
   );
 }
@@ -680,11 +687,13 @@ function NativeRadarChart({
 function NativeReturnMddScatter({
   model,
   highlightedId,
-  onHighlight,
+  onHover,
+  onTogglePin,
 }: {
   model: CompareTableModel;
   highlightedId: string | null;
-  onHighlight: (id: string | null) => void;
+  onHover: (id: string | null) => void;
+  onTogglePin: (id: string) => void;
 }) {
   const points = useMemo(
     () =>
@@ -748,7 +757,7 @@ function NativeReturnMddScatter({
   return (
     <div
       className="relative rounded-lg border bg-muted/20 p-3"
-      onMouseLeave={() => onHighlight(null)}
+      onMouseLeave={() => onHover(null)}
     >
       <p className="mb-1 text-xs font-semibold text-muted-foreground">
         수익률 vs MDD (우상단일수록 고수익·저낙폭 · 원 크기 = Sharpe)
@@ -758,7 +767,7 @@ function NativeReturnMddScatter({
         role="img"
         aria-label="수익률 대 MDD 산점도 차트"
         className="block h-60 w-full"
-        onMouseLeave={() => onHighlight(null)}
+        onMouseLeave={() => onHover(null)}
       >
         {yTicks.map((v, idx) => (
           <g key={idx}>
@@ -830,11 +839,13 @@ function NativeReturnMddScatter({
             <g
               key={p.col.id}
               className="cursor-pointer"
-              onMouseEnter={() => onHighlight(p.col.id)}
-              onMouseLeave={() => onHighlight(null)}
-              onClick={() =>
-                onHighlight(highlightedId === p.col.id ? null : p.col.id)
-              }
+              onPointerEnter={(event) => {
+                if (event.pointerType === "mouse") onHover(p.col.id);
+              }}
+              onPointerLeave={(event) => {
+                if (event.pointerType === "mouse") onHover(null);
+              }}
+              onClick={() => onTogglePin(p.col.id)}
             >
               <circle cx={cx} cy={cy} r={Math.max(r + 6, 14)} fill="transparent" />
               <circle
@@ -901,12 +912,14 @@ function PerformanceShapeCharts({
   model,
   mode,
   highlightedId,
-  onHighlight,
+  onHover,
+  onTogglePin,
 }: {
   model: CompareTableModel;
   mode: CompareMode;
   highlightedId: string | null;
-  onHighlight: (id: string | null) => void;
+  onHover: (id: string | null) => void;
+  onTogglePin: (id: string) => void;
 }) {
   const bestSharpe = useMemo(() => {
     let best: { col: CompareColumn; index: number } | null = null;
@@ -954,12 +967,13 @@ function PerformanceShapeCharts({
           model={model}
           mode={mode}
           highlightedId={highlightedId}
-          onHighlight={onHighlight}
+          onHighlight={onHover}
         />
         <NativeReturnMddScatter
           model={model}
           highlightedId={highlightedId}
-          onHighlight={onHighlight}
+          onHover={onHover}
+          onTogglePin={onTogglePin}
         />
       </div>
 
@@ -1297,9 +1311,34 @@ export function BacktestCompareVisualizations({
   highlightedId: string | null;
   onHighlight: (id: string | null) => void;
 }) {
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [pinnedId, setPinnedId] = useState<string | null>(null);
+
+  const handleHover = (id: string | null) => {
+    setHoveredId(id);
+    onHighlight(id ?? pinnedId);
+  };
+  const handleTogglePin = (id: string) => {
+    const nextPinned = pinnedId === id ? null : id;
+    setPinnedId(nextPinned);
+    // 클릭으로 고정 해제할 때는 현재 hover 상태도 함께 비워 즉시 원래 배경으로 돌아가게 한다.
+    if (nextPinned === null) {
+      setHoveredId(null);
+      onHighlight(null);
+    } else {
+      onHighlight(nextPinned);
+    }
+  };
+  const clearAll = () => {
+    setHoveredId(null);
+    setPinnedId(null);
+    onHighlight(null);
+  };
+  const effectiveHighlight = hoveredId ?? pinnedId ?? highlightedId;
+
   return (
-    <Card onMouseLeave={() => onHighlight(null)}>
-      <Tabs defaultValue="flow" onValueChange={() => onHighlight(null)}>
+    <Card onMouseLeave={() => handleHover(null)}>
+      <Tabs defaultValue="flow" onValueChange={clearAll}>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <CardTitle className="text-base">비교 시각화</CardTitle>
@@ -1323,21 +1362,23 @@ export function BacktestCompareVisualizations({
           <div
             className="flex flex-wrap gap-2"
             aria-label="비교 실행 범례"
-            onMouseLeave={() => onHighlight(null)}
+            onMouseLeave={() => handleHover(null)}
           >
             {model.columns.map((col, index) => {
               const color = columnColor(index);
-              const isHighlighted = highlightedId === col.id;
-              const isDimmed = highlightedId !== null && !isHighlighted;
+              const isHighlighted = effectiveHighlight === col.id;
+              const isDimmed = effectiveHighlight !== null && !isHighlighted;
               return (
                 <button
                   key={col.id}
                   type="button"
-                  onMouseEnter={() => onHighlight(col.id)}
-                  onMouseLeave={() => onHighlight(null)}
-                  onClick={() =>
-                    onHighlight(highlightedId === col.id ? null : col.id)
-                  }
+                  onPointerEnter={(event) => {
+                    if (event.pointerType === "mouse") handleHover(col.id);
+                  }}
+                  onPointerLeave={(event) => {
+                    if (event.pointerType === "mouse") handleHover(null);
+                  }}
+                  onClick={() => handleTogglePin(col.id)}
                   className={cn(
                     "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs",
                     col.isAnchor
@@ -1380,16 +1421,18 @@ export function BacktestCompareVisualizations({
           <TabsContent value="flow" className="mt-0">
             <ParallelFlowChart
               model={model}
-              highlightedId={highlightedId}
-              onHighlight={onHighlight}
+              highlightedId={effectiveHighlight}
+              onHover={handleHover}
+              onTogglePin={handleTogglePin}
             />
           </TabsContent>
           <TabsContent value="shape" className="mt-0">
             <PerformanceShapeCharts
               model={model}
               mode={mode}
-              highlightedId={highlightedId}
-              onHighlight={onHighlight}
+              highlightedId={effectiveHighlight}
+              onHover={handleHover}
+              onTogglePin={handleTogglePin}
             />
           </TabsContent>
           <TabsContent value="equity" className="mt-0">
@@ -1397,7 +1440,7 @@ export function BacktestCompareVisualizations({
               model={model}
               equitySeries={equitySeries}
               seriesLoading={seriesLoading}
-              highlightedId={highlightedId}
+              highlightedId={effectiveHighlight}
             />
           </TabsContent>
         </CardContent>
