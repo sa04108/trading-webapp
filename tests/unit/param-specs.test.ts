@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { StrategyRegistry } from '../../src/runtime/modules/strategy/application/strategy-registry.js';
+import { CRYPTO_RISK_FIELDS, CRYPTO_STRATEGIES } from '../../src/shared/crypto-strategies.js';
+import { getCryptoParamHelp } from '../../src/web/features/backtests/help-catalog.js';
 import {
   extractNumberParams,
   extractStrategyParams,
@@ -90,15 +92,19 @@ describe('extractStrategyParams / extractNumberParams', () => {
     ]);
   });
 
-  it('등록된 모든 전략 스키마의 모든 파라미터가 누락 없이 추출된다', () => {
+  it('등록된 모든 일봉·코인 전략과 모든 파라미터가 툴팁 설명을 누락 없이 제공한다', () => {
     const registry = new StrategyRegistry();
     for (const summary of registry.list()) {
+      expect(summary.description.trim().length, summary.id).toBeGreaterThan(0);
       const schema = registry.getParameterJsonSchema(summary.id) as {
         properties?: Record<string, unknown>;
       };
       const expectedKeys = Object.keys(schema.properties ?? {});
-      const extractedKeys = extractStrategyParams(schema).map((s) => s.key);
-      expect(extractedKeys, summary.id).toEqual(expectedKeys);
+      const extracted = extractStrategyParams(schema);
+      expect(extracted.map((s) => s.key), summary.id).toEqual(expectedKeys);
+      for (const spec of extracted) {
+        expect(spec.help?.trim().length ?? 0, `${summary.id}.${spec.key}`).toBeGreaterThan(0);
+      }
     }
     const momentum = extractStrategyParams(
       registry.getParameterJsonSchema('cross-sectional-momentum') ?? undefined,
@@ -108,6 +114,15 @@ describe('extractStrategyParams / extractNumberParams', () => {
       label: '절대 모멘텀 필터',
       defaultValue: true,
     });
+
+    for (const strategy of CRYPTO_STRATEGIES) {
+      expect(strategy.description.trim().length, strategy.id).toBeGreaterThan(0);
+      for (const field of [...strategy.fields, ...CRYPTO_RISK_FIELDS]) {
+        const help = getCryptoParamHelp(strategy.id, field.key);
+        expect(help?.description.trim().length ?? 0, `${strategy.id}.${field.key}`).toBeGreaterThan(0);
+        expect(help?.meta, `${strategy.id}.${field.key}`).toContain(field.key);
+      }
+    }
   });
 
   it('title 이 없으면 라벨은 원본 키로 폴백한다', () => {

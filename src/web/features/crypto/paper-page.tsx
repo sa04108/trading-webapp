@@ -57,6 +57,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { CryptoParamHint, CryptoStrategyHint, SettingHint } from "../backtests/param-hint";
 import { PaperNavigation } from "./paper-navigation";
 
 const money = (value: number | null | undefined) =>
@@ -741,7 +742,10 @@ export function CryptoPaperPage() {
                 <div className="space-y-3">
                   <h3 className="font-semibold">1. 전략 및 파라미터</h3>
                   <div className="space-y-1.5">
-                    <Label htmlFor="crypto-paper-strategy">코인 전략</Label>
+                    <div className="flex items-center gap-1">
+                      <Label htmlFor="crypto-paper-strategy">코인 전략</Label>
+                      <CryptoStrategyHint strategyId={draft.strategyId} />
+                    </div>
                     <Select
                       disabled={fieldsDisabled || !canChangeTarget}
                       value={draft.strategyId}
@@ -785,7 +789,14 @@ export function CryptoPaperPage() {
                   <div className="grid gap-3 sm:grid-cols-2">
                     {draftStrategy.fields.map((field) => (
                       <div key={field.key} className="space-y-1">
-                        <Label htmlFor={`crypto-param-${field.key}`}>{field.label}</Label>
+                        <div className="flex items-center gap-1">
+                          <Label htmlFor={`crypto-param-${field.key}`}>{field.label}</Label>
+                          <CryptoParamHint
+                            strategyId={draft.strategyId}
+                            paramKey={field.key}
+                            label={field.label}
+                          />
+                        </div>
                         <Input
                           id={`crypto-param-${field.key}`}
                           type="number"
@@ -866,7 +877,10 @@ export function CryptoPaperPage() {
               <section className="min-w-0 space-y-4 border-t pt-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-8">
                 <h3 className="font-semibold">3. 자금 · 체결 및 리스크</h3>
                 <div className="space-y-1.5">
-                  <Label htmlFor="crypto-initial-cash">초기 모의자금 (원)</Label>
+                  <div className="flex items-center gap-1">
+                    <Label htmlFor="crypto-initial-cash">초기 모의자금 (원)</Label>
+                    <SettingHint settingKey="cryptoInitialCash" label="초기 모의자금" />
+                  </div>
                   <Input
                     id="crypto-initial-cash"
                     type="number"
@@ -888,7 +902,14 @@ export function CryptoPaperPage() {
                 <div className="grid gap-3 sm:grid-cols-2">
                   {CRYPTO_RISK_FIELDS.map((field) => (
                     <div key={field.key} className="space-y-1">
-                      <Label htmlFor={`crypto-risk-${field.key}`}>{field.label}</Label>
+                      <div className="flex items-center gap-1">
+                        <Label htmlFor={`crypto-risk-${field.key}`}>{field.label}</Label>
+                        <CryptoParamHint
+                          strategyId={draft.strategyId}
+                          paramKey={field.key}
+                          label={field.label}
+                        />
+                      </div>
                       <Input
                         id={`crypto-risk-${field.key}`}
                         type="number"
@@ -907,7 +928,10 @@ export function CryptoPaperPage() {
                 </div>
                 <div className="grid gap-3 border-t pt-4 sm:grid-cols-3">
                   <div className="space-y-1">
-                    <Label htmlFor="crypto-exec-fee">수수료 (bps)</Label>
+                    <div className="flex items-center gap-1">
+                      <Label htmlFor="crypto-exec-fee">수수료 (bps)</Label>
+                      <SettingHint settingKey="cryptoFeeBps" label="수수료" />
+                    </div>
                     <Input
                       id="crypto-exec-fee"
                       type="number"
@@ -919,7 +943,10 @@ export function CryptoPaperPage() {
                     />
                   </div>
                   <div className="space-y-1">
-                    <Label htmlFor="crypto-exec-slip">슬리피지 (bps)</Label>
+                    <div className="flex items-center gap-1">
+                      <Label htmlFor="crypto-exec-slip">슬리피지 (bps)</Label>
+                      <SettingHint settingKey="cryptoSlippageBps" label="슬리피지" />
+                    </div>
                     <Input
                       id="crypto-exec-slip"
                       type="number"
@@ -931,7 +958,10 @@ export function CryptoPaperPage() {
                     />
                   </div>
                   <div className="space-y-1">
-                    <Label htmlFor="crypto-exec-part">최대 참여율 (%)</Label>
+                    <div className="flex items-center gap-1">
+                      <Label htmlFor="crypto-exec-part">최대 참여율 (%)</Label>
+                      <SettingHint settingKey="cryptoMaxParticipationPct" label="최대 참여율" />
+                    </div>
                     <Input
                       id="crypto-exec-part"
                       type="number"

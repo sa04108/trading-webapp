@@ -51,6 +51,8 @@ import {
 } from "@shared/schemas/trading";
 import type { RebalanceInterval } from "@shared/schemas/universe-rule";
 import { DEFAULT_UNIVERSE_MARKETS } from "@shared/universe-markets";
+import { ParamHint, SettingHint, StrategyHint } from "../backtests/param-hint";
+import { extractStrategyParams } from "../backtests/param-specs";
 import { UniverseStageEditor } from "../backtests/universe-stage-editor";
 import { formatUniverseRuleSummary } from "../backtests/universe-summary";
 import { PaperNavigation } from "../crypto/paper-navigation";
@@ -191,83 +193,89 @@ function ParameterFields({
   onChange: (v: Record<string, unknown>) => void;
   disabled?: boolean;
 }) {
+  const specByKey = new Map(
+    extractStrategyParams(artifact?.parameterSchema).map((spec) => [spec.key, spec]),
+  );
   return (
     <div className="grid gap-3 sm:grid-cols-2">
-      {Object.entries(properties(artifact)).map(([key, spec]) => (
-        <div className="space-y-1" key={key}>
-          <Label htmlFor={`param-${key}`}>{spec.title ?? key}</Label>
-          {Array.isArray(spec.enum) && spec.enum.length > 0 ? (
-            <Select
-              disabled={disabled}
-              value={value[key] === undefined ? "" : String(value[key])}
-              onValueChange={(next) => {
-                const matched = spec.enum!.find((option) => String(option) === next);
-                onChange({ ...value, [key]: matched });
-              }}
-            >
-              <SelectTrigger id={`param-${key}`} className="w-full">
-                <SelectValue placeholder="선택하세요" />
-              </SelectTrigger>
-              <SelectContent>
-                {spec.enum.map((option) => {
-                  const optionValue = String(option);
-                  return (
-                    <SelectItem key={optionValue} value={optionValue}>
-                      {typeof option === "boolean" ? (option ? "사용" : "사용 안 함") : optionValue}
-                    </SelectItem>
-                  );
-                })}
-              </SelectContent>
-            </Select>
-          ) : spec.type === "boolean" ? (
-            <div className="flex h-9 items-center gap-2 rounded-md border border-input px-3">
-              <Checkbox
+      {Object.entries(properties(artifact)).map(([key, spec]) => {
+        const paramSpec = specByKey.get(key);
+        return (
+          <div className="space-y-1" key={key}>
+            <div className="flex items-center gap-1">
+              <Label htmlFor={`param-${key}`}>{spec.title ?? key}</Label>
+              {paramSpec ? <ParamHint spec={paramSpec} /> : null}
+            </div>
+            {Array.isArray(spec.enum) && spec.enum.length > 0 ? (
+              <Select
+                disabled={disabled}
+                value={value[key] === undefined ? "" : String(value[key])}
+                onValueChange={(next) => {
+                  const matched = spec.enum!.find((option) => String(option) === next);
+                  onChange({ ...value, [key]: matched });
+                }}
+              >
+                <SelectTrigger id={`param-${key}`} className="w-full">
+                  <SelectValue placeholder="선택하세요" />
+                </SelectTrigger>
+                <SelectContent>
+                  {spec.enum.map((option) => {
+                    const optionValue = String(option);
+                    return (
+                      <SelectItem key={optionValue} value={optionValue}>
+                        {typeof option === "boolean" ? (option ? "사용" : "사용 안 함") : optionValue}
+                      </SelectItem>
+                    );
+                  })}
+                </SelectContent>
+              </Select>
+            ) : spec.type === "boolean" ? (
+              <div className="flex h-9 items-center gap-2 rounded-md border border-input px-3">
+                <Checkbox
+                  disabled={disabled}
+                  id={`param-${key}`}
+                  checked={value[key] === true}
+                  onCheckedChange={(checked) => onChange({ ...value, [key]: checked === true })}
+                />
+                <label htmlFor={`param-${key}`} className="cursor-pointer select-none text-sm">
+                  {value[key] === true ? "사용" : "사용 안 함"}
+                </label>
+              </div>
+            ) : spec.type === "string" ? (
+              <Input
                 disabled={disabled}
                 id={`param-${key}`}
-                checked={value[key] === true}
-                onCheckedChange={(checked) => onChange({ ...value, [key]: checked === true })}
+                type="text"
+                value={typeof value[key] === "string" ? value[key] : ""}
+                onChange={(e) =>
+                  onChange({
+                    ...value,
+                    [key]: e.target.value === "" ? undefined : e.target.value,
+                  })
+                }
               />
-              <label htmlFor={`param-${key}`} className="cursor-pointer select-none text-sm">
-                {value[key] === true ? "사용" : "사용 안 함"}
-              </label>
-            </div>
-          ) : spec.type === "string" ? (
-            <Input
-              disabled={disabled}
-              id={`param-${key}`}
-              type="text"
-              value={typeof value[key] === "string" ? value[key] : ""}
-              onChange={(e) =>
-                onChange({
-                  ...value,
-                  [key]: e.target.value === "" ? undefined : e.target.value,
-                })
-              }
-            />
-          ) : (
-            <Input
-              disabled={disabled}
-              id={`param-${key}`}
-              type="number"
-              step={spec.type === "integer" ? 1 : "any"}
-              value={
-                typeof value[key] === "number" && Number.isFinite(value[key])
-                  ? String(value[key])
-                  : ""
-              }
-              onChange={(e) =>
-                onChange({
-                  ...value,
-                  [key]: e.target.value === "" ? undefined : Number(e.target.value),
-                })
-              }
-            />
-          )}
-          {spec.description ? (
-            <p className="text-xs text-muted-foreground">{spec.description}</p>
-          ) : null}
-        </div>
-      ))}
+            ) : (
+              <Input
+                disabled={disabled}
+                id={`param-${key}`}
+                type="number"
+                step={spec.type === "integer" ? 1 : "any"}
+                value={
+                  typeof value[key] === "number" && Number.isFinite(value[key])
+                    ? String(value[key])
+                    : ""
+                }
+                onChange={(e) =>
+                  onChange({
+                    ...value,
+                    [key]: e.target.value === "" ? undefined : Number(e.target.value),
+                  })
+                }
+              />
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -1028,7 +1036,12 @@ function TradingSession({
                   <div className="space-y-3">
                     <h3 className="font-semibold">1. 전략 및 파라미터</h3>
                     <div className="space-y-2">
-                      <Label htmlFor="trading-strategy">전략 및 버전</Label>
+                      <div className="flex items-center gap-1">
+                        <Label htmlFor="trading-strategy">전략 및 버전</Label>
+                        {artifact ? (
+                          <StrategyHint name={artifact.name} description={artifact.description} />
+                        ) : null}
+                      </div>
                       {!canChangeTarget ? (
                         <p className="break-all text-sm">
                           {artifact
@@ -1123,7 +1136,10 @@ function TradingSession({
                       )}
                     </div>
                     <div className="space-y-2">
-                      <Label htmlFor="trading-rebalance-value">리밸런스 주기</Label>
+                      <div className="flex items-center gap-1">
+                        <Label htmlFor="trading-rebalance-value">리밸런스 주기</Label>
+                        <SettingHint settingKey="rebalanceInterval" label="리밸런스 주기" />
+                      </div>
                       <div className="flex gap-2">
                         <Input
                           id="trading-rebalance-value"
@@ -1179,7 +1195,10 @@ function TradingSession({
                 <section className="min-w-0 space-y-4 border-t pt-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-8">
                   <h3 className="font-semibold">3. 자금 · 체결 및 리스크</h3>
                   <div className="space-y-2">
-                    <Label htmlFor="initialCashKrw">초기 모의자금 (원)</Label>
+                    <div className="flex items-center gap-1">
+                      <Label htmlFor="initialCashKrw">초기 모의자금 (원)</Label>
+                      <SettingHint settingKey="initialCashKrw" label="초기 모의자금" />
+                    </div>
                     <Input
                       id="initialCashKrw"
                       type="number"
@@ -1205,7 +1224,10 @@ function TradingSession({
                   <div className="grid gap-3 sm:grid-cols-2">
                     {numericFields.map(([key, label]) => (
                       <div className="min-w-0 space-y-2" key={key}>
-                        <Label htmlFor={key}>{label}</Label>
+                        <div className="flex items-center gap-1">
+                          <Label htmlFor={key}>{label}</Label>
+                          <SettingHint settingKey={key} label={label} />
+                        </div>
                         <Input
                           id={key}
                           type="number"

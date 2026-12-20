@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 /** 주식 일봉·코인 백테스트 결과 화면의 공통 헤더(제목·상태·액션·실행 요약). */
 export function ResultHeader({
   title,
+  titleHint,
   status,
   running,
   tradingAction,
@@ -12,6 +13,7 @@ export function ResultHeader({
   metaClassName,
 }: {
   title: string;
+  titleHint?: ReactNode;
   status?: ReactNode;
   running: boolean;
   tradingAction?: ReactNode;
@@ -22,7 +24,10 @@ export function ResultHeader({
   return (
     <header className="min-w-0 space-y-2">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-lg font-semibold">{title}</h2>
+        <div className="inline-flex items-center gap-1.5">
+          <h2 className="text-lg font-semibold">{title}</h2>
+          {titleHint}
+        </div>
         {status}
         {tradingAction}
         <div
