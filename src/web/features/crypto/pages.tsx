@@ -75,6 +75,7 @@ import { ResultEquityCard } from "../backtests/result-equity-card";
 import { ResultHeader } from "../backtests/result-header";
 import { ResultMetricCards } from "../backtests/result-metric-cards";
 import { useHistoryQueries } from "../backtests/use-history-queries";
+import { CryptoParamHint, CryptoStrategyHint, SettingHint } from "../backtests/param-hint";
 import { CryptoDeleteDialog } from "./crypto-delete-dialog";
 import { CryptoReproductionInfo } from "./crypto-reproduction-info";
 import { CryptoTradesSection } from "./crypto-trades-section";
@@ -122,12 +123,23 @@ function ErrorAlert({ error }: { error: unknown }) {
   ) : null;
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+function Field({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint?: React.ReactNode;
+  children: React.ReactNode;
+}) {
   return (
-    <label className="grid gap-1 text-sm">
-      {label}
+    <div className="grid gap-1 text-sm">
+      <div className="flex items-center gap-1">
+        <span>{label}</span>
+        {hint}
+      </div>
       {children}
-    </label>
+    </div>
   );
 }
 
@@ -587,9 +599,11 @@ function CryptoNewEditor({
     update: (n: number) => void,
     step = "1",
     bounds?: { min: number; max?: number },
+    hint?: React.ReactNode,
   ) => (
-    <Field label={label}>
+    <Field label={label} hint={hint}>
       <Input
+        aria-label={label}
         type="number"
         step={step}
         min={bounds?.min}
@@ -631,7 +645,7 @@ function CryptoNewEditor({
       }
       strategySection={
         <>
-          <Field label="코인 전략">
+          <Field label="코인 전략" hint={<CryptoStrategyHint strategyId={request.strategyId} />}>
             <Select
               value={request.strategyId}
               onValueChange={(value) => {
@@ -685,6 +699,11 @@ function CryptoNewEditor({
                   (n) => setParam(field.key, n),
                   String(field.step ?? 1),
                   { min: field.min, max: field.max },
+                  <CryptoParamHint
+                    strategyId={request.strategyId}
+                    paramKey={field.key}
+                    label={field.label}
+                  />,
                 )}
               </div>
             ))}
@@ -694,7 +713,7 @@ function CryptoNewEditor({
       targetSection={
         <>
           <div className="space-y-3">
-            <Field label="실행 모드">
+            <Field label="실행 모드" hint={<SettingHint settingKey="cryptoMode" label="실행 모드" />}>
               <div className="flex flex-wrap gap-2">
                 <Button
                   type="button"
@@ -746,6 +765,7 @@ function CryptoNewEditor({
                   (n) => setRequest((prev) => ({ ...prev, maxPositions: n })),
                   "1",
                   { min: 1, max: 20 },
+                  <SettingHint settingKey="cryptoMaxPositions" label="최대 동시 보유 종목 수" />,
                 )}
                 {numberField(
                   "종목당 최대 비중 (%)",
@@ -753,6 +773,7 @@ function CryptoNewEditor({
                   (n) => setRequest((prev) => ({ ...prev, maxPositionWeightPct: n })),
                   "1",
                   { min: 5, max: 100 },
+                  <SettingHint settingKey="cryptoMaxPositionWeightPct" label="종목당 최대 비중" />,
                 )}
               </div>
             ) : null}
@@ -941,6 +962,7 @@ function CryptoNewEditor({
               (n) => setRequest((prev) => ({ ...prev, initialCash: n })),
               "100000",
               { min: 10_000, max: 1e15 },
+              <SettingHint settingKey="cryptoInitialCash" label="초기 자금" />,
             )}
             {CRYPTO_RISK_FIELDS.map((field) => (
               <div key={field.key}>
@@ -952,6 +974,11 @@ function CryptoNewEditor({
                   (n) => setParam(field.key, n),
                   String(field.step ?? 1),
                   { min: field.min, max: field.max },
+                  <CryptoParamHint
+                    strategyId={request.strategyId}
+                    paramKey={field.key}
+                    label={field.label}
+                  />,
                 )}
               </div>
             ))}
@@ -971,6 +998,7 @@ function CryptoNewEditor({
                 (n) => setExecution("feeBps", n),
                 "0.5",
                 { min: 0, max: 500 },
+                <SettingHint settingKey="cryptoFeeBps" label="수수료" />,
               )}
               {numberField(
                 "슬리피지 (bps)",
@@ -978,6 +1006,7 @@ function CryptoNewEditor({
                 (n) => setExecution("slippageBps", n),
                 "0.5",
                 { min: 0, max: 500 },
+                <SettingHint settingKey="cryptoSlippageBps" label="슬리피지" />,
               )}
               {numberField(
                 "최대 거래대금 참여율 (%)",
@@ -985,6 +1014,7 @@ function CryptoNewEditor({
                 (n) => setExecution("maxParticipationPct", n),
                 "1",
                 { min: 0.5, max: 100 },
+                <SettingHint settingKey="cryptoMaxParticipationPct" label="최대 거래대금 참여율" />,
               )}
             </div>
           </div>
@@ -1126,6 +1156,7 @@ function CryptoBacktestDetail({ id }: { id: string }) {
         <>
           <ResultHeader
             title={getCryptoStrategy(run.request.strategyId).name}
+            titleHint={<CryptoStrategyHint strategyId={run.request.strategyId} />}
             status={
               run.status !== "COMPLETED" ? (
                 <span className="text-sm text-muted-foreground">

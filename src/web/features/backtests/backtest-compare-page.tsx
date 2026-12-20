@@ -34,10 +34,20 @@ import {
   compareListPath,
   parseCompareIds,
   type CompareMode,
+  type CompareSettingRow,
   type CompareSimilarityMap,
   type CompareTableModel,
 } from "./backtest-compare-model";
+import type { SettingHelpKey } from "./help-catalog";
 import { MAX_COMPARE_COUNT, MIN_COMPARE_COUNT } from "./history-editing";
+import {
+  CryptoParamHint,
+  CryptoStrategyHint,
+  ParamHint,
+  SettingHint,
+  StrategyHint,
+} from "./param-hint";
+import { extractStrategyParams } from "./param-specs";
 import type { SeriesPoint } from "./types";
 
 function shortDateTime(tsMs: number): string {
@@ -108,10 +118,12 @@ function CompareTableView({
   model,
   highlightedId,
   onRemove,
+  renderRowHint,
 }: {
   model: CompareTableModel;
   highlightedId?: string | null;
   onRemove?: (id: string) => void;
+  renderRowHint?: (row: CompareSettingRow) => React.ReactNode;
 }) {
   const colSpan = model.columns.length + 1;
   const removable = Boolean(onRemove) && model.columns.length > 2;
@@ -207,7 +219,10 @@ function CompareTableView({
                 className="hover:bg-amber-500/15 dark:hover:bg-amber-400/15"
               >
                 <TableCell className="sticky left-0 z-10 border-r bg-card font-semibold text-foreground">
-                  {row.label}
+                  <span className="inline-flex items-center gap-1">
+                    {row.label}
+                    {renderRowHint?.(row)}
+                  </span>
                 </TableCell>
                 {row.values.map((value, index) => {
                   const colId = model.columns[index]?.id;
@@ -260,7 +275,10 @@ function CompareTableView({
           {model.sameRows.map((row) => (
             <TableRow key={row.key}>
               <TableCell className="sticky left-0 z-10 border-r bg-card text-muted-foreground">
-                {row.label}
+                <span className="inline-flex items-center gap-1">
+                  {row.label}
+                  {renderRowHint?.(row)}
+                </span>
               </TableCell>
               {row.values.map((value, index) => {
                 const colId = model.columns[index]?.id;
@@ -371,6 +389,26 @@ function DailyCompareContent({
     );
   }
 
+  const specByKey = new Map(
+    extractStrategyParams(schemaQuery.data?.schema).map((spec) => [spec.key, spec]),
+  );
+  const dailySettingKeys: Readonly<Record<string, SettingHelpKey>> = {
+    initialCash: "initialCash",
+    maxPositions: "maxPositions",
+    maxPositionWeightPercent: "maxPositionWeightPercent",
+    commissionProfile: "commissionProfile",
+    slippageProfile: "slippageProfile",
+    randomSeed: "randomSeed",
+  };
+  const renderDailyHint = (row: CompareSettingRow): React.ReactNode => {
+    if (row.key.startsWith("param:")) {
+      const spec = specByKey.get(row.key.slice("param:".length));
+      return spec ? <ParamHint spec={spec} /> : null;
+    }
+    const settingKey = dailySettingKeys[row.key];
+    return settingKey ? <SettingHint settingKey={settingKey} label={row.label} /> : null;
+  };
+
   const model = buildDailyCompareModel(details, {
     schema: schemaQuery.data?.schema,
     supportsRandomSeed: strategy?.supportsRandomSeed,
@@ -380,9 +418,14 @@ function DailyCompareContent({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-base font-semibold sm:text-lg">
-          {strategy?.name ?? strategyId} 파라미터 비교
-        </h2>
+        <div className="inline-flex items-center gap-1.5">
+          <h2 className="text-base font-semibold sm:text-lg">
+            {strategy?.name ?? strategyId} 파라미터 비교
+          </h2>
+          {strategy ? (
+            <StrategyHint name={strategy.name} description={strategy.description} />
+          ) : null}
+        </div>
         {anchorId ? (
           <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
             기준 1 + 유사 {Math.max(0, model.columns.length - 1)}
@@ -411,6 +454,7 @@ function DailyCompareContent({
         model={model}
         highlightedId={highlightedId}
         onRemove={(targetId) => onRemove(targetId, ids)}
+        renderRowHint={renderDailyHint}
       />
     </div>
   );
@@ -495,6 +539,28 @@ function CryptoCompareContent({
 
   const strategyId = runs[0]!.request.strategyId;
   const strategy = CRYPTO_STRATEGIES.find((s) => s.id === strategyId);
+  const cryptoSettingKeys: Readonly<Record<string, SettingHelpKey>> = {
+    mode: "cryptoMode",
+    maxPositions: "cryptoMaxPositions",
+    maxPositionWeightPct: "cryptoMaxPositionWeightPct",
+    initialCash: "cryptoInitialCash",
+    feeBps: "cryptoFeeBps",
+    slippageBps: "cryptoSlippageBps",
+    maxParticipationPct: "cryptoMaxParticipationPct",
+  };
+  const renderCryptoHint = (row: CompareSettingRow): React.ReactNode => {
+    if (row.key.startsWith("param:")) {
+      return (
+        <CryptoParamHint
+          strategyId={strategyId}
+          paramKey={row.key.slice("param:".length)}
+          label={row.label}
+        />
+      );
+    }
+    const settingKey = cryptoSettingKeys[row.key];
+    return settingKey ? <SettingHint settingKey={settingKey} label={row.label} /> : null;
+  };
   const model = buildCryptoCompareModel(runs, {
     marketNameOf: (market) => marketByCode.get(market)?.koreanName ?? null,
     similarity,
@@ -503,9 +569,12 @@ function CryptoCompareContent({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-base font-semibold sm:text-lg">
-          {strategy?.name ?? strategyId} 파라미터 비교
-        </h2>
+        <div className="inline-flex items-center gap-1.5">
+          <h2 className="text-base font-semibold sm:text-lg">
+            {strategy?.name ?? strategyId} 파라미터 비교
+          </h2>
+          <CryptoStrategyHint strategyId={strategyId} />
+        </div>
         {anchorId ? (
           <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
             기준 1 + 유사 {Math.max(0, model.columns.length - 1)}
@@ -533,6 +602,7 @@ function CryptoCompareContent({
         model={model}
         highlightedId={highlightedId}
         onRemove={(targetId) => onRemove(targetId, ids)}
+        renderRowHint={renderCryptoHint}
       />
     </div>
   );

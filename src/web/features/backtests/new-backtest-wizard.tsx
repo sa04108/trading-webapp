@@ -28,7 +28,7 @@ import { wizardTimeframes } from "@/features/datasets/dataset-slices";
 import { costProfileLabel, slippageProfileLabel } from "./profile-labels";
 import { useStockNames } from "@/lib/use-stock-names";
 import { isCloneStrategySchemaPending, requestToFormState } from "./prefill";
-import { ParamHint } from "./param-hint";
+import { ParamHint, SettingHint, StrategyHint } from "./param-hint";
 import {
   extractStrategyParams,
   formatParamValue,
@@ -1164,7 +1164,10 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-1">
-              <Label htmlFor="cash">초기 자본 (KRW)</Label>
+              <div className="flex items-center gap-1">
+                <Label htmlFor="cash">초기 자본 (KRW)</Label>
+                <SettingHint settingKey="initialCash" label="초기 자본" />
+              </div>
               <Input
                 id="cash"
                 type="number"
@@ -1175,7 +1178,10 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="max-positions">동시 보유 종목 상한</Label>
+              <div className="flex items-center gap-1">
+                <Label htmlFor="max-positions">동시 보유 종목 상한</Label>
+                <SettingHint settingKey="maxPositions" label="동시 보유 종목 상한" />
+              </div>
               <Input
                 id="max-positions"
                 type="number"
@@ -1189,7 +1195,10 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="max-position-weight">종목별 최대 비중 (%)</Label>
+              <div className="flex items-center gap-1">
+                <Label htmlFor="max-position-weight">종목별 최대 비중 (%)</Label>
+                <SettingHint settingKey="maxPositionWeightPercent" label="종목별 최대 비중" />
+              </div>
               <Input
                 id="max-position-weight"
                 type="number"
@@ -1207,7 +1216,10 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
               </p>
             </div>
             <div className="space-y-1">
-              <Label htmlFor="seed">난수 시드</Label>
+              <div className="flex items-center gap-1">
+                <Label htmlFor="seed">난수 시드</Label>
+                <SettingHint settingKey="randomSeed" label="난수 시드" />
+              </div>
               <Input
                 id="seed"
                 type="number"
@@ -1224,7 +1236,10 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
 
           <div className="grid grid-cols-1 gap-4 border-t pt-4 sm:grid-cols-2">
             <div className="space-y-1">
-              <Label htmlFor="commission">수수료 프로파일</Label>
+              <div className="flex items-center gap-1">
+                <Label htmlFor="commission">수수료 프로파일</Label>
+                <SettingHint settingKey="commissionProfile" label="수수료 프로파일" />
+              </div>
               <Select value={commissionProfileId} onValueChange={setCommissionProfileId}>
                 <SelectTrigger id="commission" className="h-10 w-full">
                   <SelectValue />
@@ -1239,7 +1254,10 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
               </Select>
             </div>
             <div className="space-y-1">
-              <Label htmlFor="slippage">슬리피지 프로파일</Label>
+              <div className="flex items-center gap-1">
+                <Label htmlFor="slippage">슬리피지 프로파일</Label>
+                <SettingHint settingKey="slippageProfile" label="슬리피지 프로파일" />
+              </div>
               <Select value={slippageProfileId} onValueChange={setSlippageProfileId}>
                 <SelectTrigger id="slippage" className="h-10 w-full">
                   <SelectValue />
@@ -1275,11 +1293,17 @@ function WizardSessionView({ wizard }: { wizard: BacktestWizardJob }) {
             <div className="space-y-2">
               <div className="flex justify-between gap-3">
                 <span className="shrink-0 text-muted-foreground">전략</span>
-                <span className="flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
+                <span className="flex min-w-0 flex-wrap items-center justify-end gap-x-1.5 gap-y-1">
                   <span>
                     {selectedStrategy?.name ?? request.strategyId}
                     {selectedStrategy ? ` v${selectedStrategy.version}` : ""}
                   </span>
+                  {selectedStrategy ? (
+                    <StrategyHint
+                      name={selectedStrategy.name}
+                      description={selectedStrategy.description}
+                    />
+                  ) : null}
                   <StrategyDataBadge requiresFundamentals={selectedStrategy?.requiresFundamentals} />
                 </span>
               </div>

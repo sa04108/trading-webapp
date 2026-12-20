@@ -44,7 +44,7 @@ import { openPositionRows } from "./open-position-rows";
 import { periodEndTsMs } from "./stale-days";
 import { TradesTable } from "./trades-table";
 import { parsePageSize } from "@/lib/page-size";
-import { ParamHint } from "./param-hint";
+import { ParamHint, SettingHint, StrategyHint } from "./param-hint";
 import { extractStrategyParams, formatParamValue, paramLabel } from "./param-specs";
 import {
   formatDateTime,
@@ -63,7 +63,7 @@ import {
 import { resolveJobTimeframe } from "./job-timeframe";
 import { StatusBadge } from "./status-badge";
 import { ResultActions } from "./result-actions";
-import { ReproductionInfoCard } from "./reproduction-info-card";
+import { ReproductionInfoCard, type InfoRow } from "./reproduction-info-card";
 import { SharpeBasisInfo } from "./sharpe-basis-info";
 import {
   DEFAULT_TRADE_SORT,
@@ -271,6 +271,7 @@ function RunMetadataCard({
   run,
   job,
   strategyName,
+  strategyDescription,
   supportsRandomSeed,
   timeframe,
   provenancePin,
@@ -280,6 +281,7 @@ function RunMetadataCard({
   run: RunMetadata;
   job: JobSummary;
   strategyName: string | undefined;
+  strategyDescription: string | undefined;
   supportsRandomSeed: boolean;
   timeframe: string | null;
   provenancePin: ProvenancePin | null;
@@ -329,12 +331,19 @@ function RunMetadataCard({
   const slippageProfile = profiles.data?.slippageProfiles.find(
     (p) => `${p.id}@${p.version}` === run.slippageModelVersion,
   );
-  const rows: Array<[string, string]> = [
+  const rows: InfoRow[] = [
     [
       "전략",
       strategyName
         ? `${strategyName} (${run.strategyId} v${run.strategyVersion})`
         : `${run.strategyId} v${run.strategyVersion}`,
+      strategyDescription ? (
+        <StrategyHint
+          key="strategy"
+          name={strategyName ?? run.strategyId}
+          description={strategyDescription}
+        />
+      ) : undefined,
     ],
     ["전략 해시", run.strategySourceHash.slice(0, 16)],
     // 잡은 더 이상 datasetId 를 갖지 않는다(스펙 2026-08-05) — 유니버스 출처는
@@ -349,15 +358,23 @@ function RunMetadataCard({
       feeProfile
         ? `${run.feeModelVersion} — ${costProfileLabel(feeProfile)}`
         : run.feeModelVersion,
+      <SettingHint key="fee" settingKey="commissionProfile" label="수수료 모델" />,
     ],
     [
       "슬리피지 모델",
       slippageProfile
         ? `${run.slippageModelVersion} — ${slippageProfileLabel(slippageProfile)}`
         : run.slippageModelVersion,
+      <SettingHint key="slip" settingKey="slippageProfile" label="슬리피지 모델" />,
     ],
     ...(supportsRandomSeed
-      ? [["난수 시드", String(run.randomSeed)] as [string, string]]
+      ? ([
+          [
+            "난수 시드",
+            String(run.randomSeed),
+            <SettingHint key="seed" settingKey="randomSeed" label="난수 시드" />,
+          ],
+        ] as InfoRow[])
       : []),
     ["Git 커밋", run.gitCommitSha.slice(0, 12)],
     [
@@ -387,13 +404,32 @@ function RunMetadataCard({
               </div>
             );
           })}
-          <div className="flex justify-between">
-            <span className="text-muted-foreground">초기 자본</span>
-            <span>{formatKrw(job.request.capital.initialCash)}</span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1 text-muted-foreground">
+              초기 자본
+              <SettingHint settingKey="initialCash" label="초기 자본" />
+            </span>
+            <span className="tabular-nums">{formatKrw(job.request.capital.initialCash)}</span>
           </div>
-          <div className="flex justify-between">
-            <span className="text-muted-foreground">종목별 최대 비중</span>
-            <span>{job.request.risk?.maxPositionWeightPercent == null ? "제한 없음" : `${job.request.risk.maxPositionWeightPercent}%`}</span>
+          {job.request.risk?.maxPositions != null ? (
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1 text-muted-foreground">
+                동시 보유 종목 상한
+                <SettingHint settingKey="maxPositions" label="동시 보유 종목 상한" />
+              </span>
+              <span className="tabular-nums">{job.request.risk.maxPositions}</span>
+            </div>
+          ) : null}
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1 text-muted-foreground">
+              종목별 최대 비중
+              <SettingHint settingKey="maxPositionWeightPercent" label="종목별 최대 비중" />
+            </span>
+            <span className="tabular-nums">
+              {job.request.risk?.maxPositionWeightPercent == null
+                ? "제한 없음"
+                : `${job.request.risk.maxPositionWeightPercent}%`}
+            </span>
           </div>
         </CardContent>
       </Card>
@@ -523,6 +559,11 @@ export function BacktestDetailPage() {
       <BacktestBreadcrumbs jobId={id} />
       <ResultHeader
         title={strategyName ?? job.strategyId}
+        titleHint={
+          strategy ? (
+            <StrategyHint name={strategy.name} description={strategy.description} />
+          ) : undefined
+        }
         status={<StatusBadge status={job.status} />}
         running={running}
         tradingAction={
@@ -644,6 +685,7 @@ export function BacktestDetailPage() {
             run={run}
             job={job}
             strategyName={strategyName}
+            strategyDescription={strategy?.description}
             supportsRandomSeed={
               supportsRandomSeed || strategy?.version !== run.strategyVersion
             }

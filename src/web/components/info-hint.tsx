@@ -7,13 +7,14 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 
+const HOVER_CLOSE_DELAY_MS = 120;
+
 /**
  * 설명 툴팁 (ⓘ 아이콘).
  *
- * 마우스오버가 아니라 클릭(터치 탭)으로만 연다 — 모바일에는 hover 가 없고,
- * Radix 기본 동작은 클릭하면 툴팁을 닫아버려 터치로는 열 방법이 없다.
- * 그래서 open 을 직접 들고 Radix 의 자동 개폐를 쓰지 않는다. 대신 닫는 경로를
- * 직접 챙긴다 — 다시 탭, Escape, 포커스 이탈, 바깥 영역 탭.
+ * PC(마우스·펜)와 모바일(터치)이 동일한 Radix Tooltip 컴포넌트를 공유한다.
+ * - 마우스/펜: 포인터 진입 시 즉시 열고, 트리거와 본문 사이를 이동할 때 깜빡이지 않도록 짧은 유예 후 닫는다.
+ * - 터치/클릭: 탭·클릭으로 고정(토글)하며 다시 탭, 바깥 영역 탭, Escape, 포커스 이탈 시 닫는다.
  */
 export function InfoHint({
   label,
@@ -24,15 +25,43 @@ export function InfoHint({
   className?: string;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [pinned, setPinned] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const open = hovered || pinned;
+
+  const cancelCloseTimer = (): void => {
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
+  const scheduleHoverClose = (): void => {
+    cancelCloseTimer();
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null;
+      setHovered(false);
+    }, HOVER_CLOSE_DELAY_MS);
+  };
+
+  useEffect(() => () => cancelCloseTimer(), []);
 
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent): void => {
-      // 트리거 자신은 onClick 토글이 처리한다 — 여기서 닫으면 다시 열려 깜빡인다
-      if (triggerRef.current?.contains(event.target as Node)) return;
-      setOpen(false);
+      const target = event.target as Node | null;
+      if (!target) return;
+      // 트리거 자신은 onClick 토글이 처리하고, 본문 내부 클릭은 닫지 않는다.
+      if (triggerRef.current?.contains(target) || contentRef.current?.contains(target)) {
+        return;
+      }
+      cancelCloseTimer();
+      setHovered(false);
+      setPinned(false);
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
@@ -47,23 +76,60 @@ export function InfoHint({
           aria-label={label}
           aria-expanded={open}
           className={cn(
-            "rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "inline-flex shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             className,
           )}
-          onClick={() => setOpen((prev) => !prev)}
-          onBlur={() => setOpen(false)}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") setOpen(false);
+          onPointerEnter={(event) => {
+            if (event.pointerType === "touch") return;
+            cancelCloseTimer();
+            setHovered(true);
+          }}
+          onPointerLeave={(event) => {
+            if (event.pointerType === "touch") return;
+            scheduleHoverClose();
+          }}
+          onClick={() => {
+            cancelCloseTimer();
+            if (pinned) {
+              setPinned(false);
+              setHovered(false);
+            } else {
+              setPinned(true);
+            }
+          }}
+          onBlur={(event) => {
+            const next = event.relatedTarget as Node | null;
+            if (next && contentRef.current?.contains(next)) return;
+            cancelCloseTimer();
+            setPinned(false);
+            setHovered(false);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              cancelCloseTimer();
+              setPinned(false);
+              setHovered(false);
+            }
           }}
         >
           <Info className="size-3.5" aria-hidden />
         </button>
       </TooltipTrigger>
       <TooltipContent
+        ref={contentRef}
         side="top"
         align="start"
         collisionPadding={8}
-        className="max-w-[min(20rem,calc(100vw-1rem))] flex-col items-start gap-1"
+        className="max-w-[min(22rem,calc(100vw-1rem))] flex-col items-start gap-1 text-left whitespace-normal"
+        onPointerEnter={(event) => {
+          if (event.pointerType === "touch") return;
+          cancelCloseTimer();
+          setHovered(true);
+        }}
+        onPointerLeave={(event) => {
+          if (event.pointerType === "touch") return;
+          scheduleHoverClose();
+        }}
       >
         {children}
       </TooltipContent>
