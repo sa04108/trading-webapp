@@ -237,7 +237,7 @@ export class CryptoBacktestService {
     };
   }
 
-  /** 동일 전략의 완료된 코인 백테스트 중 기준 실행과 유사도가 높은 상위 항목을 반환한다. */
+  /** 동일 전략의 최상위(루트) 완료 코인 백테스트 중 기준 실행과 유사도가 높은 상위 항목을 반환한다(기간검증 하위 실행 제외). */
   findSimilar(
     ownerId: string,
     id: string,
@@ -250,6 +250,7 @@ export class CryptoBacktestService {
         `SELECT id, request_json, created_at_ms
          FROM crypto_runs
          WHERE owner_id = ? AND strategy_id = ? AND status = 'COMPLETED' AND id != ?
+           AND NOT EXISTS (SELECT 1 FROM crypto_validation_trials t WHERE t.run_id = crypto_runs.id)
          ORDER BY created_at_ms DESC, id DESC
          LIMIT 2000`,
       )

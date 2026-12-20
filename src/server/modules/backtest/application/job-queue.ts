@@ -835,8 +835,8 @@ export class JobQueue {
     return row?.value ?? 0;
   }
 
-  /** 동일 전략의 완료된 백테스트 요청만 경량 조회한다(유사 설정 탐색용). */
-  listCompletedRequestsByStrategy(
+  /** 동일 전략의 최상위(루트) 완료 백테스트 요청만 경량 조회한다(기간검증·설정 탐색 하위 결과 제외). */
+  listCompletedTopLevelRequestsByStrategy(
     strategyId: string,
     limit = 2_000,
   ): Array<{ id: string; requestJson: string; createdAtMs: number }> {
@@ -849,7 +849,7 @@ export class JobQueue {
       .from(backtestJobs)
       .where(
         and(
-          eq(backtestJobs.strategyId, strategyId),
+          this.topLevelWhere(strategyId),
           eq(backtestJobs.status, "COMPLETED"),
         ),
       )

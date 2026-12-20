@@ -1022,7 +1022,7 @@ export function registerBacktestRoutes(
         return reply.code(404).send({ error: "작업을 찾을 수 없습니다" });
       }
       const anchorRequest = JSON.parse(job.requestJson) as BacktestRequest;
-      const rows = queue.listCompletedRequestsByStrategy(job.strategyId);
+      const rows = queue.listCompletedTopLevelRequestsByStrategy(job.strategyId);
       const candidates: Array<{ id: string; request: BacktestRequest; createdAtMs: number }> = [];
       for (const row of rows) {
         if (row.id === id) continue;
