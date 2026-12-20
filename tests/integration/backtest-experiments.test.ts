@@ -234,4 +234,126 @@ describe("백테스트 실험 요약과 결과 경로", () => {
     }
     expect((await ctx.app.inject({ method: "GET", url: "/api/v1/backtests/missing/lineage", cookies: { session: cookie } })).statusCode).toBe(404);
   });
+
+  // 유사 설정 탐색에서 기간검증·설정 탐색 하위 실행이 섞이면 동일 실험의 자식 회차만 상위권을 채우는 결함을 막는다.
+  it("유사 결과 조회는 일봉과 코인 모두 기간검증·설정 탐색 하위 결과를 제외하고 루트 완료 결과만 반환한다", async ({ ctx, cookie, admin }) => {
+    const database = ctx.container.database, db = database.db, f = fixtures(database);
+    const owner = (database.sqlite.prepare("SELECT id FROM users WHERE username=?").get(admin.username) as { id: string }).id;
+
+    const validDailyRequest = JSON.stringify({
+      strategyId: "cross-sectional-momentum",
+      parameters: { formationDays: 126, topN: 15, absoluteMomentumFilter: true },
+      universeRule: {
+        markets: ["KOSPI"],
+        stages: [{ criterion: "MARKET_CAP", direction: "HIGH", limit: 100 }],
+        rebalanceInterval: { unit: "MONTH", value: 1 },
+      },
+      timeframe: "1d",
+      period: { from: "2024-01-02", to: "2025-12-30" },
+      capital: { initialCash: 100_000_000, currency: "KRW" },
+      execution: {
+        fillTiming: "NEXT_BAR_OPEN",
+        commissionProfileId: "krx-default",
+        slippageProfileId: "bps-5",
+      },
+      risk: { maxPositions: 40, maxPositionWeightPercent: 10 },
+      randomSeed: 42,
+    });
+
+    for (const id of ["root-anchor", "root-other", "val-child", "search-child"]) {
+      f.job(id, 10, {
+        strategyId: "cross-sectional-momentum",
+        requestJson: validDailyRequest,
+      });
+    }
+    f.validation("val-exp", "root-anchor");
+    db.insert(backtestValidationTrials).values({
+      id: "trial-1",
+      validationId: "val-exp",
+      jobId: "val-child",
+      fold: 0,
+      role: "OOS",
+    }).run();
+    db.insert(configurationSearches).values({
+      id: "search-exp",
+      ownerId: owner,
+      requestId: "req-1",
+      mode: "daily",
+      sourceJobId: "root-anchor",
+      configJson: "{}",
+      catalogJson: "{}",
+      runtimeIdentity: "v1",
+      status: "COMPLETED",
+      notifiedAtMs: 1,
+      createdAtMs: 1,
+    }).run();
+    db.insert(configurationSearchItems).values({
+      id: "search-item-1",
+      searchId: "search-exp",
+      ordinal: 0,
+      requestJson: "{}",
+      valuesJson: "{}",
+      status: "COMPLETED",
+      jobId: "search-child",
+    }).run();
+
+    const dailyRes = await ctx.app.inject({
+      method: "GET",
+      url: "/api/v1/backtests/root-anchor/similar",
+      cookies: { session: cookie },
+    });
+    expect(dailyRes.statusCode).toBe(200);
+    expect(dailyRes.json().items.map((item: { id: string }) => item.id)).toEqual(["root-other"]);
+
+    // 코인 역시 기간검증 하위 회차(crypto_validation_trials)를 제외하고 루트 완료 결과만 반환해야 한다.
+    const cryptoReq = JSON.stringify({
+      mode: "SINGLE",
+      strategyId: "crypto-donchian-breakout",
+      market: "KRW-BTC",
+      timeframe: "1h",
+      startDate: "2025-06-01",
+      endDate: "2025-12-01",
+      initialCash: 10_000_000,
+      parameters: {
+        breakoutBars: 20,
+        exitChannelBars: 10,
+        breakoutBps: 0,
+        volumeBars: 20,
+        volumeMultiplier: 1.2,
+        trendEmaBars: 100,
+        btcRegimeEmaDays: 0,
+        allocationPct: 50,
+        stopLossPct: 3,
+        takeProfitPct: 0,
+        trailingStopPct: 0,
+        cooldownMinutes: 60,
+        maxHoldingMinutes: 0,
+        dailyLossLimitPct: 0,
+      },
+      execution: { feeBps: 5, slippageBps: 5, maxParticipationPct: 10 },
+    });
+    const insertCrypto = database.sqlite.prepare(
+      `INSERT INTO crypto_runs(id, owner_id, strategy_id, market, timeframe, request_json, status, strategy_version, result_json, created_at_ms, updated_at_ms)
+       VALUES (?, ?, 'crypto-donchian-breakout', 'KRW-BTC', '1h', ?, 'COMPLETED', '1.0.0', '{}', 1, 1)`,
+    );
+    for (const id of ["crypto-anchor", "crypto-root", "crypto-trial"]) {
+      insertCrypto.run(id, owner, cryptoReq);
+    }
+    database.sqlite.prepare(
+      `INSERT INTO crypto_validations(id, owner_id, source_job_id, status, config_json, request_json, plan_json, execution_version, validation_version, strategy_version, dataset_hash, created_at_ms)
+       VALUES ('c-val', ?, 'crypto-anchor', 'COMPLETED', '{}', '{}', '{}', '1', '1', '1.0.0', 'hash', 1)`,
+    ).run(owner);
+    database.sqlite.prepare(
+      `INSERT INTO crypto_validation_trials(id, validation_id, run_id, fold, role)
+       VALUES ('c-trial-1', 'c-val', 'crypto-trial', 0, 'OOS')`,
+    ).run();
+
+    const cryptoRes = await ctx.app.inject({
+      method: "GET",
+      url: "/api/v1/crypto/backtests/crypto-anchor/similar",
+      cookies: { session: cookie },
+    });
+    expect(cryptoRes.statusCode).toBe(200);
+    expect(cryptoRes.json().items.map((item: { id: string }) => item.id)).toEqual(["crypto-root"]);
+  });
 });

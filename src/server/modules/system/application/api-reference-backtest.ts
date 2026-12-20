@@ -163,7 +163,7 @@ add('POST', '/backtests/refresh-jobs/:id/retry', '[주식 일봉] 갱신 작업 
 
 // 주식 일봉 벤치마크 비교
 add('GET', '/backtests/:id/benchmarks', '[주식 일봉] 벤치마크 비교', '완료된 일봉 결과의 benchmarkIds, comparisons, backfill을 반환합니다.', { errors: [404, 409] });
-add('GET', '/backtests/:id/similar', '[주식 일봉] 유사 설정 결과 조회', '동일 전략의 완료된 일봉 백테스트 중 유사 기간·설정 기준 상위 유사 결과(최대 4건)와 항목별 유사도를 반환합니다.', {
+add('GET', '/backtests/:id/similar', '[주식 일봉] 유사 설정 결과 조회', '동일 전략의 최상위(루트) 완료 일봉 백테스트 중 유사 기간·설정 기준 상위 유사 결과(최대 4건, 기간검증·설정 탐색 하위 실행 제외)와 항목별 유사도를 반환합니다.', {
   params: [query('limit', 'integer', '조회 개수 1~4 (기본 4).')],
   errors: [404],
 });
